@@ -1,0 +1,8 @@
+# Vienna Daily settings. Secrets never go here; they belong in .env.
+paths:
+  data_dir: 'E:\ViennaDaily\data'
+
+# Nothing is published unless this is explicitly set to false.
+dry_run: true
+
+timezone: Europe/Vienna

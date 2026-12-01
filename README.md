@@ -1,0 +1,21 @@
+# Vienna Daily
+
+An automated pipeline that turns raw Vienna footage into daily short videos:
+ingest, scene detection, editing, overlays, content, review and publishing.
+It runs in `dry_run` mode by default, so nothing is published unless that is turned off explicitly.
+
+## Setup
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+copy .env.example .env   # then fill in values
+```
+
+## Run tests
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+```
+
+Settings live in `config/settings.yaml`; secrets in `.env`. Progress is tracked in `STATUS.md`.

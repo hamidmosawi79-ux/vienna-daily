@@ -1,0 +1,24 @@
+# Virtual env
+.venv/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Data (folder structure kept via .gitkeep)
+data/**
+!data/**/
+!data/**/.gitkeep
+
+# Logs
+*.log
+logs/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+dist/

@@ -1,0 +1,10 @@
+# Rules for this repo
+1. Work on ONE module per stage. Never touch other modules unless the stage says so.
+2. Never copy code from the old repo (D:\DShorts_Core). It is read-only reference.
+3. Secrets only in .env. Never print, log, or commit secret values.
+4. dry_run is true by default. Nothing is published unless dry_run is explicitly false.
+5. Every module has tests. All tests must pass before any commit.
+6. Python 3.12 inside .venv only. Never use the system Python.
+7. Use official platform APIs only. No username/password logins to social platforms.
+8. Update STATUS.md at the end of every stage.
+9. If something is unclear or a step fails: stop and report. Do not guess.
