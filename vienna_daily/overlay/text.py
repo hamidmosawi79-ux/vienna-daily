@@ -12,7 +12,7 @@ from collections.abc import Callable
 import arabic_reshaper
 from bidi import get_display
 
-ZWNJ = "‌"  # zero-width non-joiner; not whitespace, so it always stays inside a word
+ZWNJ = "\u200c"  # zero-width non-joiner; not whitespace, so it always stays inside a word
 
 Measure = Callable[[str], float]
 
