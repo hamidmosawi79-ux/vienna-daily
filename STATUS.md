@@ -8,6 +8,7 @@ Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD).
 - Stage 1-c: quality gates
 - Stage 1-d: moved to SSD + review fixes
 - Stage 2: old project inventory (docs/old_project_inventory.md)
+- Stage 3: brand assets + overlay
 
 ## Next
-- Stage 3: see the project plan doc
+- Stage 4: see the project plan doc

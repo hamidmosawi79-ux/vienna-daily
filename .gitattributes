@@ -6,3 +6,5 @@
 *.mov binary
 *.ttf binary
 *.otf binary
+# LUT uses CRLF; keep it byte-identical to the source (no EOL normalisation).
+*.cube binary

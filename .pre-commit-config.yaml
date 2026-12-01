@@ -10,6 +10,9 @@ repos:
       - id: trailing-whitespace
       - id: check-added-large-files
         args: ["--maxkb=500"]
+        # The only allowed exception: the colour-grading LUT (983 KB) is a fixed 33^3-entry
+        # text table copied byte-for-byte from the old project; it cannot be shrunk or split.
+        exclude: ^assets/luts/cinematic_grade_w0200\.cube$
       - id: detect-private-key
       - id: check-merge-conflict
 

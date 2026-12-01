@@ -1,0 +1,20 @@
+# Overlay samples used by tests/test_overlay.py for golden images and previews.
+# Kept as data (not Python literals) because Persian letters and digits look like
+# Latin ones to ruff's confusable-character check (RUF001).
+short:
+  english: Vienna has over 1,700 drinking fountains.
+  persian: وین بیش از ۱۷۰۰ آبخوری عمومی دارد.
+long:
+  english: The Vienna State Opera stages more than 350 performances every season. Standing-room tickets go on sale on the day of the show for a fraction of the normal price. Many students queue for hours to hear world-class singers from the back of the hall.
+  persian: اپرای دولتی وین در هر فصل بیش از ۳۵۰ اجرا روی صحنه می‌برد. بلیت‌های ایستاده در روز اجرا با بخش کوچکی از قیمت معمول فروخته می‌شوند. بسیاری از دانشجویان ساعت‌ها در صف می‌ایستند تا صدای خواننده‌های تراز اول جهان را از انتهای سالن بشنوند.
+mixed:
+  english: Schönbrunn Palace was rebuilt in 1743.
+  persian: کاخ Schönbrunn در سال 1743 بازسازی شد.
+zwnj:
+  english: Here you can try Viennese coffee.
+  persian: این‌جا می‌شود قهوه‌ی وینی را امتحان کرد.
+title_source:
+  title: VIENNA DAILY
+  english: The Ringstrasse is about 5.3 kilometres long.
+  persian: رینگ‌اشتراسه حدود ۵٫۳ کیلومتر طول دارد.
+  source: 'Source: wien.gv.at'

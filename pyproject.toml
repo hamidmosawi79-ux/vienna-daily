@@ -12,6 +12,9 @@ dependencies = [
     "pyyaml>=6.0",
     "python-dotenv>=1.0",
     "tzdata>=2024.1",  # IANA timezone data for zoneinfo; Windows has none built in
+    "pillow>=11.0",  # overlay rendering
+    "arabic-reshaper>=3.0",  # Persian letter joining (presentation forms)
+    "python-bidi>=0.6",  # right-to-left display order per line
 ]
 
 [project.optional-dependencies]
@@ -43,3 +46,9 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "PTH"]
 python_version = "3.12"
 strict = true
 files = ["vienna_daily", "tests"]
+
+[[tool.mypy.overrides]]
+# arabic-reshaper and python-bidi ship no type hints (no py.typed, no stubs package).
+# Their two calls are wrapped in typed code in vienna_daily/overlay/text.py.
+module = ["arabic_reshaper", "bidi"]
+ignore_missing_imports = true

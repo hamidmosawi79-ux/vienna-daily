@@ -1,1 +1,45 @@
-# Brand settings (logo, colours, fonts, watermark): filled in stage 3.
+# Brand settings: the single source of truth for the text overlay.
+# Every size, colour and position used by vienna_daily/overlay lives here; the code holds no numbers.
+# Loaded and validated by vienna_daily/overlay/brand.py (load_brand).
+
+canvas:            # output frame in px (vertical 9:16)
+  width: 1080
+  height: 1920
+
+safe_zone:         # px kept free of text on each edge; every text/box pixel stays inside
+  top: 250
+  bottom: 400
+  left: 90
+  right: 90
+
+handle: "@wien.vibs"
+tagline_fa: "اتریش از نگاه ما"
+
+fonts:             # paths relative to the project root
+  latin: assets/fonts/Montserrat-Bold.ttf
+  persian: assets/fonts/Vazirmatn-Bold.ttf
+
+colors:
+  gold: "#FFD700"      # title
+  white: "#FFFFFF"     # English and Persian body text
+  handle: "#B4A000"
+  source: "#C8C8C8"
+  text_box:            # background box behind every text element
+    color: "#000000"
+    alpha: 170         # 0 = transparent, 255 = opaque
+
+# English and Persian have EQUAL weight: one shared font size for both bodies.
+# Start at `start`, shrink by `step` until both fit; below `minimum` -> error (never overflow).
+body_font_size:
+  start: 52
+  step: 2
+  minimum: 30
+
+layout:
+  title_size: 56       # px, title font size (latin font)
+  source_size: 26      # px, source line font size (latin font)
+  handle_size: 30      # px, handle font size (latin font)
+  line_spacing: 1.5    # line height = font size x this (never less than the font's own height)
+  box_padding: 24      # px between a box edge and its text
+  box_radius: 20       # px, rounded box corners
+  block_gap: 32        # px, vertical gap between boxes
