@@ -173,7 +173,7 @@ def test_absolute_font_paths_are_kept(tmp_path: Path) -> None:
 
 
 def _is_presentation_form(char: str) -> bool:
-    return "ﭐ" <= char <= "﷿" or "ﹰ" <= char <= "﻿"
+    return "\ufb50" <= char <= "\ufdff" or "\ufe70" <= char <= "\ufeff"
 
 
 def test_shaping_joins_letters_and_is_not_plain_reversal() -> None:
