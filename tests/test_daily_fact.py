@@ -32,16 +32,18 @@ from vienna_daily.content.daily_fact import (
     NoFactToday,
     Verification,
     main,
+    numbers,
     parse_verdict,
     pick_topic,
     research_prompt,
     save_fact,
     save_preview,
+    source_line,
     verify_prompt,
 )
 from vienna_daily.content.gemini import ENV_NAME, GeminiClient, GeminiError, Source
 from vienna_daily.content.settings import Category, ContentSettings, load_topics
-from vienna_daily.content.store import FactStore, StoredFact
+from vienna_daily.content.store import FactStore, StoredFact, StoreError
 from vienna_daily.core.config import Config
 from vienna_daily.overlay import Brand, load_brand
 from vienna_daily.overlay.preview import PreviewError
@@ -62,7 +64,7 @@ VERIFY_SOURCES = [("wienerlinien.at", REDIRECT + "v1")]
 SUPPORTED_ANSWER = "SUPPORTED\nWiener Linien and Stadt Wien both state this."
 LONG_ENGLISH = (
     "The Ringstrasse is about 5.3 kilometres long, it replaced the old city walls in the "
-    "19th century, and today trams run along almost all of it past the Opera, the Parliament "
+    "nineteenth century, and today trams run along almost all of it past the Opera, the Parliament "
     "and the City Hall."
 )
 
@@ -296,12 +298,12 @@ def test_too_long_is_shortened_once(store: FactStore, brand: Brand) -> None:
         research=[_good_research(ANSWER), _supported()],
         writing=[
             json_response(LONG_ENGLISH, PERSIAN_RING),
-            json_response(short, PERSIAN_SHORT),
+            json_response(short, PERSIAN_RING),
         ],
     )
     assert len(LONG_ENGLISH) > 180
     fact = _maker(fake, store, brand).make(DAY)
-    assert (fact.english, fact.persian) == (short, PERSIAN_SHORT)
+    assert (fact.english, fact.persian) == (short, PERSIAN_RING)
     assert fact.research_answer == ANSWER
     shorten = fake.calls[2][2]
     assert "SAME fact" in shorten
@@ -324,11 +326,11 @@ def test_too_long_twice_rejected(store: FactStore, brand: Brand) -> None:
 
 def test_persian_too_long_and_layout_checks(store: FactStore, brand: Brand) -> None:
     # Within the character limits but far too many words for the overlay.
-    huge = " ".join(["Vienna"] * 300)
+    huge = " ".join(["Vienna"] * 300) + " 5.3"  # same number as PERSIAN_RING
     settings = make_settings(flow_retries=0, english_max_chars=5000, persian_max_chars=20)
     fake = FakeGenerate(
         research=[_good_research(huge)],
-        writing=[json_response(huge, PERSIAN_RING), json_response(huge, PERSIAN_SHORT)],
+        writing=[json_response(huge, PERSIAN_RING), json_response(huge, PERSIAN_RING)],
     )
     with pytest.raises(NoFactToday, match="Persian is"):
         _maker(fake, store, brand, settings).make(DAY)
@@ -437,7 +439,7 @@ def test_verification_rejections(
 
 
 def test_contradicted_moves_to_next_topic(store: FactStore, brand: Brand) -> None:
-    other = "Vienna's trams carry many passengers every day."
+    other = "Trams run along the 5.3 km Ring every day."
     fake = FakeGenerate(
         research=[
             _good_research(ANSWER),
@@ -469,6 +471,81 @@ def test_persian_script_pattern() -> None:
     assert [ord(c) for c in pattern] == [ord("["), 0x0600, ord("-"), 0x06FF, ord("]")]
     assert daily_fact._ARABIC_SCRIPT.search(PERSIAN_RING)
     assert not daily_fact._ARABIC_SCRIPT.search("Vienna has 28 tram lines.")
+
+
+# ------------------------------------------------------------- Persian numbers and links
+
+
+def _fa(digits: str) -> str:
+    """ASCII digits -> Persian digits; "." -> Arabic decimal separator, "," -> thousands."""
+    table = {str(i): chr(0x06F0 + i) for i in range(10)} | {".": chr(0x066B), ",": chr(0x066C)}
+    return "".join(table.get(c, c) for c in digits)
+
+
+def test_numbers_normalises_persian_digits_and_separators() -> None:
+    assert numbers("about 5.3 km") == numbers(_fa("5.3")) == {"5.3"}
+    assert numbers("1,100 stops") == numbers(_fa("1,100")) == numbers("1100") == {"1100"}
+    assert numbers("U4 since 1976") == numbers(_fa("U4 1976")) == {"4", "1976"}
+    assert numbers(chr(0x0661) + chr(0x0669)) == {"19"}  # Arabic-Indic digits too
+    assert numbers("no numbers here") == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("persian", "reason"),
+    [
+        (PERSIAN_SHORT, r"missing \['5.3'\], extra \['1700'\]"),  # different number
+        (PERSIAN_RING + " " + _fa("1928"), r"missing \[\], extra \['1928'\]"),  # added number
+        (PERSIAN_RING + " www.wien.gv.at", "fact text contains a link"),  # link in Persian
+    ],
+)
+def test_persian_checks_reject(store: FactStore, brand: Brand, persian: str, reason: str) -> None:
+    fake = FakeGenerate(
+        research=[_good_research(ANSWER)], writing=[json_response(ENGLISH, persian)]
+    )
+    with pytest.raises(NoFactToday, match=reason):
+        _maker(fake, store, brand, make_settings(flow_retries=0)).make(DAY)
+    assert len(fake.calls) == 2  # rejected before the verify call
+
+
+# ------------------------------------------------------------------- on-screen source
+
+
+def test_source_line_prefers_first_resolved_source() -> None:
+    unresolved = Source("univie.ac.at", REDIRECT + "u", False)
+    resolved = Source("wikipedia.org", "https://de.wikipedia.org/wiki/U-Bahn_Wien", True)
+    assert source_line([unresolved, resolved]) == "Source: de.wikipedia.org"
+    assert source_line([resolved, unresolved]) == "Source: de.wikipedia.org"
+    assert source_line([unresolved]) == "Source: univie.ac.at"  # none resolved: first title
+
+
+def test_fact_shows_resolved_source_when_first_is_unresolved(
+    store: FactStore, brand: Brand
+) -> None:
+    sources = [("univie.ac.at", REDIRECT + "x"), ("wien.gv.at", REDIRECT + "1")]
+    fake = FakeGenerate(
+        research=[response(ANSWER, sources), _supported()],
+        writing=[json_response(ENGLISH, PERSIAN_RING)],
+    )
+    fact = _maker(fake, store, brand).make(DAY)
+    assert fact.sources[0].resolved is False  # the order of sources is kept
+    assert fact.overlay_spec().source == "Source: wien.gv.at"
+
+
+# ------------------------------------------------------------------- protected dates
+
+
+def test_save_fact_refuses_protected_date_and_keeps_json(tmp_path: Path, store: FactStore) -> None:
+    content_dir = tmp_path / "content"
+    path = save_fact(_fact(), content_dir, store)
+    store.add(
+        StoredFact(_fact().date, "t", ENGLISH, PERSIAN_RING, (), "published", "2026-12-02T08:00")
+    )
+    before = path.read_bytes()
+    with pytest.raises(StoreError, match="protected"):
+        save_fact(_fact(), content_dir, store)
+    assert path.read_bytes() == before  # JSON of the protected fact left untouched
+    stored = store.get(_fact().date)
+    assert stored is not None and stored.status == "published"
 
 
 # --------------------------------------------------------------------------------- output
@@ -597,6 +674,16 @@ def test_cli_writes_json_store_and_preview(
     datetime.fromisoformat(data["created_at"])
     with FactStore(tmp_path / "data" / "work" / "content.db", 0.6) as db:
         assert [f.date for f in db.all()] == ["2026-12-02"]
+
+
+def test_cli_refuses_protected_date_before_api_calls(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with FactStore(tmp_path / "data" / "work" / "content.db", 0.6) as db:
+        db.add(StoredFact("2026-12-02", "t", ENGLISH, PERSIAN_RING, (), "published", "t"))
+    assert main(["--date", "2026-12-02"]) == 1
+    assert "StoreError" in capsys.readouterr().err
+    assert cli.calls == []  # no tokens spent
 
 
 def test_cli_no_fact_today(cli: FakeGenerate, capsys: pytest.CaptureFixture[str]) -> None:

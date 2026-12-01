@@ -90,8 +90,15 @@ def similarity(first: str, second: str) -> float:
     return len(a & b) / len(union) if union else 0.0
 
 
+STATUS_DRAFT = "draft"
+
+
 class FactStore:
-    """Facts keyed by date. Adding a fact for a date that already has one replaces it."""
+    """Facts keyed by date.
+
+    Adding a fact for a date that already has one replaces it only while the stored fact is
+    still a draft; any other status (e.g. a published fact) is protected and add() refuses.
+    """
 
     def __init__(self, db_path: Path | str, threshold: float) -> None:
         if not 0.0 <= threshold <= 1.0:
@@ -118,7 +125,23 @@ class FactStore:
     def close(self) -> None:
         self._conn.close()
 
+    def get(self, day: str) -> StoredFact | None:
+        """The stored fact for `day` (YYYY-MM-DD), or None."""
+        rows = self._rows("SELECT * FROM facts WHERE date = ?", (day,))
+        return rows[0] if rows else None
+
+    def check_replaceable(self, day: str) -> None:
+        """Raise StoreError if `day` already has a fact that is no longer a draft."""
+        existing = self.get(day)
+        if existing is not None and existing.status != STATUS_DRAFT:
+            raise StoreError(
+                f"The fact for {day} has status '{existing.status}' and is protected; "
+                "only drafts can be replaced"
+            )
+
     def add(self, fact: StoredFact) -> None:
+        """Insert the fact, or replace the same date's fact if that one is still a draft."""
+        self.check_replaceable(fact.date)  # single-writer CLI: no concurrent writers expected
         with self._conn:
             self._conn.execute(
                 """

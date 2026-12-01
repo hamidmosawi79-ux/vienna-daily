@@ -71,6 +71,23 @@ def test_for_topic(tmp_path: Path) -> None:
         assert store.for_topic("trams", 0) == []
 
 
+def test_only_drafts_are_replaced(tmp_path: Path) -> None:
+    with FactStore(tmp_path / "content.db", 0.6) as store:
+        assert store.get("2026-12-01") is None
+        store.check_replaceable("2026-12-01")  # nothing stored yet: fine
+        store.add(_fact("2026-12-01", "Draft text."))
+        store.check_replaceable("2026-12-01")  # a draft: fine
+        published = StoredFact(
+            "2026-12-01", "topic", "Published text.", PERSIAN_SHORT, (), "published", "t"
+        )
+        store.add(published)  # replaces the draft
+        with pytest.raises(StoreError, match="status 'published' and is protected"):
+            store.check_replaceable("2026-12-01")
+        with pytest.raises(StoreError, match="protected"):
+            store.add(_fact("2026-12-01", "New draft."))
+        assert store.get("2026-12-01") == published  # unchanged
+
+
 def test_add_same_date_replaces(tmp_path: Path) -> None:
     db = tmp_path / "content.db"
     with FactStore(db, 0.6) as store:

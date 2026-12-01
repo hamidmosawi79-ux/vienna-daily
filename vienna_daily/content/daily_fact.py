@@ -51,7 +51,7 @@ from vienna_daily.content.settings import (
     load_content_settings,
     load_topics,
 )
-from vienna_daily.content.store import FactStore, StoredFact
+from vienna_daily.content.store import STATUS_DRAFT, FactStore, StoredFact, StoreError
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
 from vienna_daily.overlay import (
     Brand,
@@ -65,12 +65,23 @@ from vienna_daily.overlay import (
 from vienna_daily.overlay.preview import PreviewError, extract_frame
 
 TITLE = "VIENNA DAILY"
-STATUS_DRAFT = "draft"
 # Arabic block U+0600-U+06FF (Persian letters and digits). Built from code points so that
 # formatters cannot rewrite it into right-to-left literals that display reversed.
 _ARABIC_SCRIPT = re.compile(f"[{chr(0x0600)}-{chr(0x06FF)}]")
 VERDICTS = ("SUPPORTED", "CONTRADICTED", "UNCLEAR")
 _LINK = re.compile(r"https?://|www\.", re.IGNORECASE)
+# Persian (U+06F0-U+06F9) and Arabic-Indic (U+0660-U+0669) digits -> ASCII, plus the Arabic
+# decimal (U+066B) and thousands (U+066C) separators. Built from code points (see above).
+_DIGITS = str.maketrans(
+    {
+        **{chr(0x06F0 + i): str(i) for i in range(10)},
+        **{chr(0x0660 + i): str(i) for i in range(10)},
+        chr(0x066B): ".",
+        chr(0x066C): ",",
+    }
+)
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")
+_NUMBER = re.compile(r"\d+(?:\.\d+)?")
 
 log = logging.getLogger("vienna_daily.content.daily_fact")
 
@@ -107,7 +118,7 @@ class DailyFact:
     english: str  # rewritten from research_answer; only claims stated there
     persian: str
     research_answer: str  # the grounded answer the fact was written from (audit trail)
-    sources: tuple[Source, ...]  # research sources; the first one is shown on screen
+    sources: tuple[Source, ...]  # research sources; the first resolved one is shown on screen
     verification: Verification
     models: dict[str, str]
     token_usage: dict[str, int]
@@ -140,7 +151,18 @@ class DailyFact:
 
 
 def source_line(sources: Sequence[Source]) -> str:
-    return f"Source: {sources[0].domain}"
+    """On-screen source: the first source whose real URL is known; else the first one's title."""
+    shown = next((source for source in sources if source.resolved), sources[0])
+    return f"Source: {shown.domain}"
+
+
+def numbers(text: str) -> frozenset[str]:
+    """The numbers in `text`, with Persian/Arabic digits and separators made ASCII.
+
+    "1,100" and "1100" count as the same number; "5.3" and its Persian form are equal.
+    """
+    ascii_text = _THOUSANDS.sub("", text.translate(_DIGITS))
+    return frozenset(_NUMBER.findall(ascii_text))
 
 
 def pick_topic(day: date, categories: Sequence[Category], attempt: int = 0) -> tuple[str, str]:
@@ -209,7 +231,8 @@ def _fields(english_max: int, persian_max: int) -> str:
    (not a tourist guide). At most 2 short sentences and at most {english_max} characters.
 2. "persian": a natural, non-literal Persian (Farsi) version of your English, the way a friend
    would tell it as a tip. Same meaning, no added claims. Persian script (Latin letters only for
-   names). At most {persian_max} characters.
+   names). Write every number with digits: exactly the numbers in your English, no others.
+   At most {persian_max} characters.
 3. "confidence": "high" only if every claim in your English is stated in the researched answer;
    otherwise "low"."""
 
@@ -314,6 +337,16 @@ class DailyFactMaker:
             raise _Rejected("writing answer has empty English")
         if not _ARABIC_SCRIPT.search(persian):
             raise _Rejected("Persian text contains no Persian script")
+        if _LINK.search(english) or _LINK.search(persian):
+            raise _Rejected("fact text contains a link")
+        # The Persian is not verified separately: at least its numbers must match the English.
+        english_numbers, persian_numbers = numbers(english), numbers(persian)
+        if english_numbers != persian_numbers:
+            raise _Rejected(
+                "Persian numbers differ from English: "
+                f"missing {sorted(english_numbers - persian_numbers)}, "
+                f"extra {sorted(persian_numbers - english_numbers)}"
+            )
         return english, persian
 
     def _fits(self, english: str, persian: str, sources: Sequence[Source]) -> str | None:
@@ -375,8 +408,6 @@ class DailyFactMaker:
             problem = self._fits(english, persian, research.sources)
             if problem:
                 raise _Rejected(f"still too long after shortening: {problem}")
-        if _LINK.search(english):
-            raise _Rejected("fact text contains a link")
 
         if self.store.is_repeat(english, exclude_date=day.isoformat()):
             raise _Rejected("too similar to a stored fact")
@@ -405,12 +436,11 @@ class DailyFactMaker:
 
 
 def save_fact(fact: DailyFact, content_dir: Path, store: FactStore) -> Path:
-    """Write <content_dir>/<date>_daily_fact.json and store the fact as a draft row."""
-    content_dir.mkdir(parents=True, exist_ok=True)
-    path = content_dir / f"{fact.date}_daily_fact.json"
-    path.write_text(
-        json.dumps(fact.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    """Store the fact as a draft row, then write <content_dir>/<date>_daily_fact.json.
+
+    The store goes first: if it refuses (the date's fact is protected), the JSON file of that
+    fact is left untouched.
+    """
     store.add(
         StoredFact(
             date=fact.date,
@@ -421,6 +451,11 @@ def save_fact(fact: DailyFact, content_dir: Path, store: FactStore) -> Path:
             status=fact.status,
             created_at=fact.created_at,
         )
+    )
+    content_dir.mkdir(parents=True, exist_ok=True)
+    path = content_dir / f"{fact.date}_daily_fact.json"
+    path.write_text(
+        json.dumps(fact.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
     return path
 
@@ -465,6 +500,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         with FactStore(
             paths.work_dir / "content.db", settings.repeat_similarity_threshold
         ) as store:
+            # Refuse before any API call (no tokens spent) if this date's fact is protected.
+            store.check_replaceable(args.date.isoformat())
             maker = DailyFactMaker(
                 GeminiClient.from_config(config, settings),
                 store,
@@ -487,6 +524,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         BrandError,
         OverlayError,
         PreviewError,
+        StoreError,
     ) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

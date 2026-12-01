@@ -17,6 +17,10 @@ Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD).
   with sources, for the final English; stored as "verification" in the fact JSON).
   2026-12-02 rerun: trams fact rejected (CONTRADICTED: 29 lines, not 28); U-Bahn colours
   fact verified.
+- Stage 4.2: review fixes. Store refuses to replace a non-draft fact (CLI checks before any
+  API call; JSON is written only after the store accepts). Persian must contain exactly the
+  English numbers (digits/separators normalised) and no links. On-screen source is the first
+  resolved source.
 
 ## Next
 - Stage 5: see the project plan doc
