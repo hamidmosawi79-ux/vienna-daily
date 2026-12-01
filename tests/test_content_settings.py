@@ -48,6 +48,14 @@ def test_project_content_settings() -> None:
     assert settings.repeat_similarity_threshold == 0.6
     assert settings.flow_retries == 3
     assert dict(settings.thinking_levels) == {"gemini-3.5-flash": "low"}
+    assert settings.verify_models == ("gemini-2.5-flash", "gemini-3.5-flash")
+    assert settings.verify_models[0] not in settings.writing_models[:1]  # independent
+    assert {"largest", "biggest", "first", "most"} <= set(settings.ranking_words)
+    assert "only" not in settings.ranking_words  # "only on Sundays" is a normal tip
+    assert settings.english_max_numbers == 2
+    assert {"wienerlinien.at", "wien.gv.at", "statistik.at", "wien.info"} <= set(
+        settings.official_domains
+    )
 
 
 def test_project_topics_are_8_by_5() -> None:
@@ -92,6 +100,7 @@ _DELETE = object()
         ("retries.backoff_start_seconds", 0, "positive"),
         ("timeouts.request_seconds", "fast", "positive"),
         ("english_max_chars", 0, "integer >= 1"),
+        ("english_max_numbers", -1, "integer >= 0"),
         ("repeat_similarity_threshold", 1.5, "between 0.0 and 1.0"),
         ("flow_retries", _DELETE, "Missing required content setting 'flow_retries'"),
         ("timeouts.url_resolve_seconds", _DELETE, "timeouts.url_resolve_seconds"),
@@ -99,6 +108,11 @@ _DELETE = object()
         ("thinking_levels", {" ": "low"}, "must map model names"),
         ("thinking_levels", {"gemini-x": "max"}, "must be one of minimal, low"),
         ("thinking_levels", _DELETE, "'thinking_levels'"),
+        ("ranking_words", [], "non-empty list of single words"),
+        ("ranking_words", ["two words"], "non-empty list of single words"),
+        ("ranking_words", ["Largest", "largest"], "lists an entry twice"),
+        ("official_domains", "wien.gv.at", "non-empty list"),
+        ("official_domains", _DELETE, "'official_domains'"),
     ],
 )
 def test_invalid_content_settings(dotted: str, value: Any, message: str) -> None:

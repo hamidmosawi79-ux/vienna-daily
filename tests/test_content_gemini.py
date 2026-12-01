@@ -31,6 +31,7 @@ from vienna_daily.content.gemini import (
     GeminiResponseError,
     Source,
     Usage,
+    http_options,
     resolve_url,
 )
 from vienna_daily.core.config import Config
@@ -307,10 +308,46 @@ def test_all_models_fail() -> None:
 
 
 def test_unexpected_error_stops() -> None:
-    fake = FakeGenerate(research=[ConnectionError("network down")])
-    with pytest.raises(GeminiError, match="ConnectionError: network down"):
+    fake = FakeGenerate(research=[RuntimeError("bug in a callback")])
+    with pytest.raises(GeminiError, match="RuntimeError: bug in a callback"):
         make_client(fake).research("p")
     assert len(fake.calls) == 1
+
+
+def test_connection_error_retried_once_then_next_model() -> None:
+    fake = FakeGenerate(
+        writing=[
+            ConnectionResetError("connection reset by peer"),
+            ConnectionResetError("connection reset by peer"),  # 2nd on model-a: give up
+            response('{"ok": true}'),
+        ]
+    )
+    sleeps: list[float] = []
+    result = make_client(fake, sleeps=sleeps).write_json("p")
+    assert result.model == "model-b"
+    assert sleeps == [5.0]  # one retry, same backoff as the other retries
+    assert [model for _, model, _ in fake.calls] == ["model-a", "model-a", "model-b"]
+
+
+def test_sdk_connect_error_retried_once() -> None:
+    class ConnectError(Exception):  # stands in for httpx2.ConnectError (not a ConnectionError)
+        pass
+
+    fake = FakeGenerate(research=[ConnectError("connection refused"), response("x", [])])
+    sleeps: list[float] = []
+    assert make_client(fake, sleeps=sleeps).research("p").model == "model-a"
+    assert sleeps == [5.0]
+
+
+def test_connection_errors_on_every_model_fail() -> None:
+    fake = FakeGenerate(research=[ConnectionError("down") for _ in range(4)])
+    sleeps: list[float] = []
+    with pytest.raises(GeminiError, match="research failed on every model") as caught:
+        make_client(fake, sleeps=sleeps).research("p")
+    assert "model-a: ConnectionError: down" in str(caught.value)
+    assert "model-b: ConnectionError: down" in str(caught.value)
+    assert sleeps == [5.0, 5.0]  # one retry per model
+    assert len(fake.calls) == 4
 
 
 # ---------------------------------------------------------------------------- key safety
@@ -320,7 +357,7 @@ def test_key_never_in_errors_or_logs(caplog: pytest.LogCaptureFixture) -> None:
     leaky = f"bad request for key={FAKE_CREDENTIAL}"
     fake = FakeGenerate(
         writing=[*[api_error(429, leaky) for _ in range(4)], api_error(400, leaky)],
-        research=[ConnectionError(leaky)],
+        research=[RuntimeError(leaky)],
     )
     client = make_client(fake, settings=make_settings())
     # Attach directly: setup_logging() elsewhere may stop propagation to the root logger.
@@ -359,10 +396,20 @@ def test_from_config_reads_secret_and_builds_sdk_client() -> None:
     )
     client = GeminiClient.from_config(config, make_settings())  # no network until a call
     assert FAKE_CREDENTIAL not in repr(client)
+    # G1: google-genai 3.6 defaults the Gemini API to v1, where gemini-2.5-flash refuses
+    # the Google Search tool; the client pins v1beta.
+    assert client._sdk is not None
+    assert client._sdk._api_client._http_options.api_version == "v1beta"
     # Regression: the SDK client must stay referenced, or its HTTP connection gets closed
     # ("Cannot send a request, as the client has been closed").
     assert client._sdk is not None
     assert client._generate == client._sdk.models.generate_content
+
+
+def test_http_options_pin_v1beta_and_timeout() -> None:
+    options = http_options(make_settings(request_timeout=12.5))
+    assert options.api_version == "v1beta"
+    assert options.timeout == 12500  # milliseconds
 
 
 def test_empty_key_rejected() -> None:

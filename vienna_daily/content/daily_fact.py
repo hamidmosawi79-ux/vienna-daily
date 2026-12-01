@@ -3,6 +3,8 @@
 Run with the project's .venv Python:
     .venv\\Scripts\\python.exe -m vienna_daily.content.daily_fact --date YYYY-MM-DD
         [--preview <video> --at <sec>]
+    .venv\\Scripts\\python.exe -m vienna_daily.content.daily_fact --approve YYYY-MM-DD
+    .venv\\Scripts\\python.exe -m vienna_daily.content.daily_fact --reject YYYY-MM-DD
 
 Flow for one date (see make()):
   1. category = date.toordinal() % number of categories; the topic rotates each time that
@@ -11,26 +13,35 @@ Flow for one date (see make()):
      Rejected without sources. (A long styled prompt made the model skip the search.)
   3. JSON writing call (no search) -> the Daily Fact: English rewritten from the research answer
      in a friendly style, using only claims stated there (details may be dropped, none added or
-     changed), its Persian version, and a confidence.             Rejected unless "high".
+     changed; each number keeps exactly what it measures), its Persian version, and a
+     confidence. Rejected unless "high", if the English has a ranking/superlative word, or
+     if it has more than english_max_numbers numbers (fewer claims, fewer chances to be wrong).
   4. Length + overlay layout check; one request for a shorter version, then rejected.
   5. Repeat check against the store.                               Rejected if too similar.
-  6. Verify: a separate short grounded call asks whether the final English is accurate,
-     preferring official sources. Rejected unless it has sources and its first line is
-     exactly SUPPORTED. (Grounded is not the same as verified: sources can disagree.)
+  6. Verify: a separate short grounded call (a different model goes first) asks whether the
+     final English is accurate, preferring official sources and checking what each number
+     describes. Rejected unless it has sources and its first line is exactly SUPPORTED.
+     Whether it had an official source is recorded for the human review.
   On a rejection the flow retries with the next topic of the same category. When every attempt
   is rejected, NoFactToday is raised. There is never a fallback to an unverified fact.
 Output: data/work/content/<date>_daily_fact.json (with the research answer as an audit trail)
 and a "draft" row in data/work/content.db. Nothing is published.
+
+Human review: --approve / --reject show the draft and ask y/N; only drafts can be reviewed.
+Later stages may use a fact only once its status is "approved" (FactStore.approved).
+--date may replace a draft or a rejected fact (the rejected one is kept in facts_history);
+an approved fact is never replaced.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import re
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -51,7 +62,14 @@ from vienna_daily.content.settings import (
     load_content_settings,
     load_topics,
 )
-from vienna_daily.content.store import STATUS_DRAFT, FactStore, StoredFact, StoreError
+from vienna_daily.content.store import (
+    STATUS_APPROVED,
+    STATUS_DRAFT,
+    STATUS_REJECTED,
+    FactStore,
+    StoredFact,
+    StoreError,
+)
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
 from vienna_daily.overlay import (
     Brand,
@@ -82,6 +100,7 @@ _DIGITS = str.maketrans(
 )
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
+_REVIEW_STATUS = {"approve": STATUS_APPROVED, "reject": STATUS_REJECTED}
 
 log = logging.getLogger("vienna_daily.content.daily_fact")
 
@@ -101,12 +120,14 @@ class Verification:
     verdict: str  # SUPPORTED (accepted facts always have this verdict)
     answer: str  # the verify call's full answer text
     sources: tuple[Source, ...]
+    official_source: bool  # at least one source is on an official domain (for human review)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "verdict": self.verdict,
             "answer": self.answer,
             "sources": [source.to_dict() for source in self.sources],
+            "official_source": self.official_source,
         }
 
 
@@ -118,7 +139,8 @@ class DailyFact:
     english: str  # rewritten from research_answer; only claims stated there
     persian: str
     research_answer: str  # the grounded answer the fact was written from (audit trail)
-    sources: tuple[Source, ...]  # research sources; the first resolved one is shown on screen
+    sources: tuple[Source, ...]  # research sources
+    screen_source: str  # domain shown as "Source: ..." (see source_domain)
     verification: Verification
     models: dict[str, str]
     token_usage: dict[str, int]
@@ -134,6 +156,7 @@ class DailyFact:
             "persian": self.persian,
             "research_answer": self.research_answer,
             "sources": [source.to_dict() for source in self.sources],
+            "screen_source": self.screen_source,
             "verification": self.verification.to_dict(),
             "models": dict(self.models),
             "token_usage": dict(self.token_usage),
@@ -146,14 +169,42 @@ class DailyFact:
             english=self.english,
             persian=self.persian,
             title=TITLE,
-            source=source_line(self.sources),
+            source=f"Source: {self.screen_source}",
         )
 
 
-def source_line(sources: Sequence[Source]) -> str:
-    """On-screen source: the first source whose real URL is known; else the first one's title."""
-    shown = next((source for source in sources if source.resolved), sources[0])
-    return f"Source: {shown.domain}"
+def is_official(source: Source, official_domains: Sequence[str]) -> bool:
+    """True if the source's domain is an official domain or a subdomain of one."""
+    host = source.domain.lower()
+    return any(host == domain or host.endswith("." + domain) for domain in official_domains)
+
+
+def source_domain(
+    research: Sequence[Source],
+    verify: Sequence[Source] = (),
+    official_domains: Sequence[str] = (),
+) -> str:
+    """Domain for the on-screen "Source:".
+
+    The first resolved official source (research first, then verify); otherwise the first
+    resolved research source; otherwise the first research source's title.
+    """
+    official = next(
+        (s for s in (*research, *verify) if s.resolved and is_official(s, official_domains)),
+        None,
+    )
+    if official is not None:
+        return official.domain
+    resolved = next((s for s in research if s.resolved), research[0])
+    return resolved.domain
+
+
+def source_line(
+    research: Sequence[Source],
+    verify: Sequence[Source] = (),
+    official_domains: Sequence[str] = (),
+) -> str:
+    return f"Source: {source_domain(research, verify, official_domains)}"
 
 
 def numbers(text: str) -> frozenset[str]:
@@ -163,6 +214,13 @@ def numbers(text: str) -> frozenset[str]:
     """
     ascii_text = _THOUSANDS.sub("", text.translate(_DIGITS))
     return frozenset(_NUMBER.findall(ascii_text))
+
+
+def ranking_pattern(words: Sequence[str]) -> re.Pattern[str] | None:
+    """Whole-word, case-insensitive pattern ("largest" also matches "sixth-largest")."""
+    if not words:
+        return None
+    return re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")\b", re.IGNORECASE)
 
 
 def pick_topic(day: date, categories: Sequence[Category], attempt: int = 0) -> tuple[str, str]:
@@ -188,7 +246,7 @@ def research_prompt(topic: str, same_topic_facts: Sequence[str] = ()) -> str:
     prompt = (
         f"Use Google Search. What is one specific, well-documented fact about {topic} in Vienna "
         "or Austria that someone living there would find useful or surprising? Answer in 1 or 2 "
-        "plain sentences with the exact figures, dates or names."
+        "plain sentences with the exact figures, dates or names. Avoid rankings."
     )
     if same_topic_facts:
         prompt += "\nPick a different fact from: " + " / ".join(same_topic_facts)
@@ -200,7 +258,11 @@ def verify_prompt(english: str) -> str:
     return (
         "Use Google Search, preferring official sources (e.g. Wiener Linien, Stadt Wien / "
         f'wien.gv.at, Statistik Austria). Is this statement accurate? "{english}"\n'
-        "First line: SUPPORTED, CONTRADICTED or UNCLEAR. Then one sentence why."
+        "Check that each number describes the same thing as in the sources (e.g. track length "
+        "vs route length).\n"
+        "Check every claim, including time words like originally, today, always, since.\n"
+        "First line: exactly one word: SUPPORTED, CONTRADICTED or UNCLEAR. Then, on a new line, "
+        "one sentence why."
     )
 
 
@@ -219,16 +281,21 @@ _ACCURACY_RULES = """Accuracy rules:
 - Use ONLY claims that are stated in the researched answer. You may leave out details; you may
   not add, change, round or combine any number, date, name or claim.
 - Never invent numbers, dates or names. Where the researched answer is general, stay general.
-- No superlatives or rankings (largest, oldest, first ...) unless the researched answer states
-  them.
+- No rankings or superlatives at all (largest, sixth-largest, oldest, first, only, most ...),
+  even if the researched answer states them. Do not use ranking words even as idioms
+  (e.g. 'Best part?').
+- Keep exactly what each number measures, in the researched answer's words (route length vs
+  track length, lines vs routes, residents vs visitors). Never change or generalise the unit.
 - No sources, links, citation markers or footnotes inside the text."""
 
 _JSON_SHAPE = '{"english": "...", "persian": "...", "confidence": "high" or "low"}'
 
 
-def _fields(english_max: int, persian_max: int) -> str:
+def _fields(english_max: int, persian_max: int, max_numbers: int) -> str:
     return f"""1. "english": a friendly, natural Daily Fact, the way a local friend would tell it
    (not a tourist guide). At most 2 short sentences and at most {english_max} characters.
+   At most {max_numbers} numbers in total (years count): pick the most useful ones, leave the
+   rest out.
 2. "persian": a natural, non-literal Persian (Farsi) version of your English, the way a friend
    would tell it as a tip. Same meaning, no added claims. Persian script (Latin letters only for
    names). Write every number with digits: exactly the numbers in your English, no others.
@@ -237,14 +304,16 @@ def _fields(english_max: int, persian_max: int) -> str:
    otherwise "low"."""
 
 
-def writing_prompt(research_answer: str, english_max: int, persian_max: int) -> str:
+def writing_prompt(
+    research_answer: str, english_max: int, persian_max: int, max_numbers: int
+) -> str:
     return f"""Researched answer (from a Google Search grounded answer):
 {research_answer}
 
 Turn it into one short "Daily Fact" for a video about everyday life in Vienna.
 Audience: Persian speakers living in Vienna, and an international audience.
 
-{_fields(english_max, persian_max)}
+{_fields(english_max, persian_max, max_numbers)}
 
 {_ACCURACY_RULES}
 
@@ -252,7 +321,12 @@ Return only this JSON object: {_JSON_SHAPE}"""
 
 
 def shorten_prompt(
-    research_answer: str, english: str, persian: str, english_max: int, persian_max: int
+    research_answer: str,
+    english: str,
+    persian: str,
+    english_max: int,
+    persian_max: int,
+    max_numbers: int,
 ) -> str:
     return f"""Researched answer (from a Google Search grounded answer):
 {research_answer}
@@ -263,7 +337,7 @@ Persian: {persian}
 
 Write a shorter version of the SAME fact. You may only leave out words or details.
 
-{_fields(english_max, persian_max)}
+{_fields(english_max, persian_max, max_numbers)}
 
 {_ACCURACY_RULES}
 
@@ -302,6 +376,7 @@ class DailyFactMaker:
         self.categories = tuple(categories)
         self.brand = brand
         self.clock = clock
+        self._ranking = ranking_pattern(settings.ranking_words)
 
     def make(self, day: date) -> DailyFact:
         """Produce the fact for `day`, or raise NoFactToday. GeminiError propagates."""
@@ -310,16 +385,21 @@ class DailyFactMaker:
         for attempt in range(self.settings.flow_retries + 1):
             category, topic = pick_topic(day, self.categories, attempt)
             log.info("Attempt %d: %s / %s", attempt + 1, category, topic)
-            run.candidate = ""
+            # Per attempt: a rejected attempt must not report the previous attempt's values.
+            run.candidate = run.research_model = run.writing_model = run.verify_model = ""
             try:
                 return self._attempt(day, category, topic, run)
             except _Rejected as rejection:
                 log.warning(
-                    "Attempt %d rejected (%s): %s | candidate English: %s",
+                    "Attempt %d rejected (%s): %s | candidate English: %s"
+                    " | models: research=%s writing=%s verify=%s",
                     attempt + 1,
                     topic,
                     rejection,
                     repr(run.candidate) if run.candidate else "(none written yet)",
+                    run.research_model or "-",
+                    run.writing_model or "-",
+                    run.verify_model or "-",
                 )
                 reasons.append(f"{topic}: {rejection}")
         raise NoFactToday(
@@ -344,6 +424,15 @@ class DailyFactMaker:
         run.candidate = english
         if not english:
             raise _Rejected("writing answer has empty English")
+        if self._ranking is not None and (found := self._ranking.search(english)):
+            raise _Rejected(f"English contains a ranking word: {found.group(0)!r}")
+        # Fewer claims per fact: each extra number is one more thing that can be wrong.
+        found_numbers = numbers(english)
+        if len(found_numbers) > self.settings.english_max_numbers:
+            raise _Rejected(
+                f"English has {len(found_numbers)} numbers {sorted(found_numbers)} "
+                f"(max {self.settings.english_max_numbers})"
+            )
         if not _ARABIC_SCRIPT.search(persian):
             raise _Rejected("Persian text contains no Persian script")
         if _LINK.search(english) or _LINK.search(persian):
@@ -358,13 +447,13 @@ class DailyFactMaker:
             )
         return english, persian
 
-    def _fits(self, english: str, persian: str, sources: Sequence[Source]) -> str | None:
-        """None if the text fits; otherwise why it does not."""
+    def _fits(self, english: str, persian: str, line: str) -> str | None:
+        """None if the text fits with this source line; otherwise why it does not."""
         if len(english) > self.settings.english_max_chars:
             return f"English is {len(english)} chars (max {self.settings.english_max_chars})"
         if len(persian) > self.settings.persian_max_chars:
             return f"Persian is {len(persian)} chars (max {self.settings.persian_max_chars})"
-        spec = OverlaySpec(english, persian, title=TITLE, source=source_line(sources))
+        spec = OverlaySpec(english, persian, title=TITLE, source=line)
         try:
             render_overlay(spec, self.brand)
         except OverlayError as exc:
@@ -385,10 +474,14 @@ class DailyFactMaker:
         verdict = parse_verdict(answer)
         if verdict != "SUPPORTED":
             raise _Rejected(f"verification is not SUPPORTED ({verdict}): {_clean(answer)!r}")
-        return Verification(verdict=verdict, answer=answer, sources=check.sources)
+        official = any(is_official(s, self.settings.official_domains) for s in check.sources)
+        return Verification(
+            verdict=verdict, answer=answer, sources=check.sources, official_source=official
+        )
 
     def _attempt(self, day: date, category: str, topic: str, run: _Run) -> DailyFact:
         settings = self.settings
+        domains = settings.official_domains
         earlier = self.store.for_topic(topic, settings.same_topic_facts_in_prompt, day.isoformat())
         research = self.client.research(research_prompt(topic, [f.english for f in earlier]))
         run.usage += research.usage
@@ -403,18 +496,30 @@ class DailyFactMaker:
 
         # The English is rewritten from the grounded answer (style only, no added claims).
         english, persian = self._write(
-            writing_prompt(answer, settings.english_max_chars, settings.persian_max_chars), run
+            writing_prompt(
+                answer,
+                settings.english_max_chars,
+                settings.persian_max_chars,
+                settings.english_max_numbers,
+            ),
+            run,
         )
-        problem = self._fits(english, persian, research.sources)
+        line = source_line(research.sources, (), domains)
+        problem = self._fits(english, persian, line)
         if problem:
             log.info("Too long (%s); asking once for a shorter version", problem)
             english, persian = self._write(
                 shorten_prompt(
-                    answer, english, persian, settings.english_max_chars, settings.persian_max_chars
+                    answer,
+                    english,
+                    persian,
+                    settings.english_max_chars,
+                    settings.persian_max_chars,
+                    settings.english_max_numbers,
                 ),
                 run,
             )
-            problem = self._fits(english, persian, research.sources)
+            problem = self._fits(english, persian, line)
             if problem:
                 raise _Rejected(f"still too long after shortening: {problem}")
 
@@ -422,6 +527,11 @@ class DailyFactMaker:
             raise _Rejected("too similar to a stored fact")
 
         verification = self._verify(english, run)
+        # An official verify source may now be shown instead: the layout must still fit.
+        screen = source_domain(research.sources, verification.sources, domains)
+        final_line = f"Source: {screen}"
+        if final_line != line and (problem := self._fits(english, persian, final_line)):
+            raise _Rejected(f"does not fit with the source line {final_line!r}: {problem}")
         return DailyFact(
             date=day.isoformat(),
             category=category,
@@ -430,6 +540,7 @@ class DailyFactMaker:
             persian=persian,
             research_answer=answer,
             sources=research.sources,
+            screen_source=screen,
             verification=verification,
             models={
                 "research": run.research_model,
@@ -442,6 +553,15 @@ class DailyFactMaker:
 
 
 # --------------------------------------------------------------------------------- output
+
+
+def fact_path(content_dir: Path, day: str) -> Path:
+    return content_dir / f"{day}_daily_fact.json"
+
+
+def _write_json(path: Path, record: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def save_fact(fact: DailyFact, content_dir: Path, store: FactStore) -> Path:
@@ -463,11 +583,8 @@ def save_fact(fact: DailyFact, content_dir: Path, store: FactStore) -> Path:
             verification=fact.verification.to_dict(),
         )
     )
-    content_dir.mkdir(parents=True, exist_ok=True)
-    path = content_dir / f"{fact.date}_daily_fact.json"
-    path.write_text(
-        json.dumps(fact.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    path = fact_path(content_dir, fact.date)
+    _write_json(path, fact.to_dict())
     return path
 
 
@@ -482,6 +599,79 @@ def save_preview(fact: DailyFact, video: Path, at: float, out_dir: Path, brand: 
     return save_png(frame.convert("RGB"), out_dir / f"daily_fact_{fact.date}.png")
 
 
+# --------------------------------------------------------------------------------- review
+
+
+def _source_lines(sources: Any) -> list[str]:
+    lines = []
+    for source in sources or []:
+        state = "resolved" if source.get("resolved") else "unresolved"
+        lines.append(f"  - {source.get('title')}  {source.get('url')}  ({state})")
+    return lines or ["  (none)"]
+
+
+def review_text(record: Mapping[str, Any]) -> str:
+    """What a human sees before approving or rejecting a draft."""
+    verification = record.get("verification") or {}
+    official = verification.get("official_source")
+    return "\n".join(
+        [
+            f"Date:     {record.get('date')}  ({record.get('category')} / {record.get('topic')})",
+            f"English:  {record.get('english')}",
+            f"Persian:  {record.get('persian')}",
+            f"Verify verdict:  {verification.get('verdict')}",
+            f"Verify answer:   {_clean(str(verification.get('answer', '')))}",
+            f"official_source: {official}"
+            + ("" if official else "  <- no official source in the verify call"),
+            f"On-screen source: {record.get('screen_source')}",
+            "Research sources:",
+            *_source_lines(record.get("sources")),
+            "Verify sources:",
+            *_source_lines(verification.get("sources")),
+        ]
+    )
+
+
+def review(
+    day: str,
+    decision: str,
+    store: FactStore,
+    content_dir: Path,
+    clock: Callable[[], datetime],
+    ask: Callable[[str], str] | None = None,
+) -> bool:
+    """Human approval gate: show the draft for `day`, ask y/N, then set approved or rejected.
+
+    Returns True if the status changed. Only drafts can be reviewed (StoreError otherwise).
+    """
+    status = _REVIEW_STATUS[decision]
+    path = fact_path(content_dir, day)
+    stored = store.get(day)
+    if stored is None or not path.is_file():
+        raise StoreError(f"No Daily Fact for {day} (database row and {path.name} are needed)")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    if stored.status != STATUS_DRAFT or record.get("status") != STATUS_DRAFT:
+        raise StoreError(
+            f"The fact for {day} has status '{stored.status}'; only drafts can be reviewed"
+        )
+    print(review_text(record))
+    reply = (ask or input)(f"{decision.capitalize()} the Daily Fact for {day}? [y/N]: ")
+    if reply.strip().lower() not in ("y", "yes"):
+        print("No change.")
+        return False
+    at = clock().isoformat(timespec="seconds")
+    store.set_status(day, status, at)
+    record["status"] = status
+    record[f"{status}_at"] = at
+    _write_json(path, record)
+    log.info("Daily Fact %s %s by human review at %s", day, status, at)
+    print(f"{day}: {status} at {at}")
+    return True
+
+
+# ------------------------------------------------------------------------------------ CLI
+
+
 def _parse_date(value: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -489,30 +679,51 @@ def _parse_date(value: str) -> date:
         raise argparse.ArgumentTypeError(f"not a date in YYYY-MM-DD form: {value!r}") from None
 
 
+def _utf8_stdout() -> None:
+    """Persian text must not crash a console/pipe with a legacy code page."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        with contextlib.suppress(ValueError, OSError):
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m vienna_daily.content.daily_fact",
-        description="Make the Daily Fact for one date (saved as a draft; nothing is published).",
+        description="Make the Daily Fact for one date (saved as a draft; nothing is published), "
+        "or approve / reject a draft after reading it.",
     )
-    parser.add_argument("--date", type=_parse_date, required=True, help="YYYY-MM-DD")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--date", type=_parse_date, help="make the draft for YYYY-MM-DD")
+    action.add_argument("--approve", type=_parse_date, metavar="YYYY-MM-DD", help="approve")
+    action.add_argument("--reject", type=_parse_date, metavar="YYYY-MM-DD", help="reject")
     parser.add_argument("--preview", type=Path, help="video file for a PNG preview (read only)")
     parser.add_argument("--at", type=float, help="preview frame time in seconds")
     args = parser.parse_args(argv)
     if (args.preview is None) != (args.at is None):
         parser.error("--preview and --at must be given together")
+    if args.preview is not None and args.date is None:
+        parser.error("--preview is only used with --date")
 
     try:
         config = load_config()
         paths = build_paths(config)
         setup_logging(paths.log_file)
         settings = load_content_settings()
-        brand = load_brand()
         zone = ZoneInfo(config.timezone)
+        content_dir = paths.work_dir / "content"
         with FactStore(
             paths.work_dir / "content.db", settings.repeat_similarity_threshold
         ) as store:
+            if args.date is None:
+                _utf8_stdout()
+                decision = "approve" if args.approve is not None else "reject"
+                day = (args.approve or args.reject).isoformat()
+                review(day, decision, store, content_dir, lambda: datetime.now(zone))
+                return 0
             # Refuse before any API call (no tokens spent) if this date's fact is protected.
             store.check_replaceable(args.date.isoformat())
+            brand = load_brand()
             maker = DailyFactMaker(
                 GeminiClient.from_config(config, settings),
                 store,
@@ -522,7 +733,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 clock=lambda: datetime.now(zone),
             )
             fact = maker.make(args.date)
-            json_path = save_fact(fact, paths.work_dir / "content", store)
+            json_path = save_fact(fact, content_dir, store)
         print(json_path.resolve())
         if args.preview is not None:
             png = save_preview(fact, args.preview, args.at, paths.output_dir / "preview", brand)

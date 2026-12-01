@@ -4,9 +4,10 @@
 - write_json(prompt): JSON-only call, no tools -> parsed JSON object.
 
 Each call tries the configured models in order. A model is retried with exponential backoff
-only for 429, 5xx and timeouts; other API errors move on to the next model; 401/403 stop at
-once (a key problem is the same for every model). The API key never appears in an error
-message or log line: every message is redacted, and SDK exceptions are not chained.
+for 429, 5xx and timeouts, and once for a refused/reset connection; other API errors move on
+to the next model; 401/403 stop at once (a key problem is the same for every model).
+The API key never appears in an error message or log line: every message is redacted, and
+SDK exceptions are not chained.
 """
 
 from __future__ import annotations
@@ -29,9 +30,12 @@ from vienna_daily.core.config import Config
 
 ENV_NAME = "GEMINI_API_KEY"  # name of the .env entry (the value is only ever read from .env)
 REDIRECT_HOST = "vertexaisearch.cloud.google.com"  # host of grounding redirect URLs
+API_VERSION = "v1beta"  # see http_options()
 _USER_AGENT = "vienna-daily/0.1 (source link check)"
 _AUTH_CODES = (401, 403)
 _RETRY_CODES = (429,)
+_CONNECTION_RETRIES = 1  # per model, for connection refused/reset
+_CONNECTION_ERROR_NAMES = frozenset({"ConnectError", "ReadError", "WriteError"})
 
 log = logging.getLogger("vienna_daily.content.gemini")
 
@@ -145,6 +149,14 @@ def _is_timeout(exc: BaseException) -> bool:
     )
 
 
+def _is_connection_error(exc: BaseException) -> bool:
+    # Builtin ConnectionError covers refused/reset/aborted connections. The SDK's HTTP layer
+    # (httpx2) raises ConnectError / ReadError / WriteError instead (matched by name, as above).
+    return isinstance(exc, ConnectionError) or any(
+        cls.__name__ in _CONNECTION_ERROR_NAMES for cls in type(exc).__mro__
+    )
+
+
 def _final_url(request: urllib.request.Request, timeout: float, opener: Opener) -> str | None:
     try:
         with opener(request, timeout=timeout) as response:
@@ -177,6 +189,15 @@ def resolve_url(url: str, timeout: float, opener: Opener | None = None) -> str |
         ):
             return final
     return None
+
+
+def http_options(settings: ContentSettings) -> types.HttpOptions:
+    """SDK HTTP options. The API version is pinned to v1beta: google-genai 3.6 defaults the
+    Gemini API to v1 (GOOGLE_AI_API_DEFAULT_VERSION), where gemini-2.5-flash refuses the
+    Google Search tool ("Search as tool is not enabled for api version v1")."""
+    return types.HttpOptions(
+        api_version=API_VERSION, timeout=round(settings.request_timeout * 1000)
+    )
 
 
 def _grounding(response: types.GenerateContentResponse) -> types.GroundingMetadata | None:
@@ -213,10 +234,7 @@ class GeminiClient:
         if generate is None:
             # Keep the SDK client referenced: when it is garbage-collected it closes its HTTP
             # connection, and the bound generate_content alone does not keep it alive.
-            self._sdk = genai.Client(
-                api_key=api_key,
-                http_options=types.HttpOptions(timeout=round(settings.request_timeout * 1000)),
-            )
+            self._sdk = genai.Client(api_key=api_key, http_options=http_options(settings))
             generate = self._sdk.models.generate_content
         self._generate: GenerateFn = generate
 
@@ -252,6 +270,7 @@ class GeminiClient:
         retries = self.settings.retry.per_model
         for model in models:
             model_config = self._for_model(config, model)
+            connection_retries = 0
             for attempt in range(retries + 1):
                 try:
                     return self._generate(model=model, contents=prompt, config=model_config), model
@@ -264,7 +283,11 @@ class GeminiClient:
                     retryable = error.code in _RETRY_CODES or error.code >= 500
                 elif _is_timeout(error):
                     retryable = True
-                else:  # network or unexpected error: not a model problem, stop here
+                elif _is_connection_error(error):
+                    # Connection refused/reset: one retry per model, then the next model.
+                    retryable = connection_retries < _CONNECTION_RETRIES
+                    connection_retries += 1
+                else:  # unexpected error: not a model or network problem, stop here
                     raise GeminiError(f"{what} with {model} failed: {message}")
                 if retryable and attempt < retries:
                     delay = self.settings.retry.delay(attempt)

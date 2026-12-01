@@ -137,6 +137,73 @@ def test_old_database_is_migrated(tmp_path: Path) -> None:
         pass
 
 
+def test_set_status_only_from_draft(tmp_path: Path) -> None:
+    with FactStore(tmp_path / "content.db", 0.6) as store:
+        with pytest.raises(StoreError, match="No fact stored"):
+            store.set_status("2026-12-01", "approved", "t")
+        store.add(_fact("2026-12-01", "Draft."))
+        with pytest.raises(StoreError, match="only set approved or rejected"):
+            store.set_status("2026-12-01", "published", "t")
+        assert store.approved("2026-12-01") is None
+        updated = store.set_status("2026-12-01", "approved", "2026-12-01T10:00:00+01:00")
+        assert (updated.status, updated.approved_at, updated.rejected_at) == (
+            "approved",
+            "2026-12-01T10:00:00+01:00",
+            "",
+        )
+        assert store.approved("2026-12-01") == updated
+        with pytest.raises(StoreError, match="only drafts can be reviewed"):
+            store.set_status("2026-12-01", "rejected", "t")
+        with pytest.raises(StoreError, match="protected"):
+            store.add(_fact("2026-12-01", "Replacement."))
+        store.add(_fact("2026-12-02", "Other."))
+        rejected = store.set_status("2026-12-02", "rejected", "2026-12-02T10:00:00+01:00")
+        assert (rejected.status, rejected.rejected_at) == ("rejected", "2026-12-02T10:00:00+01:00")
+        assert store.approved("2026-12-02") is None
+        assert store.approved("2026-12-09") is None
+
+
+def test_rejected_fact_is_replaced_and_kept_in_history(tmp_path: Path) -> None:
+    with FactStore(tmp_path / "content.db", 0.6) as store:
+        store.add(_fact("2026-12-01", "First try."))
+        store.set_status("2026-12-01", "rejected", "2026-12-01T10:00:00+01:00")
+        store.check_replaceable("2026-12-01")  # rejected: may be remade
+        new = StoredFact(
+            "2026-12-01", "topic", "Second try.", PERSIAN_SHORT, (), "draft", "2026-12-01T11:00"
+        )
+        store.add(new)
+        assert store.get("2026-12-01") == new  # rejected_at cleared on the new draft
+        assert store.history("2026-12-01") == [
+            (
+                StoredFact(
+                    "2026-12-01",
+                    "topic",
+                    "First try.",
+                    PERSIAN_SHORT,
+                    ({"title": "wien.gv.at", "url": "https://www.wien.gv.at/x", "resolved": True},),
+                    "rejected",
+                    "2026-12-01T08:00:00+01:00",
+                    rejected_at="2026-12-01T10:00:00+01:00",
+                ),
+                "2026-12-01T11:00",
+            )
+        ]
+        store.add(_fact("2026-12-01", "Third try."))  # draft over draft: no history row
+        assert len(store.history("2026-12-01")) == 1
+        assert store.history("2026-12-02") == []
+
+
+def test_approved_fact_is_never_replaced(tmp_path: Path) -> None:
+    with FactStore(tmp_path / "content.db", 0.6) as store:
+        store.add(_fact("2026-12-01", "Approved text."))
+        store.set_status("2026-12-01", "approved", "t")
+        with pytest.raises(StoreError, match="only drafts and rejected facts can be replaced"):
+            store.add(_fact("2026-12-01", "New."))
+        fact = store.get("2026-12-01")
+        assert fact is not None and fact.english == "Approved text."
+        assert store.history("2026-12-01") == []
+
+
 def test_add_same_date_replaces(tmp_path: Path) -> None:
     db = tmp_path / "content.db"
     with FactStore(db, 0.6) as store:

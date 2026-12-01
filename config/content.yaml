@@ -4,7 +4,9 @@
 models:            # tried in order; the next model is used when one fails
   research: ["gemini-3.5-flash", "gemini-2.5-flash"]   # grounded (Google Search tool)
   writing: ["gemini-3.5-flash", "gemini-2.5-flash"]    # JSON output, no search
-  verify: ["gemini-3.5-flash", "gemini-2.5-flash"]     # grounded check of the final English
+  # Grounded check of the final English. A different model from writing goes first, so the
+  # check is less likely to share the writer's mistakes.
+  verify: ["gemini-2.5-flash", "gemini-3.5-flash"]
 
 temperature: 0.4
 
@@ -15,7 +17,8 @@ thinking_levels:
   gemini-3.5-flash: low
 
 retries:
-  per_model: 3               # extra attempts per model, only for 429 / 5xx / timeouts
+  per_model: 3               # extra attempts per model for 429 / 5xx / timeouts
+                             # (connection errors: 1 retry per model, then the next model)
   backoff_start_seconds: 5   # wait before retry 1; doubles each retry (5, 10, 20)
 
 timeouts:
@@ -24,7 +27,41 @@ timeouts:
 
 english_max_chars: 180
 persian_max_chars: 200
+english_max_numbers: 2   # distinct numbers (years count) in the English; more -> rejected
 
 repeat_similarity_threshold: 0.6   # word-set Jaccard >= this against a stored fact -> repeat
 same_topic_facts_in_prompt: 3      # earlier facts on the same topic the research prompt avoids
 flow_retries: 3                    # after a rejection, retry with the next topic this many times
+
+# An English candidate containing any of these words is rejected (rankings and superlatives
+# depend on the source and date). Case-insensitive whole words: "largest" also matches
+# "sixth-largest" and "LARGEST"; "biggest" also matches "second-biggest".
+ranking_words:
+  - largest
+  - biggest
+  - smallest
+  - oldest
+  - newest
+  - youngest
+  - longest
+  - shortest
+  - highest
+  - lowest
+  - tallest
+  - busiest
+  - best
+  - worst
+  - first
+  - most
+  - least
+
+# Official sources. Recorded per fact (verification.official_source) for the human review,
+# and preferred for the on-screen "Source:". Subdomains count (www.wien.gv.at).
+official_domains:
+  - wienerlinien.at
+  - wien.gv.at
+  - statistik.at
+  - oesterreich.gv.at
+  - parlament.gv.at
+  - bmluk.gv.at
+  - wien.info

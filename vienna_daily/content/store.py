@@ -59,14 +59,41 @@ CREATE TABLE IF NOT EXISTS facts (
     status TEXT NOT NULL,
     created_at TEXT NOT NULL,
     research_answer TEXT NOT NULL DEFAULT '',
-    verification TEXT NOT NULL DEFAULT 'null'
+    verification TEXT NOT NULL DEFAULT 'null',
+    approved_at TEXT NOT NULL DEFAULT '',
+    rejected_at TEXT NOT NULL DEFAULT ''
 )
 """
 # Columns added after the first schema: (name, definition). Older databases get them on open.
 _ADDED_COLUMNS = (
     ("research_answer", "TEXT NOT NULL DEFAULT ''"),
     ("verification", "TEXT NOT NULL DEFAULT 'null'"),
+    ("approved_at", "TEXT NOT NULL DEFAULT ''"),
+    ("rejected_at", "TEXT NOT NULL DEFAULT ''"),
 )
+# Every column of a fact row except its id, in table order.
+_FACT_COLUMNS = (
+    "date, topic, english, persian, sources, status, created_at, "
+    "research_answer, verification, approved_at, rejected_at"
+)
+# Rejected facts that were replaced by a new draft for the same date (audit trail).
+_HISTORY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS facts_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    date TEXT NOT NULL,
+    topic TEXT NOT NULL,
+    english TEXT NOT NULL,
+    persian TEXT NOT NULL,
+    sources TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    research_answer TEXT NOT NULL,
+    verification TEXT NOT NULL,
+    approved_at TEXT NOT NULL,
+    rejected_at TEXT NOT NULL,
+    replaced_at TEXT NOT NULL
+)
+"""
 
 
 class StoreError(Exception):
@@ -83,7 +110,9 @@ class StoredFact:
     status: str
     created_at: str  # ISO 8601
     research_answer: str = ""  # grounded answer the fact was written from (audit trail)
-    verification: dict[str, Any] | None = None  # {"verdict", "answer", "sources"}
+    verification: dict[str, Any] | None = None  # {"verdict", "answer", "sources", ...}
+    approved_at: str = ""  # ISO 8601, set by a human approval
+    rejected_at: str = ""  # ISO 8601, set by a human rejection
 
 
 def word_set(text: str) -> frozenset[str]:
@@ -100,13 +129,34 @@ def similarity(first: str, second: str) -> float:
 
 
 STATUS_DRAFT = "draft"
+STATUS_APPROVED = "approved"  # the ONLY status later stages (video, publishing) may use
+STATUS_REJECTED = "rejected"
+_REPLACEABLE = (STATUS_DRAFT, STATUS_REJECTED)  # a new draft may overwrite these
+
+
+def _to_fact(row: sqlite3.Row) -> StoredFact:
+    return StoredFact(
+        date=row["date"],
+        topic=row["topic"],
+        english=row["english"],
+        persian=row["persian"],
+        sources=tuple(json.loads(row["sources"])),
+        status=row["status"],
+        created_at=row["created_at"],
+        research_answer=row["research_answer"],
+        verification=json.loads(row["verification"]),
+        approved_at=row["approved_at"],
+        rejected_at=row["rejected_at"],
+    )
 
 
 class FactStore:
     """Facts keyed by date.
 
-    Adding a fact for a date that already has one replaces it only while the stored fact is
-    still a draft; any other status (e.g. a published fact) is protected and add() refuses.
+    Adding a fact for a date that already has one replaces it only if the stored fact is a
+    draft or was rejected (a rejected fact is first copied to facts_history). Any other status
+    (approved, later published) is protected and add() refuses. Only a human review moves a
+    draft to approved or rejected (set_status).
     """
 
     def __init__(self, db_path: Path | str, threshold: float) -> None:
@@ -123,6 +173,7 @@ class FactStore:
             for name, definition in _ADDED_COLUMNS:
                 if name not in present:  # database created by an older version
                     self._conn.execute(f"ALTER TABLE facts ADD COLUMN {name} {definition}")
+            self._conn.execute(_HISTORY_SCHEMA)
 
     def __enter__(self) -> FactStore:
         return self
@@ -144,29 +195,41 @@ class FactStore:
         return rows[0] if rows else None
 
     def check_replaceable(self, day: str) -> None:
-        """Raise StoreError if `day` already has a fact that is no longer a draft."""
+        """Raise StoreError if `day` has a fact that may not be replaced (not draft/rejected)."""
         existing = self.get(day)
-        if existing is not None and existing.status != STATUS_DRAFT:
+        if existing is not None and existing.status not in _REPLACEABLE:
             raise StoreError(
                 f"The fact for {day} has status '{existing.status}' and is protected; "
-                "only drafts can be replaced"
+                "only drafts and rejected facts can be replaced"
             )
 
     def add(self, fact: StoredFact) -> None:
-        """Insert the fact, or replace the same date's fact if that one is still a draft."""
+        """Insert the fact, or replace the same date's draft or rejected fact.
+
+        A replaced rejected fact is copied to facts_history first (replaced_at = the new
+        fact's created_at), in the same transaction as the replacement.
+        """
         self.check_replaceable(fact.date)  # single-writer CLI: no concurrent writers expected
+        existing = self.get(fact.date)
         with self._conn:
+            if existing is not None and existing.status == STATUS_REJECTED:
+                self._conn.execute(
+                    f"INSERT INTO facts_history ({_FACT_COLUMNS}, replaced_at) "
+                    f"SELECT {_FACT_COLUMNS}, ? FROM facts WHERE date = ?",
+                    (fact.created_at, fact.date),
+                )
             self._conn.execute(
                 """
                 INSERT INTO facts (date, topic, english, persian, sources, status, created_at,
-                                   research_answer, verification)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   research_answer, verification, approved_at, rejected_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date) DO UPDATE SET
                     topic = excluded.topic, english = excluded.english,
                     persian = excluded.persian, sources = excluded.sources,
                     status = excluded.status, created_at = excluded.created_at,
                     research_answer = excluded.research_answer,
-                    verification = excluded.verification
+                    verification = excluded.verification,
+                    approved_at = excluded.approved_at, rejected_at = excluded.rejected_at
                 """,
                 (
                     fact.date,
@@ -178,25 +241,46 @@ class FactStore:
                     fact.created_at,
                     fact.research_answer,
                     json.dumps(fact.verification, ensure_ascii=False),
+                    fact.approved_at,
+                    fact.rejected_at,
                 ),
             )
 
-    def _rows(self, query: str, params: Sequence[Any]) -> list[StoredFact]:
-        rows = self._conn.execute(query, params).fetchall()
-        return [
-            StoredFact(
-                date=row["date"],
-                topic=row["topic"],
-                english=row["english"],
-                persian=row["persian"],
-                sources=tuple(json.loads(row["sources"])),
-                status=row["status"],
-                created_at=row["created_at"],
-                research_answer=row["research_answer"],
-                verification=json.loads(row["verification"]),
+    def history(self, day: str) -> list[tuple[StoredFact, str]]:
+        """Replaced rejected facts for `day` as (fact, replaced_at), oldest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM facts_history WHERE date = ? ORDER BY id", (day,)
+        ).fetchall()
+        return [(_to_fact(row), row["replaced_at"]) for row in rows]
+
+    def set_status(self, day: str, status: str, at: str) -> StoredFact:
+        """Human review: move the draft for `day` to approved or rejected, stamped `at`."""
+        if status not in (STATUS_APPROVED, STATUS_REJECTED):
+            raise StoreError(f"A review can only set approved or rejected, not {status!r}")
+        existing = self.get(day)
+        if existing is None:
+            raise StoreError(f"No fact stored for {day}")
+        if existing.status != STATUS_DRAFT:
+            raise StoreError(
+                f"The fact for {day} has status '{existing.status}'; only drafts can be reviewed"
             )
-            for row in rows
-        ]
+        column = "approved_at" if status == STATUS_APPROVED else "rejected_at"
+        with self._conn:
+            self._conn.execute(
+                f"UPDATE facts SET status = ?, {column} = ? WHERE date = ? AND status = ?",
+                (status, at, day, STATUS_DRAFT),
+            )
+        updated = self.get(day)
+        assert updated is not None  # the row was just read and updated
+        return updated
+
+    def approved(self, day: str) -> StoredFact | None:
+        """The fact for `day` only if a human approved it. Later stages must use only this."""
+        fact = self.get(day)
+        return fact if fact is not None and fact.status == STATUS_APPROVED else None
+
+    def _rows(self, query: str, params: Sequence[Any]) -> list[StoredFact]:
+        return [_to_fact(row) for row in self._conn.execute(query, params).fetchall()]
 
     def recent(self, n: int, exclude_date: str | None = None) -> list[StoredFact]:
         """The `n` most recent facts by date, newest first (optionally skipping one date)."""

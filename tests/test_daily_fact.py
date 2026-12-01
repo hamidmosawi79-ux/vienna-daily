@@ -32,21 +32,31 @@ from vienna_daily.content.daily_fact import (
     DailyFactMaker,
     NoFactToday,
     Verification,
+    is_official,
     main,
     numbers,
     parse_verdict,
     pick_topic,
+    ranking_pattern,
     research_prompt,
+    review,
+    review_text,
     save_fact,
     save_preview,
+    source_domain,
     source_line,
     verify_prompt,
 )
 from vienna_daily.content.gemini import ENV_NAME, GeminiClient, GeminiError, Source
-from vienna_daily.content.settings import Category, ContentSettings, load_topics
+from vienna_daily.content.settings import (
+    Category,
+    ContentSettings,
+    load_content_settings,
+    load_topics,
+)
 from vienna_daily.content.store import FactStore, StoredFact, StoreError
 from vienna_daily.core.config import Config
-from vienna_daily.overlay import Brand, load_brand
+from vienna_daily.overlay import Brand, OverlayError, load_brand, render_overlay
 from vienna_daily.overlay.preview import PreviewError
 
 DAY = date(2026, 12, 2)
@@ -167,9 +177,13 @@ def test_make_fact(store: FactStore, brand: Brand) -> None:
     assert fact.token_usage["calls"] == 3  # research + writing + verify
     assert fact.token_usage["total"] == 230 + 15 + 48
     assert fact.verification == Verification(
-        "SUPPORTED", SUPPORTED_ANSWER, (Source("wienerlinien.at", VERIFY_URL, True),)
+        "SUPPORTED",
+        SUPPORTED_ANSWER,
+        (Source("wienerlinien.at", VERIFY_URL, True),),
+        official_source=True,
     )
-    # The on-screen source stays the first research source, not the verify source.
+    # Both wien.gv.at (research) and wienerlinien.at (verify) are official: research first.
+    assert fact.screen_source == "wien.gv.at"
     assert fact.overlay_spec().source == "Source: wien.gv.at"
     assert fact.created_at == "2026-12-01T09:30:00+01:00"
     assert fact.status == "draft"
@@ -178,6 +192,7 @@ def test_make_fact(store: FactStore, brand: Brand) -> None:
     research_text = fake.calls[0][2]
     assert research_text == research_prompt(topic)
     assert research_text.startswith("Use Google Search.")
+    assert research_text.endswith("Avoid rankings.")
     assert topic in research_text
     assert len(research_text) < 400
     assert "Vienna has many trams." not in research_text  # other topic: not listed
@@ -189,16 +204,27 @@ def test_make_fact(store: FactStore, brand: Brand) -> None:
     assert ANSWER in writing_text
     assert "Use ONLY claims that are stated in the researched answer" in writing_text
     assert "Never invent numbers, dates or names" in writing_text
+    assert "No rankings or superlatives at all" in writing_text
+    assert "even if the researched answer states them" in writing_text
+    assert "Keep exactly what each number measures" in writing_text
+    assert "At most 2 numbers in total (years count)" in writing_text
+    assert "Do not use ranking words even as idioms" in writing_text
+    assert "route length vs\n  track length" in writing_text
     assert "at most 180 characters" in writing_text
     # Verify prompt: a third grounded call, short, containing the final English.
     kind, _, verify_text = fake.calls[2]
     assert kind == "research"  # grounded (Google Search tool)
     assert verify_text == verify_prompt(ENGLISH)
     assert f'"{ENGLISH}"' in verify_text
-    assert len(verify_text) < 400
+    assert len(verify_text) < 600  # still short: 4 lines (Stage 4.4 H1 added the time-word check)
     assert verify_text.startswith("Use Google Search, preferring official sources")
+    assert "Check that each number describes the same thing as in the sources" in (verify_text)
     assert verify_text.splitlines()[-1] == (
-        "First line: SUPPORTED, CONTRADICTED or UNCLEAR. Then one sentence why."
+        "First line: exactly one word: SUPPORTED, CONTRADICTED or UNCLEAR. Then, on a new line, "
+        "one sentence why."
+    )
+    assert "Check every claim, including time words like originally, today, always, since." in (
+        verify_text
     )
 
 
@@ -408,6 +434,8 @@ def test_429_falls_back_inside_the_flow(store: FactStore, brand: Brand) -> None:
         ("Unclear", "UNCLEAR"),
         ("Mostly supported\nWhy.", None),
         ("SUPPORTED, but the year is 1928.", None),
+        # Seen from gemini-2.5-flash: verdict and reason on one line -> still rejected.
+        ("SUPPORTED. The statement accurately reflects the original cost.\nMore.", None),
         ("The statement is SUPPORTED.", None),
         ("", None),
     ],
@@ -529,6 +557,8 @@ def test_rejection_logs_candidate_english(
     assert "no sources" in first and "candidate English: (none written yet)" in first
     assert "not SUPPORTED (UNCLEAR)" in second
     assert f"candidate English: {ENGLISH!r}" in second
+    assert "models: research=model-a writing=- verify=-" in first  # only research was called
+    assert "models: research=model-a writing=model-a verify=model-a" in second
 
 
 # ------------------------------------------------------------------- on-screen source
@@ -553,6 +583,163 @@ def test_fact_shows_resolved_source_when_first_is_unresolved(
     fact = _maker(fake, store, brand).make(DAY)
     assert fact.sources[0].resolved is False  # the order of sources is kept
     assert fact.overlay_spec().source == "Source: wien.gv.at"
+
+
+# ----------------------------------------------------------------- rankings (F1)
+
+
+@pytest.mark.parametrize(
+    "english",
+    [
+        "Vienna's tram network is the sixth-largest in the world.",
+        "It is the LARGEST network in Austria.",
+        "The second-biggest station is Praterstern.",
+        "The U4 was the first line to open in 1976.",
+        "The best view of the city is from the Kahlenberg.",
+        "Most shops close on Sundays.",
+    ],
+)
+def test_ranking_word_rejected(store: FactStore, brand: Brand, english: str) -> None:
+    fake = FakeGenerate(research=[_good_research(ANSWER)], writing=[json_response(english, "x")])
+    with pytest.raises(NoFactToday, match="English contains a ranking word"):
+        _maker(fake, store, brand, make_settings(flow_retries=0)).make(DAY)
+    assert len(fake.calls) == 2  # rejected before the verify call
+
+
+def test_ranking_pattern_whole_words_only() -> None:
+    pattern = ranking_pattern(load_content_settings().ranking_words)
+    assert pattern is not None
+    for text in ("sixth-largest", "Third Largest", "most people", "Vienna's first tram"):
+        assert pattern.search(text), text
+    for text in (
+        "almost",
+        "firstly",
+        "mostly",
+        "Biggestville",
+        "the 5.3 km Ring",
+        "Shops open only on Sundays in summer.",  # "only" is not a ranking word
+    ):
+        assert not pattern.search(text), text
+    assert ranking_pattern(()) is None
+
+
+# ------------------------------------------------------------ at most 2 numbers (G2)
+
+
+def test_more_than_two_numbers_rejected(store: FactStore, brand: Brand) -> None:
+    english = "Trams started in 1865. Today 29 lines serve 1,224 stops."
+    fake = FakeGenerate(research=[_good_research(ANSWER)], writing=[json_response(english, "x")])
+    with pytest.raises(
+        NoFactToday, match=r"English has 3 numbers \['1224', '1865', '29'\] \(max 2\)"
+    ):
+        _maker(fake, store, brand, make_settings(flow_retries=0)).make(DAY)
+    assert len(fake.calls) == 2  # rejected before the verify call
+
+
+def test_two_numbers_accepted(store: FactStore, brand: Brand) -> None:
+    english = "Vienna's trams started in 1865 and today run on 29 lines."
+    persian = PERSIAN_SHORT.replace(_fa("1700"), _fa("1865") + " " + _fa("29"))
+    fake = FakeGenerate(
+        research=[_good_research(ANSWER), _supported()],
+        writing=[json_response(english, persian)],
+    )
+    fact = _maker(fake, store, brand, make_settings(flow_retries=0)).make(DAY)
+    assert numbers(fact.english) == {"1865", "29"}
+    assert "At most 2 numbers" in fake.calls[1][2]
+
+
+# -------------------------------------------------------------- official sources (F2)
+
+
+def test_is_official_matches_domain_and_subdomains() -> None:
+    domains = ("wien.gv.at", "wienerlinien.at")
+    assert is_official(Source("x", "https://www.wien.gv.at/a", True), domains)
+    assert is_official(Source("x", "https://wien.gv.at/a", True), domains)
+    assert is_official(Source("wienerlinien.at", REDIRECT + "z", False), domains)  # by title
+    assert not is_official(Source("x", "https://notwien.gv.at.evil.com/a", True), domains)
+    assert not is_official(Source("x", "https://en.wikipedia.org/a", True), domains)
+
+
+def test_source_domain_prefers_resolved_official() -> None:
+    wiki = Source("wikipedia.org", "https://en.wikipedia.org/wiki/Trams", True)
+    unresolved_official = Source("wien.gv.at", REDIRECT + "u", False)
+    official_verify = Source("wienerlinien.at", "https://www.wienerlinien.at/x", True)
+    domains = ("wien.gv.at", "wienerlinien.at")
+    # Official verify source beats a non-official research source.
+    assert source_domain([wiki], [official_verify], domains) == "wienerlinien.at"
+    # An unresolved official source is not shown (its real page is unknown).
+    assert source_domain([unresolved_official, wiki], [], domains) == "en.wikipedia.org"
+    # No official source at all: first resolved research source, as before.
+    assert source_domain([unresolved_official, wiki], [wiki], ()) == "en.wikipedia.org"
+
+
+def test_official_verify_source_is_shown_and_flagged(store: FactStore, brand: Brand) -> None:
+    research_sources = [("wikipedia.org", REDIRECT + "w")]
+    opener = redirect_opener(
+        {REDIRECT + "w": "https://en.wikipedia.org/wiki/Ringstrasse", REDIRECT + "v1": VERIFY_URL}
+    )
+    settings = make_settings()
+    fake = FakeGenerate(
+        research=[response(ANSWER, research_sources), _supported()],
+        writing=[json_response(ENGLISH, PERSIAN_RING)],
+    )
+    maker = DailyFactMaker(
+        make_client(fake, settings=settings, opener=opener),
+        store,
+        settings,
+        CATEGORIES,
+        brand,
+        clock=lambda: NOW,
+    )
+    fact = maker.make(DAY)
+    assert fact.verification.official_source is True
+    assert fact.screen_source == "wienerlinien.at"  # official verify source preferred
+
+
+def test_unofficial_verify_is_recorded_not_rejected(store: FactStore, brand: Brand) -> None:
+    unofficial = [("tramway.at", REDIRECT + "t")]
+    fake = FakeGenerate(
+        research=[_good_research(ANSWER), response(SUPPORTED_ANSWER, unofficial)],
+        writing=[json_response(ENGLISH, PERSIAN_RING)],
+    )
+    fact = _maker(fake, store, brand).make(DAY)
+    assert fact.verification.official_source is False  # recorded for the human review
+    assert fact.verification.verdict == "SUPPORTED"
+
+
+def test_final_source_line_must_fit(
+    store: FactStore, brand: Brand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str | None] = []
+    real_render = render_overlay
+
+    def render(spec: Any, brand_: Brand) -> Any:
+        calls.append(spec.source)
+        if spec.source == "Source: wienerlinien.at":
+            raise OverlayError("too wide")
+        return real_render(spec, brand_)
+
+    monkeypatch.setattr(daily_fact, "render_overlay", render)
+    research_sources = [("wikipedia.org", REDIRECT + "w")]
+    opener = redirect_opener(
+        {REDIRECT + "w": "https://en.wikipedia.org/wiki/R", REDIRECT + "v1": VERIFY_URL}
+    )
+    settings = make_settings(flow_retries=0)
+    fake = FakeGenerate(
+        research=[response(ANSWER, research_sources), _supported()],
+        writing=[json_response(ENGLISH, PERSIAN_RING)],
+    )
+    maker = DailyFactMaker(
+        make_client(fake, settings=settings, opener=opener),
+        store,
+        settings,
+        CATEGORIES,
+        brand,
+        clock=lambda: NOW,
+    )
+    with pytest.raises(NoFactToday, match="does not fit with the source line"):
+        maker.make(DAY)
+    assert calls == ["Source: en.wikipedia.org", "Source: wienerlinien.at"]
 
 
 # ------------------------------------------------------------------- protected dates
@@ -584,8 +771,12 @@ def _fact() -> DailyFact:
         persian=PERSIAN_RING,
         research_answer=ANSWER,
         sources=(Source("wien.gv.at", FINAL_URL, True),),
+        screen_source="wien.gv.at",
         verification=Verification(
-            "SUPPORTED", SUPPORTED_ANSWER, (Source("wienerlinien.at", VERIFY_URL, True),)
+            "SUPPORTED",
+            SUPPORTED_ANSWER,
+            (Source("wienerlinien.at", VERIFY_URL, True),),
+            official_source=True,
         ),
         models={"research": "model-a", "writing": "model-a", "verify": "model-a"},
         token_usage={"total": 293, "calls": 3},
@@ -605,6 +796,7 @@ def test_json_output_shape(tmp_path: Path, store: FactStore) -> None:
         "persian",
         "research_answer",
         "sources",
+        "screen_source",
         "verification",
         "models",
         "token_usage",
@@ -616,7 +808,9 @@ def test_json_output_shape(tmp_path: Path, store: FactStore) -> None:
         "verdict": "SUPPORTED",
         "answer": SUPPORTED_ANSWER,
         "sources": [{"title": "wienerlinien.at", "url": VERIFY_URL, "resolved": True}],
+        "official_source": True,
     }
+    assert data["screen_source"] == "wien.gv.at"
     assert data["models"]["verify"] == "model-a"
     assert data["persian"] == PERSIAN_RING
     assert data["status"] == "draft"
@@ -713,6 +907,179 @@ def test_cli_refuses_protected_date_before_api_calls(
     assert cli.calls == []  # no tokens spent
 
 
+def _saved_draft(tmp_path: Path, store: FactStore) -> Path:
+    return save_fact(_fact(), tmp_path / "content", store)
+
+
+@pytest.mark.parametrize(
+    ("decision", "status", "stamp"),
+    [("approve", "approved", "approved_at"), ("reject", "rejected", "rejected_at")],
+)
+def test_review_sets_status_in_db_and_json(
+    tmp_path: Path,
+    store: FactStore,
+    capsys: pytest.CaptureFixture[str],
+    decision: str,
+    status: str,
+    stamp: str,
+) -> None:
+    path = _saved_draft(tmp_path, store)
+    prompts: list[str] = []
+
+    def ask(prompt: str) -> str:
+        prompts.append(prompt)
+        return "y"
+
+    changed = review("2026-12-02", decision, store, tmp_path / "content", lambda: NOW, ask)
+    assert changed is True
+    assert prompts == [f"{decision.capitalize()} the Daily Fact for 2026-12-02? [y/N]: "]
+    shown = capsys.readouterr().out
+    for expected in (ENGLISH, PERSIAN_RING, "Verify verdict:  SUPPORTED", "official_source: True"):
+        assert expected in shown
+    assert "On-screen source: wien.gv.at" in shown
+    assert VERIFY_URL in shown and FINAL_URL in shown
+    row = store.get("2026-12-02")
+    assert row is not None and row.status == status
+    assert getattr(row, stamp) == "2026-12-01T09:30:00+01:00"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["status"] == status
+    assert data[stamp] == "2026-12-01T09:30:00+01:00"
+    assert (store.approved("2026-12-02") is not None) == (status == "approved")
+
+
+@pytest.mark.parametrize("reply", ["", "n", "no", "N", "maybe", "yess"])
+def test_review_default_is_no_change(tmp_path: Path, store: FactStore, reply: str) -> None:
+    path = _saved_draft(tmp_path, store)
+    before = path.read_bytes()
+    changed = review(
+        "2026-12-02", "approve", store, tmp_path / "content", lambda: NOW, lambda _: reply
+    )
+    assert changed is False
+    assert path.read_bytes() == before
+    row = store.get("2026-12-02")
+    assert row is not None and row.status == "draft"
+    assert store.approved("2026-12-02") is None  # later stages see nothing
+
+
+def test_review_accepts_yes_variants(tmp_path: Path, store: FactStore) -> None:
+    _saved_draft(tmp_path, store)
+    assert review(
+        "2026-12-02", "approve", store, tmp_path / "content", lambda: NOW, lambda _: " YES "
+    )
+
+
+def test_only_drafts_can_be_reviewed(tmp_path: Path, store: FactStore) -> None:
+    _saved_draft(tmp_path, store)
+    content = tmp_path / "content"
+    assert review("2026-12-02", "reject", store, content, lambda: NOW, lambda _: "y")
+    for decision in ("approve", "reject"):
+        with pytest.raises(StoreError, match="only drafts can be reviewed"):
+            review("2026-12-02", decision, store, content, lambda: NOW, lambda _: "y")
+    with pytest.raises(StoreError, match="No Daily Fact for 2026-12-09"):
+        review("2026-12-09", "approve", store, content, lambda: NOW, lambda _: "y")
+
+
+def test_review_needs_json_and_matching_status(tmp_path: Path, store: FactStore) -> None:
+    path = _saved_draft(tmp_path, store)
+    content = tmp_path / "content"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["status"] = "approved"  # JSON and DB disagree: refuse
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(StoreError, match="only drafts"):
+        review("2026-12-02", "approve", store, content, lambda: NOW, lambda _: "y")
+    path.unlink()
+    with pytest.raises(StoreError, match="No Daily Fact"):
+        review("2026-12-02", "approve", store, content, lambda: NOW, lambda _: "y")
+
+
+def test_review_text_flags_missing_official_source() -> None:
+    record = _fact().to_dict()
+    record["verification"]["official_source"] = False
+    record["verification"]["sources"] = []
+    text = review_text(record)
+    assert "official_source: False  <- no official source in the verify call" in text
+    assert "Verify sources:\n  (none)" in text
+
+
+def test_cli_approve_and_reject(
+    cli: FakeGenerate,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    content = tmp_path / "data" / "work" / "content"
+    with FactStore(tmp_path / "data" / "work" / "content.db", 0.6) as db:
+        save_fact(_fact(), content, db)
+    replies = iter(["n", "y"])
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(replies))
+    assert main(["--approve", "2026-12-02"]) == 0  # "n": no change
+    assert "No change." in capsys.readouterr().out
+    assert main(["--approve", "2026-12-02"]) == 0  # "y": approved
+    assert "2026-12-02: approved at" in capsys.readouterr().out
+    assert main(["--reject", "2026-12-02"]) == 1  # no longer a draft
+    assert "only drafts can be reviewed" in capsys.readouterr().err
+    assert cli.calls == []  # reviewing never calls Gemini
+    with FactStore(tmp_path / "data" / "work" / "content.db", 0.6) as db:
+        approved = db.approved("2026-12-02")
+    assert approved is not None and approved.approved_at
+    # An approved fact is protected: making a new draft for that date is refused.
+    assert main(["--date", "2026-12-02"]) == 1
+    assert "protected" in capsys.readouterr().err
+
+
+def test_cli_regenerates_rejected_fact_and_keeps_history(
+    cli: FakeGenerate,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db_path = tmp_path / "data" / "work" / "content.db"
+    with FactStore(db_path, 0.6) as db:
+        save_fact(_fact(), tmp_path / "data" / "work" / "content", db)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    assert main(["--reject", "2026-12-02"]) == 0
+    capsys.readouterr()
+    new_english = "Trams run along the 5.3 km Ring every day."
+    cli.research.extend([_good_research(ANSWER), _supported()])
+    cli.writing.append(json_response(new_english, PERSIAN_RING))
+
+    assert main(["--date", "2026-12-02"]) == 0  # a rejected fact may be remade
+
+    with FactStore(db_path, 0.6) as db:
+        current = db.get("2026-12-02")
+        history = db.history("2026-12-02")
+    assert current is not None
+    assert (current.status, current.english, current.rejected_at) == ("draft", new_english, "")
+    assert len(history) == 1
+    old, replaced_at = history[0]
+    assert (old.status, old.english) == ("rejected", ENGLISH)
+    assert old.rejected_at  # the human decision is kept
+    assert replaced_at == current.created_at
+    data = json.loads(
+        (tmp_path / "data" / "work" / "content" / "2026-12-02_daily_fact.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert (data["status"], data["english"]) == ("draft", new_english)
+    assert "rejected_at" not in data
+
+
+def test_cli_approved_fact_refused_before_api_calls(
+    cli: FakeGenerate,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with FactStore(tmp_path / "data" / "work" / "content.db", 0.6) as db:
+        save_fact(_fact(), tmp_path / "data" / "work" / "content", db)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    assert main(["--approve", "2026-12-02"]) == 0
+    capsys.readouterr()
+    assert main(["--date", "2026-12-02"]) == 1
+    assert "status 'approved' and is protected" in capsys.readouterr().err
+    assert cli.calls == []  # refused before any Gemini call
+
+
 def test_cli_no_fact_today(cli: FakeGenerate, capsys: pytest.CaptureFixture[str]) -> None:
     cli.research.extend(response(ENGLISH, []) for _ in range(4))
     assert main(["--date", "2026-12-02"]) == 1
@@ -727,6 +1094,9 @@ def test_cli_no_fact_today(cli: FakeGenerate, capsys: pytest.CaptureFixture[str]
         ["--date", "02.12.2026"],
         ["--date", "2026-12-02", "--preview", "clip.mp4"],
         ["--date", "2026-12-02", "--at", "3"],
+        ["--approve", "2026-12-02", "--preview", "clip.mp4", "--at", "3"],
+        ["--approve", "2026-12-02", "--reject", "2026-12-02"],
+        [],
     ],
 )
 def test_cli_bad_arguments(argv: list[str]) -> None:

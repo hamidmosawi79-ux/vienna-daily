@@ -42,12 +42,17 @@ class ContentSettings:
     url_resolve_timeout: float  # seconds
     english_max_chars: int
     persian_max_chars: int
+    english_max_numbers: int  # distinct numbers allowed in the English
     repeat_similarity_threshold: float
     same_topic_facts_in_prompt: int
     flow_retries: int
     # Gemini thinking effort per model name (e.g. {"gemini-3.5-flash": "low"}). Models that
     # are not listed keep their default thinking.
     thinking_levels: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    # Lower-case words that reject an English candidate (whole words, case-insensitive).
+    ranking_words: tuple[str, ...] = ()
+    # Lower-case domains of official sources (subdomains count).
+    official_domains: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -130,6 +135,23 @@ def _thinking_levels(data: Mapping[str, Any]) -> Mapping[str, str]:
     return MappingProxyType({model.strip(): level for model, level in value.items()})
 
 
+def _words(data: Mapping[str, Any], key: str) -> tuple[str, ...]:
+    """A non-empty list of single lower-cased words or domains, without spaces or duplicates."""
+    value = _get(data, key, "")
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(v, str) and v.strip() and " " not in v.strip() for v in value)
+    ):
+        raise ContentConfigError(
+            f"Content setting '{key}' must be a non-empty list of single words or domains"
+        )
+    cleaned = tuple(v.strip().lower() for v in value)
+    if len(set(cleaned)) != len(cleaned):
+        raise ContentConfigError(f"Content setting '{key}' lists an entry twice")
+    return cleaned
+
+
 def _read_yaml(path: Path, what: str) -> Mapping[str, Any]:
     if not path.is_file():
         raise ContentConfigError(f"{what} file not found: {path}")
@@ -159,10 +181,13 @@ def parse_content_settings(data: Mapping[str, Any]) -> ContentSettings:
         url_resolve_timeout=_positive(timeouts, "url_resolve_seconds", "timeouts."),
         english_max_chars=_int(data, "english_max_chars", "", 1),
         persian_max_chars=_int(data, "persian_max_chars", "", 1),
+        english_max_numbers=_int(data, "english_max_numbers", "", 0),
         repeat_similarity_threshold=_number(data, "repeat_similarity_threshold", "", 0.0, 1.0),
         same_topic_facts_in_prompt=_int(data, "same_topic_facts_in_prompt", "", 0),
         flow_retries=_int(data, "flow_retries", "", 0),
         thinking_levels=_thinking_levels(data),
+        ranking_words=_words(data, "ranking_words"),
+        official_domains=_words(data, "official_domains"),
     )
 
 

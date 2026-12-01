@@ -42,9 +42,12 @@ def make_settings(**overrides: Any) -> ContentSettings:
         "url_resolve_timeout": 5.0,
         "english_max_chars": 180,
         "persian_max_chars": 200,
+        "english_max_numbers": 2,
         "repeat_similarity_threshold": 0.6,
         "same_topic_facts_in_prompt": 3,
         "flow_retries": 3,
+        "ranking_words": ("largest", "biggest", "oldest", "best", "first", "most"),
+        "official_domains": ("wienerlinien.at", "wien.gv.at", "statistik.at"),
     }
     values.update(overrides)
     return ContentSettings(**values)
