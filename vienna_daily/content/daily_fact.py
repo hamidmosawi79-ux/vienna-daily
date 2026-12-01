@@ -100,6 +100,9 @@ _DIGITS = str.maketrans(
 )
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# Transport line names are names, not claims: U-Bahn U1-U6, S-Bahn S1-S99, night buses N1-N99.
+# Whole tokens, case-insensitive. Only the max-numbers COUNT skips them (see counted_numbers).
+_LINE_NAME = re.compile(r"\b(?:U[1-6]|S[1-9][0-9]?|N[1-9][0-9]?)\b", re.IGNORECASE)
 _REVIEW_STATUS = {"approve": STATUS_APPROVED, "reject": STATUS_REJECTED}
 
 log = logging.getLogger("vienna_daily.content.daily_fact")
@@ -216,6 +219,12 @@ def numbers(text: str) -> frozenset[str]:
     return frozenset(_NUMBER.findall(ascii_text))
 
 
+def counted_numbers(text: str) -> frozenset[str]:
+    """Numbers that count toward english_max_numbers: like numbers(), but line names such as
+    U5, S45 or N25 are skipped. The English/Persian number match still uses numbers()."""
+    return numbers(_LINE_NAME.sub(" ", text))
+
+
 def ranking_pattern(words: Sequence[str]) -> re.Pattern[str] | None:
     """Whole-word, case-insensitive pattern ("largest" also matches "sixth-largest")."""
     if not words:
@@ -294,8 +303,8 @@ _JSON_SHAPE = '{"english": "...", "persian": "...", "confidence": "high" or "low
 def _fields(english_max: int, persian_max: int, max_numbers: int) -> str:
     return f"""1. "english": a friendly, natural Daily Fact, the way a local friend would tell it
    (not a tourist guide). At most 2 short sentences and at most {english_max} characters.
-   At most {max_numbers} numbers in total (years count): pick the most useful ones, leave the
-   rest out.
+   At most {max_numbers} numbers in total (years count; line names like U5 do not): pick the
+   most useful ones, leave the rest out.
 2. "persian": a natural, non-literal Persian (Farsi) version of your English, the way a friend
    would tell it as a tip. Same meaning, no added claims. Persian script (Latin letters only for
    names). Write every number with digits: exactly the numbers in your English, no others.
@@ -427,7 +436,7 @@ class DailyFactMaker:
         if self._ranking is not None and (found := self._ranking.search(english)):
             raise _Rejected(f"English contains a ranking word: {found.group(0)!r}")
         # Fewer claims per fact: each extra number is one more thing that can be wrong.
-        found_numbers = numbers(english)
+        found_numbers = counted_numbers(english)
         if len(found_numbers) > self.settings.english_max_numbers:
             raise _Rejected(
                 f"English has {len(found_numbers)} numbers {sorted(found_numbers)} "

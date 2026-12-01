@@ -34,6 +34,7 @@ Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD).
   Connection errors: 1 retry per model.
   - Known limit: verify can answer SUPPORTED to false claims (seen 3 times); human approval
     is required before any use.
+- Stage 4.5: line names not counted as numbers; 'most'/'least' allowed
 
 ## Next
 - Stage 5: see the project plan doc

@@ -27,7 +27,7 @@ timeouts:
 
 english_max_chars: 180
 persian_max_chars: 200
-english_max_numbers: 2   # distinct numbers (years count) in the English; more -> rejected
+english_max_numbers: 2   # distinct numbers (years count; line names U1-U6/S1-S99/N1-N99 don't)
 
 repeat_similarity_threshold: 0.6   # word-set Jaccard >= this against a stored fact -> repeat
 same_topic_facts_in_prompt: 3      # earlier facts on the same topic the research prompt avoids
@@ -52,8 +52,6 @@ ranking_words:
   - best
   - worst
   - first
-  - most
-  - least
 
 # Official sources. Recorded per fact (verification.official_source) for the human review,
 # and preferred for the on-screen "Source:". Subdomains count (www.wien.gv.at).

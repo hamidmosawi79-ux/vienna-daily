@@ -46,7 +46,7 @@ def make_settings(**overrides: Any) -> ContentSettings:
         "repeat_similarity_threshold": 0.6,
         "same_topic_facts_in_prompt": 3,
         "flow_retries": 3,
-        "ranking_words": ("largest", "biggest", "oldest", "best", "first", "most"),
+        "ranking_words": ("largest", "biggest", "oldest", "best", "first"),
         "official_domains": ("wienerlinien.at", "wien.gv.at", "statistik.at"),
     }
     values.update(overrides)

@@ -32,6 +32,7 @@ from vienna_daily.content.daily_fact import (
     DailyFactMaker,
     NoFactToday,
     Verification,
+    counted_numbers,
     is_official,
     main,
     numbers,
@@ -207,7 +208,7 @@ def test_make_fact(store: FactStore, brand: Brand) -> None:
     assert "No rankings or superlatives at all" in writing_text
     assert "even if the researched answer states them" in writing_text
     assert "Keep exactly what each number measures" in writing_text
-    assert "At most 2 numbers in total (years count)" in writing_text
+    assert "At most 2 numbers in total (years count; line names like U5 do not)" in writing_text
     assert "Do not use ranking words even as idioms" in writing_text
     assert "route length vs\n  track length" in writing_text
     assert "at most 180 characters" in writing_text
@@ -596,7 +597,7 @@ def test_fact_shows_resolved_source_when_first_is_unresolved(
         "The second-biggest station is Praterstern.",
         "The U4 was the first line to open in 1976.",
         "The best view of the city is from the Kahlenberg.",
-        "Most shops close on Sundays.",
+        "Vienna has the largest tram network in Austria.",
     ],
 )
 def test_ranking_word_rejected(store: FactStore, brand: Brand, english: str) -> None:
@@ -609,7 +610,7 @@ def test_ranking_word_rejected(store: FactStore, brand: Brand, english: str) -> 
 def test_ranking_pattern_whole_words_only() -> None:
     pattern = ranking_pattern(load_content_settings().ranking_words)
     assert pattern is not None
-    for text in ("sixth-largest", "Third Largest", "most people", "Vienna's first tram"):
+    for text in ("sixth-largest", "Third Largest", "the largest", "Vienna's first tram"):
         assert pattern.search(text), text
     for text in (
         "almost",
@@ -618,6 +619,8 @@ def test_ranking_pattern_whole_words_only() -> None:
         "Biggestville",
         "the 5.3 km Ring",
         "Shops open only on Sundays in summer.",  # "only" is not a ranking word
+        "Most shops close on Sunday.",  # "most" / "least" are not ranking words (Stage 4.5)
+        "Plan at least 30 minutes for the walk.",
     ):
         assert not pattern.search(text), text
     assert ranking_pattern(()) is None
@@ -646,6 +649,45 @@ def test_two_numbers_accepted(store: FactStore, brand: Brand) -> None:
     fact = _maker(fake, store, brand, make_settings(flow_retries=0)).make(DAY)
     assert numbers(fact.english) == {"1865", "29"}
     assert "At most 2 numbers" in fake.calls[1][2]
+    assert "line names like U5 do not" in fake.calls[1][2]
+
+
+@pytest.mark.parametrize(
+    ("english", "counted"),
+    [
+        ("Residents picked the colour of the U5 line in 2014.", {"2014"}),
+        ("The U4 and U6 opened between 1976 and 2014.", {"1976", "2014"}),
+        ("The u4 and the S45 and N25 run at night since 1995.", {"1995"}),  # case-insensitive
+        ("There are 5 lines in the network.", {"5"}),  # a plain number still counts
+        ("The U7 and S100 are not real line names.", {"7", "100"}),  # outside U1-U6 / S1-S99
+        ("Line U55 and BU5 are not whole line tokens.", {"55", "5"}),
+    ],
+)
+def test_counted_numbers_skip_line_names(english: str, counted: set[str]) -> None:
+    assert counted_numbers(english) == counted
+
+
+def test_line_names_do_not_use_up_the_number_limit(store: FactStore, brand: Brand) -> None:
+    english = "The U4 and U6 opened between 1976 and 2014."
+    # The English/Persian match is unchanged: the Persian must still carry 4, 6, 1976, 2014.
+    persian = PERSIAN_SHORT.replace(_fa("1700"), "U4 U6 " + _fa("1976") + " " + _fa("2014"))
+    fake = FakeGenerate(
+        research=[_good_research(ANSWER), _supported()],
+        writing=[json_response(english, persian)],
+    )
+    fact = _maker(fake, store, brand, make_settings(flow_retries=0)).make(DAY)
+    assert fact.english == english
+    assert numbers(english) == {"4", "6", "1976", "2014"}  # the match check still sees all four
+
+
+def test_line_names_still_checked_in_persian(store: FactStore, brand: Brand) -> None:
+    english = "Residents picked the colour of the U5 line in 2014."
+    persian = PERSIAN_SHORT.replace(_fa("1700"), _fa("2014"))  # "U5" missing in the Persian
+    fake = FakeGenerate(
+        research=[_good_research(ANSWER)], writing=[json_response(english, persian)]
+    )
+    with pytest.raises(NoFactToday, match=r"Persian numbers differ from English: missing \['5'\]"):
+        _maker(fake, store, brand, make_settings(flow_retries=0)).make(DAY)
 
 
 # -------------------------------------------------------------- official sources (F2)

@@ -50,7 +50,8 @@ def test_project_content_settings() -> None:
     assert dict(settings.thinking_levels) == {"gemini-3.5-flash": "low"}
     assert settings.verify_models == ("gemini-2.5-flash", "gemini-3.5-flash")
     assert settings.verify_models[0] not in settings.writing_models[:1]  # independent
-    assert {"largest", "biggest", "first", "most"} <= set(settings.ranking_words)
+    assert {"largest", "biggest", "first", "best"} <= set(settings.ranking_words)
+    assert not {"most", "least"} & set(settings.ranking_words)  # normal tips use them
     assert "only" not in settings.ranking_words  # "only on Sundays" is a normal tip
     assert settings.english_max_numbers == 2
     assert {"wienerlinien.at", "wien.gv.at", "statistik.at", "wien.info"} <= set(
