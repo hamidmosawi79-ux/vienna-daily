@@ -10,3 +10,6 @@
 9. If something is unclear or a step fails: stop and report. Do not guess.
 10. Never bypass checks (no --no-verify, no disabling rules, no "type: ignore" without a written reason).
 11. A stage is done only when ruff, mypy, pytest (≥90% coverage) pass locally AND GitHub CI is green.
+12. On this machine Windows Smart App Control blocks unsigned .exe launchers.
+    Always run tools as `.venv\Scripts\python.exe -m <tool>`. Never disable Smart App Control.
+13. The project lives at D:\ViennaDaily. Never move or copy it elsewhere unless a stage says so.
