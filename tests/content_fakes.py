@@ -35,6 +35,7 @@ def make_settings(**overrides: Any) -> ContentSettings:
     values: dict[str, Any] = {
         "research_models": ("model-a", "model-b"),
         "writing_models": ("model-a", "model-b"),
+        "verify_models": ("model-a", "model-b"),
         "temperature": 0.4,
         "retry": RetryPolicy(per_model=3, backoff_start=5.0),
         "request_timeout": 60.0,

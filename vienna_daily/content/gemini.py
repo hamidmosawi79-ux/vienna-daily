@@ -273,13 +273,17 @@ class GeminiClient:
                 break
         raise GeminiError(f"{what} failed on every model: " + "; ".join(failures))
 
-    def research(self, prompt: str) -> ResearchResult:
-        """Grounded call with the Google Search tool. Sources come from grounding metadata."""
+    def research(self, prompt: str, models: Sequence[str] | None = None) -> ResearchResult:
+        """Grounded call with the Google Search tool. Sources come from grounding metadata.
+
+        `models` overrides the configured research models (e.g. the verify models).
+        """
         config = types.GenerateContentConfig(
             temperature=self.settings.temperature,
             tools=[types.Tool(google_search=types.GoogleSearch())],
         )
-        response, model = self._call(self.settings.research_models, prompt, config, "research")
+        chosen = models if models is not None else self.settings.research_models
+        response, model = self._call(chosen, prompt, config, "research")
         metadata = _grounding(response)
         queries = tuple(metadata.web_search_queries or []) if metadata else ()
         chunks = len(metadata.grounding_chunks or []) if metadata else 0

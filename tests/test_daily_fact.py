@@ -30,11 +30,14 @@ from vienna_daily.content.daily_fact import (
     DailyFact,
     DailyFactMaker,
     NoFactToday,
+    Verification,
     main,
+    parse_verdict,
     pick_topic,
     research_prompt,
     save_fact,
     save_preview,
+    verify_prompt,
 )
 from vienna_daily.content.gemini import ENV_NAME, GeminiClient, GeminiError, Source
 from vienna_daily.content.settings import Category, ContentSettings, load_topics
@@ -53,7 +56,10 @@ ANSWER = (  # what a grounded research call returns; the writing call styles it 
 )
 SOURCES = [("wien.gv.at", REDIRECT + "1"), ("wikipedia.org", REDIRECT + "2")]
 FINAL_URL = "https://www.wien.gv.at/stadtentwicklung/ringstrasse.html"
-OPENER = redirect_opener({REDIRECT + "1": FINAL_URL})
+VERIFY_URL = "https://www.wienerlinien.at/120-jahre-oeffis"
+OPENER = redirect_opener({REDIRECT + "1": FINAL_URL, REDIRECT + "v1": VERIFY_URL})
+VERIFY_SOURCES = [("wienerlinien.at", REDIRECT + "v1")]
+SUPPORTED_ANSWER = "SUPPORTED\nWiener Linien and Stadt Wien both state this."
 LONG_ENGLISH = (
     "The Ringstrasse is about 5.3 kilometres long, it replaced the old city walls in the "
     "19th century, and today trams run along almost all of it past the Opera, the Parliament "
@@ -73,6 +79,11 @@ def store(tmp_path: Path) -> Iterator[FactStore]:
 
 
 CATEGORIES = load_topics()
+
+
+def _supported(text: str = SUPPORTED_ANSWER) -> Any:
+    """A grounded verify answer (same response shape as research), 48 tokens."""
+    return response(text, VERIFY_SOURCES, tokens=(40, 8), queries=["ringstrasse length"])
 
 
 def _maker(
@@ -135,7 +146,7 @@ def test_make_fact(store: FactStore, brand: Brand) -> None:
         StoredFact("2026-11-30", "x", "Vienna has many trams.", PERSIAN_SHORT, (), "draft", "t")
     )
     fake = FakeGenerate(
-        research=[_good_research(ANSWER)],
+        research=[_good_research(ANSWER), _supported()],
         writing=[json_response(ENGLISH, PERSIAN_RING)],
     )
     fact = _maker(fake, store, brand).make(DAY)
@@ -149,9 +160,14 @@ def test_make_fact(store: FactStore, brand: Brand) -> None:
         Source("wien.gv.at", FINAL_URL, True),
         Source("wikipedia.org", REDIRECT + "2", False),
     )
-    assert fact.models == {"research": "model-a", "writing": "model-a"}
-    assert fact.token_usage["calls"] == 2
-    assert fact.token_usage["total"] == 230 + 15
+    assert fact.models == {"research": "model-a", "writing": "model-a", "verify": "model-a"}
+    assert fact.token_usage["calls"] == 3  # research + writing + verify
+    assert fact.token_usage["total"] == 230 + 15 + 48
+    assert fact.verification == Verification(
+        "SUPPORTED", SUPPORTED_ANSWER, (Source("wienerlinien.at", VERIFY_URL, True),)
+    )
+    # The on-screen source stays the first research source, not the verify source.
+    assert fact.overlay_spec().source == "Source: wien.gv.at"
     assert fact.created_at == "2026-12-01T09:30:00+01:00"
     assert fact.status == "draft"
 
@@ -171,6 +187,16 @@ def test_make_fact(store: FactStore, brand: Brand) -> None:
     assert "Use ONLY claims that are stated in the researched answer" in writing_text
     assert "Never invent numbers, dates or names" in writing_text
     assert "at most 180 characters" in writing_text
+    # Verify prompt: a third grounded call, short, containing the final English.
+    kind, _, verify_text = fake.calls[2]
+    assert kind == "research"  # grounded (Google Search tool)
+    assert verify_text == verify_prompt(ENGLISH)
+    assert f'"{ENGLISH}"' in verify_text
+    assert len(verify_text) < 400
+    assert verify_text.startswith("Use Google Search, preferring official sources")
+    assert verify_text.splitlines()[-1] == (
+        "First line: SUPPORTED, CONTRADICTED or UNCLEAR. Then one sentence why."
+    )
 
 
 def test_research_prompt_same_topic_line() -> None:
@@ -191,7 +217,8 @@ def test_same_topic_facts_in_research_prompt(store: FactStore, brand: Brand) -> 
         store.add(StoredFact(day, topic, text, PERSIAN_SHORT, (), "draft", "t"))
     store.add(StoredFact("2026-11-15", "other topic", "Other.", PERSIAN_SHORT, (), "draft", "t"))
     fake = FakeGenerate(
-        research=[_good_research(ANSWER)], writing=[json_response(ENGLISH, PERSIAN_RING)]
+        research=[_good_research(ANSWER), _supported()],
+        writing=[json_response(ENGLISH, PERSIAN_RING)],
     )
     _maker(fake, store, brand).make(DAY)
     assert fake.calls[0][2].splitlines()[-1] == (
@@ -203,7 +230,8 @@ def test_rerun_of_same_date_not_rejected_against_own_draft(store: FactStore, bra
     _, topic = pick_topic(DAY, CATEGORIES)
     store.add(StoredFact(DAY.isoformat(), topic, ENGLISH, PERSIAN_RING, (), "draft", "t"))
     fake = FakeGenerate(
-        research=[_good_research(ANSWER)], writing=[json_response(ENGLISH, PERSIAN_RING)]
+        research=[_good_research(ANSWER), _supported()],
+        writing=[json_response(ENGLISH, PERSIAN_RING)],
     )
     fact = _maker(fake, store, brand, make_settings(flow_retries=0)).make(DAY)
     assert fact.english == ENGLISH  # identical to its own earlier draft: still accepted
@@ -215,17 +243,17 @@ def test_rerun_of_same_date_not_rejected_against_own_draft(store: FactStore, bra
 
 def test_zero_sources_rejected_then_next_topic(store: FactStore, brand: Brand) -> None:
     fake = FakeGenerate(
-        research=[response(ENGLISH, []), _good_research()],
+        research=[response(ENGLISH, []), _good_research(), _supported()],
         writing=[json_response(ENGLISH, PERSIAN_RING)],
     )
     fact = _maker(fake, store, brand).make(DAY)
     assert fact.topic == pick_topic(DAY, CATEGORIES, attempt=1)[1]
-    assert fact.token_usage["calls"] == 3  # rejected attempt still counts
+    assert fact.token_usage["calls"] == 4  # rejected attempt still counts
 
 
 def test_low_confidence_rejected(store: FactStore, brand: Brand) -> None:
     fake = FakeGenerate(
-        research=[_good_research(), _good_research()],
+        research=[_good_research(), _good_research(), _supported()],
         writing=[
             json_response(ENGLISH, PERSIAN_RING, "low"),
             json_response(ENGLISH, PERSIAN_RING),
@@ -265,7 +293,7 @@ def test_single_attempt_rejections(
 def test_too_long_is_shortened_once(store: FactStore, brand: Brand) -> None:
     short = "The Ringstrasse is about 5.3 km long."
     fake = FakeGenerate(
-        research=[_good_research(ANSWER)],
+        research=[_good_research(ANSWER), _supported()],
         writing=[
             json_response(LONG_ENGLISH, PERSIAN_RING),
             json_response(short, PERSIAN_SHORT),
@@ -357,11 +385,90 @@ def test_gemini_failure_is_not_a_rejection(store: FactStore, brand: Brand) -> No
 
 def test_429_falls_back_inside_the_flow(store: FactStore, brand: Brand) -> None:
     fake = FakeGenerate(
-        research=[api_error(429, "quota")] * 4 + [_good_research()],
+        research=[*[api_error(429, "quota") for _ in range(4)], _good_research(), _supported()],
         writing=[json_response(ENGLISH, PERSIAN_RING)],
     )
     fact = _maker(fake, store, brand).make(DAY)
-    assert fact.models == {"research": "model-b", "writing": "model-a"}
+    assert fact.models == {"research": "model-b", "writing": "model-a", "verify": "model-a"}
+
+
+# ------------------------------------------------------------------------- verification
+
+
+@pytest.mark.parametrize(
+    ("answer", "verdict"),
+    [
+        ("SUPPORTED\nWhy.", "SUPPORTED"),
+        ("supported", "SUPPORTED"),
+        ("**Supported.**\nWhy.", "SUPPORTED"),
+        ("\n  CONTRADICTED:\nWiener Linien says 1928.", "CONTRADICTED"),
+        ("Unclear", "UNCLEAR"),
+        ("Mostly supported\nWhy.", None),
+        ("SUPPORTED, but the year is 1928.", None),
+        ("The statement is SUPPORTED.", None),
+        ("", None),
+    ],
+)
+def test_parse_verdict(answer: str, verdict: str | None) -> None:
+    assert parse_verdict(answer) == verdict
+
+
+@pytest.mark.parametrize(
+    ("verify_answer", "sources", "reason"),
+    [
+        ("CONTRADICTED\nWiener Linien gives 1928.", VERIFY_SOURCES, "not SUPPORTED (CONTRADICTED)"),
+        ("UNCLEAR\nSources disagree.", VERIFY_SOURCES, "not SUPPORTED (UNCLEAR)"),
+        ("Mostly accurate.\nClose enough.", VERIFY_SOURCES, "not SUPPORTED (None)"),
+        (SUPPORTED_ANSWER, [], "verification has no sources (searches: 1)"),
+    ],
+)
+def test_verification_rejections(
+    store: FactStore, brand: Brand, verify_answer: str, sources: list[tuple[str, str]], reason: str
+) -> None:
+    fake = FakeGenerate(
+        research=[_good_research(ANSWER), response(verify_answer, sources, queries=["q"])],
+        writing=[json_response(ENGLISH, PERSIAN_RING)],
+    )
+    with pytest.raises(NoFactToday) as caught:
+        _maker(fake, store, brand, make_settings(flow_retries=0)).make(DAY)
+    message = str(caught.value)
+    assert reason in message
+    assert verify_answer.splitlines()[0] in message  # the verify answer is reported
+
+
+def test_contradicted_moves_to_next_topic(store: FactStore, brand: Brand) -> None:
+    other = "Vienna's trams carry many passengers every day."
+    fake = FakeGenerate(
+        research=[
+            _good_research(ANSWER),
+            _supported("CONTRADICTED\nWiener Linien gives 1928."),
+            _good_research(ANSWER),
+            _supported(),
+        ],
+        writing=[json_response(other, PERSIAN_RING), json_response(ENGLISH, PERSIAN_RING)],
+    )
+    fact = _maker(fake, store, brand).make(DAY)
+    assert fact.topic == pick_topic(DAY, CATEGORIES, attempt=1)[1]
+    assert fact.verification.verdict == "SUPPORTED"
+    assert fact.token_usage["calls"] == 6  # both verify calls are counted
+
+
+def test_verify_uses_verify_models(store: FactStore, brand: Brand) -> None:
+    settings = make_settings(verify_models=("verify-x",))
+    fake = FakeGenerate(
+        research=[_good_research(ANSWER), _supported()],
+        writing=[json_response(ENGLISH, PERSIAN_RING)],
+    )
+    fact = _maker(fake, store, brand, settings).make(DAY)
+    assert [model for _, model, _ in fake.calls] == ["model-a", "model-a", "verify-x"]
+    assert fact.models["verify"] == "verify-x"
+
+
+def test_persian_script_pattern() -> None:
+    pattern = daily_fact._ARABIC_SCRIPT.pattern
+    assert [ord(c) for c in pattern] == [ord("["), 0x0600, ord("-"), 0x06FF, ord("]")]
+    assert daily_fact._ARABIC_SCRIPT.search(PERSIAN_RING)
+    assert not daily_fact._ARABIC_SCRIPT.search("Vienna has 28 tram lines.")
 
 
 # --------------------------------------------------------------------------------- output
@@ -376,8 +483,11 @@ def _fact() -> DailyFact:
         persian=PERSIAN_RING,
         research_answer=ANSWER,
         sources=(Source("wien.gv.at", FINAL_URL, True),),
-        models={"research": "model-a", "writing": "model-a"},
-        token_usage={"total": 245, "calls": 2},
+        verification=Verification(
+            "SUPPORTED", SUPPORTED_ANSWER, (Source("wienerlinien.at", VERIFY_URL, True),)
+        ),
+        models={"research": "model-a", "writing": "model-a", "verify": "model-a"},
+        token_usage={"total": 293, "calls": 3},
         created_at="2026-12-01T09:30:00+01:00",
     )
 
@@ -394,12 +504,19 @@ def test_json_output_shape(tmp_path: Path, store: FactStore) -> None:
         "persian",
         "research_answer",
         "sources",
+        "verification",
         "models",
         "token_usage",
         "created_at",
         "status",
     ]
     assert data["sources"] == [{"title": "wien.gv.at", "url": FINAL_URL, "resolved": True}]
+    assert data["verification"] == {
+        "verdict": "SUPPORTED",
+        "answer": SUPPORTED_ANSWER,
+        "sources": [{"title": "wienerlinien.at", "url": VERIFY_URL, "resolved": True}],
+    }
+    assert data["models"]["verify"] == "model-a"
     assert data["persian"] == PERSIAN_RING
     assert data["status"] == "draft"
     row = store.recent(1)[0]
@@ -460,7 +577,7 @@ def cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGenerate:
 def test_cli_writes_json_store_and_preview(
     cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    cli.research.append(_good_research())
+    cli.research.extend([_good_research(), _supported()])
     cli.writing.append(json_response(ENGLISH, PERSIAN_RING))
     video = tmp_path / "clip.mp4"
     video.write_bytes(b"x")

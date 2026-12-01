@@ -4,6 +4,7 @@
 models:            # tried in order; the next model is used when one fails
   research: ["gemini-3.5-flash", "gemini-2.5-flash"]   # grounded (Google Search tool)
   writing: ["gemini-3.5-flash", "gemini-2.5-flash"]    # JSON output, no search
+  verify: ["gemini-3.5-flash", "gemini-2.5-flash"]     # grounded check of the final English
 
 temperature: 0.4
 

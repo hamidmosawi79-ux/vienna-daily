@@ -13,6 +13,10 @@ Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD).
 - Stage 4: Daily Fact content (vienna_daily/content: Gemini wrapper, grounded research +
   styled bilingual writing, fact store, CLI). First real draft: 2026-12-02 (transport/trams).
   - Known limit: topics recur every 40 days; expand topics/angles later.
+- Stage 4.1: fact verification gate (a separate short grounded call must answer SUPPORTED,
+  with sources, for the final English; stored as "verification" in the fact JSON).
+  2026-12-02 rerun: trams fact rejected (CONTRADICTED: 29 lines, not 28); U-Bahn colours
+  fact verified.
 
 ## Next
 - Stage 5: see the project plan doc

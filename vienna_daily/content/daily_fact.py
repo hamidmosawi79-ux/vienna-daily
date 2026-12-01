@@ -14,6 +14,9 @@ Flow for one date (see make()):
      changed), its Persian version, and a confidence.             Rejected unless "high".
   4. Length + overlay layout check; one request for a shorter version, then rejected.
   5. Repeat check against the store.                               Rejected if too similar.
+  6. Verify: a separate short grounded call asks whether the final English is accurate,
+     preferring official sources. Rejected unless it has sources and its first line is
+     exactly SUPPORTED. (Grounded is not the same as verified: sources can disagree.)
   On a rejection the flow retries with the next topic of the same category. When every attempt
   is rejected, NoFactToday is raised. There is never a fallback to an unverified fact.
 Output: data/work/content/<date>_daily_fact.json (with the research answer as an audit trail)
@@ -63,7 +66,10 @@ from vienna_daily.overlay.preview import PreviewError, extract_frame
 
 TITLE = "VIENNA DAILY"
 STATUS_DRAFT = "draft"
-_ARABIC_SCRIPT = re.compile(r"[؀-ۿ]")  # Arabic block: Persian letters and digits
+# Arabic block U+0600-U+06FF (Persian letters and digits). Built from code points so that
+# formatters cannot rewrite it into right-to-left literals that display reversed.
+_ARABIC_SCRIPT = re.compile(f"[{chr(0x0600)}-{chr(0x06FF)}]")
+VERDICTS = ("SUPPORTED", "CONTRADICTED", "UNCLEAR")
 _LINK = re.compile(r"https?://|www\.", re.IGNORECASE)
 
 log = logging.getLogger("vienna_daily.content.daily_fact")
@@ -78,6 +84,22 @@ class _Rejected(Exception):  # noqa: N818 - internal control flow, not an error
 
 
 @dataclass(frozen=True)
+class Verification:
+    """Result of the separate grounded check of the final English."""
+
+    verdict: str  # SUPPORTED (accepted facts always have this verdict)
+    answer: str  # the verify call's full answer text
+    sources: tuple[Source, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "verdict": self.verdict,
+            "answer": self.answer,
+            "sources": [source.to_dict() for source in self.sources],
+        }
+
+
+@dataclass(frozen=True)
 class DailyFact:
     date: str
     category: str
@@ -85,7 +107,8 @@ class DailyFact:
     english: str  # rewritten from research_answer; only claims stated there
     persian: str
     research_answer: str  # the grounded answer the fact was written from (audit trail)
-    sources: tuple[Source, ...]
+    sources: tuple[Source, ...]  # research sources; the first one is shown on screen
+    verification: Verification
     models: dict[str, str]
     token_usage: dict[str, int]
     created_at: str
@@ -100,6 +123,7 @@ class DailyFact:
             "persian": self.persian,
             "research_answer": self.research_answer,
             "sources": [source.to_dict() for source in self.sources],
+            "verification": self.verification.to_dict(),
             "models": dict(self.models),
             "token_usage": dict(self.token_usage),
             "created_at": self.created_at,
@@ -147,6 +171,26 @@ def research_prompt(topic: str, same_topic_facts: Sequence[str] = ()) -> str:
     if same_topic_facts:
         prompt += "\nPick a different fact from: " + " / ".join(same_topic_facts)
     return prompt
+
+
+def verify_prompt(english: str) -> str:
+    """Short grounded check of the final English (short prompts search; long ones do not)."""
+    return (
+        "Use Google Search, preferring official sources (e.g. Wiener Linien, Stadt Wien / "
+        f'wien.gv.at, Statistik Austria). Is this statement accurate? "{english}"\n'
+        "First line: SUPPORTED, CONTRADICTED or UNCLEAR. Then one sentence why."
+    )
+
+
+def parse_verdict(answer: str) -> str | None:
+    """The verdict on the answer's first non-empty line, or None if it is not exactly one.
+
+    Case-insensitive; punctuation and markup around the word are ignored ("**Supported.**"
+    counts). Anything else ("Mostly supported", "SUPPORTED, but ...") gives None.
+    """
+    first = next((line for line in answer.splitlines() if line.strip()), "")
+    word = re.sub(r"^\W+|\W+$", "", first).upper()
+    return word if word in VERDICTS else None
 
 
 _ACCURACY_RULES = """Accuracy rules:
@@ -211,6 +255,7 @@ class _Run:
     usage: Usage = field(default_factory=Usage)
     research_model: str = ""
     writing_model: str = ""
+    verify_model: str = ""
 
 
 def _clean(text: str) -> str:
@@ -284,6 +329,22 @@ class DailyFactMaker:
             return f"overlay does not fit: {exc}"
         return None
 
+    def _verify(self, english: str, run: _Run) -> Verification:
+        """Separate grounded check of the final English. Only SUPPORTED with sources passes."""
+        check = self.client.research(verify_prompt(english), models=self.settings.verify_models)
+        run.usage += check.usage
+        run.verify_model = check.model
+        answer = check.text.strip()
+        if not check.sources:
+            raise _Rejected(
+                f"verification has no sources (searches: {len(check.search_queries)})"
+                f"; answer: {_clean(answer)!r}"
+            )
+        verdict = parse_verdict(answer)
+        if verdict != "SUPPORTED":
+            raise _Rejected(f"verification is not SUPPORTED ({verdict}): {_clean(answer)!r}")
+        return Verification(verdict=verdict, answer=answer, sources=check.sources)
+
     def _attempt(self, day: date, category: str, topic: str, run: _Run) -> DailyFact:
         settings = self.settings
         earlier = self.store.for_topic(topic, settings.same_topic_facts_in_prompt, day.isoformat())
@@ -320,6 +381,7 @@ class DailyFactMaker:
         if self.store.is_repeat(english, exclude_date=day.isoformat()):
             raise _Rejected("too similar to a stored fact")
 
+        verification = self._verify(english, run)
         return DailyFact(
             date=day.isoformat(),
             category=category,
@@ -328,7 +390,12 @@ class DailyFactMaker:
             persian=persian,
             research_answer=answer,
             sources=research.sources,
-            models={"research": run.research_model, "writing": run.writing_model},
+            verification=verification,
+            models={
+                "research": run.research_model,
+                "writing": run.writing_model,
+                "verify": run.verify_model,
+            },
             token_usage=run.usage.to_dict(),
             created_at=self.clock().isoformat(timespec="seconds"),
         )

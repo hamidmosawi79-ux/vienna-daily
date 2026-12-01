@@ -33,6 +33,7 @@ class RetryPolicy:
 class ContentSettings:
     research_models: tuple[str, ...]
     writing_models: tuple[str, ...]
+    verify_models: tuple[str, ...]
     temperature: float
     retry: RetryPolicy
     request_timeout: float  # seconds
@@ -126,6 +127,7 @@ def parse_content_settings(data: Mapping[str, Any]) -> ContentSettings:
     return ContentSettings(
         research_models=_models(models, "research"),
         writing_models=_models(models, "writing"),
+        verify_models=_models(models, "verify"),
         temperature=_number(data, "temperature", "", 0.0, 2.0),
         retry=RetryPolicy(
             per_model=_int(retries, "per_model", "retries.", 0),
