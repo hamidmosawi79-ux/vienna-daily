@@ -1,6 +1,7 @@
 # Vienna Daily settings. Secrets never go here; they belong in .env.
 paths:
-  data_dir: 'E:\ViennaDaily\data'
+  data_dir: data                 # relative -> resolved against the project root (SSD)
+  raw_dir: 'E:\ViennaDaily-raw'  # absolute -> kept as-is (raw footage on the HDD)
 
 # Nothing is published unless this is explicitly set to false.
 dry_run: true

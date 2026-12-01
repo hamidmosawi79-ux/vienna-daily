@@ -5,28 +5,34 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from dotenv import dotenv_values
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SETTINGS = PROJECT_ROOT / "config" / "settings.yaml"
-DEFAULT_ENV = PROJECT_ROOT / ".env"
 
 
 class ConfigError(Exception):
     """Raised when settings are missing, malformed or invalid."""
 
 
+def _empty_secrets() -> Mapping[str, str]:
+    return MappingProxyType({})
+
+
 @dataclass(frozen=True)
 class Config:
     project_root: Path
     data_dir: Path
+    raw_dir: Path
     timezone: str
     dry_run: bool = True
-    # Secrets from .env. Excluded from repr so they never end up in logs or tracebacks.
-    secrets: Mapping[str, str] = field(default_factory=dict, repr=False)
+    # Secrets from .env: read-only, and excluded from repr so they never reach logs or tracebacks.
+    secrets: Mapping[str, str] = field(default_factory=_empty_secrets, repr=False)
 
     def secret(self, name: str) -> str:
         """Return a required secret, or fail with a clear error naming only the key."""
@@ -45,11 +51,27 @@ def _require(settings: Mapping[str, Any], dotted_key: str) -> Any:
     return node
 
 
-def _load_secrets(env_path: Path) -> dict[str, str]:
+def _resolve_path(project_root: Path, value: Any) -> Path:
+    """Absolute paths are kept as-is; relative paths are resolved against the project root."""
+    path = Path(str(value))
+    return path if path.is_absolute() else (project_root / path).resolve()
+
+
+def _validate_timezone(value: Any) -> str:
+    name = str(value)
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ConfigError(f"Invalid timezone {name!r} in settings.yaml") from exc
+    return name
+
+
+def _load_secrets(env_path: Path) -> Mapping[str, str]:
     """Read .env without touching os.environ. A missing .env means no secrets."""
     if not env_path.is_file():
-        return {}
-    return {key: value for key, value in dotenv_values(env_path).items() if value is not None}
+        return _empty_secrets()
+    values = {key: value for key, value in dotenv_values(env_path).items() if value is not None}
+    return MappingProxyType(values)
 
 
 def load_config(
@@ -69,8 +91,10 @@ def load_config(
     if not isinstance(settings, Mapping):
         raise ConfigError(f"{settings_path} must contain a mapping at the top level")
 
-    data_dir = _require(settings, "paths.data_dir")
-    timezone = _require(settings, "timezone")
+    project_root = settings_path.parent.parent.resolve()
+    data_dir = _resolve_path(project_root, _require(settings, "paths.data_dir"))
+    raw_dir = _resolve_path(project_root, _require(settings, "paths.raw_dir"))
+    timezone = _validate_timezone(_require(settings, "timezone"))
 
     dry_run = settings.get("dry_run", True)
     if dry_run is None:
@@ -79,9 +103,10 @@ def load_config(
         raise ConfigError(f"'dry_run' must be true or false, got {dry_run!r}")
 
     return Config(
-        project_root=settings_path.parent.parent.resolve(),
-        data_dir=Path(str(data_dir)),
-        timezone=str(timezone),
+        project_root=project_root,
+        data_dir=data_dir,
+        raw_dir=raw_dir,
+        timezone=timezone,
         dry_run=dry_run,
         secrets=_load_secrets(env_path),
     )
