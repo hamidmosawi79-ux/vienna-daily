@@ -1,0 +1,45 @@
+# Quality gates. Install with: .venv/Scripts/pre-commit.exe install
+# Never bypass with --no-verify (see CLAUDE.md rule 10).
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-toml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-added-large-files
+        args: ["--maxkb=500"]
+      - id: detect-private-key
+      - id: check-merge-conflict
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff-check
+        args: ["--fix"]
+      - id: ruff-format
+
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: ["--baseline", ".secrets.baseline"]
+
+  # Local hooks run the project's own .venv (Python 3.12) so versions match CI.
+  # "./" + forward slashes: pre-commit splits `entry` shell-style (eats backslashes), and
+  # Windows CreateProcess cannot launch ".venv/..." without the leading "./".
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (strict)
+        entry: ./.venv/Scripts/python.exe -m mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: pytest
+        name: pytest (coverage >= 90%)
+        entry: ./.venv/Scripts/python.exe -m pytest -q
+        language: system
+        pass_filenames: false
+        always_run: true

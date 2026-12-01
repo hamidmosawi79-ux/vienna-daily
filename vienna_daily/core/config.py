@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 import yaml
 from dotenv import dotenv_values
@@ -44,6 +45,13 @@ def _require(settings: Mapping[str, Any], dotted_key: str) -> Any:
     return node
 
 
+def _load_secrets(env_path: Path) -> dict[str, str]:
+    """Read .env without touching os.environ. A missing .env means no secrets."""
+    if not env_path.is_file():
+        return {}
+    return {key: value for key, value in dotenv_values(env_path).items() if value is not None}
+
+
 def load_config(
     settings_path: Path | str | None = None,
     env_path: Path | str | None = None,
@@ -70,12 +78,10 @@ def load_config(
     if not isinstance(dry_run, bool):
         raise ConfigError(f"'dry_run' must be true or false, got {dry_run!r}")
 
-    secrets = {k: v for k, v in dotenv_values(env_path).items() if v is not None} if env_path.is_file() else {}
-
     return Config(
         project_root=settings_path.parent.parent.resolve(),
         data_dir=Path(str(data_dir)),
         timezone=str(timezone),
         dry_run=dry_run,
-        secrets=secrets,
+        secrets=_load_secrets(env_path),
     )

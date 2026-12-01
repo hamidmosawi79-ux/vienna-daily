@@ -8,3 +8,5 @@
 7. Use official platform APIs only. No username/password logins to social platforms.
 8. Update STATUS.md at the end of every stage.
 9. If something is unclear or a step fails: stop and report. Do not guess.
+10. Never bypass checks (no --no-verify, no disabling rules, no "type: ignore" without a written reason).
+11. A stage is done only when ruff, mypy, pytest (≥90% coverage) pass locally AND GitHub CI is green.

@@ -18,7 +18,7 @@ class Paths:
     logs_dir: Path
     log_file: Path
 
-    def ensure(self) -> "Paths":
+    def ensure(self) -> Paths:
         for folder in (self.data_dir, self.raw_dir, self.work_dir, self.output_dir, self.logs_dir):
             folder.mkdir(parents=True, exist_ok=True)
         return self
