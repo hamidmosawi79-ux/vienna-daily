@@ -1,0 +1,100 @@
+"""Tests for vienna_daily.content.store (SQLite fact store + repeat check)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from content_fakes import PERSIAN_SHORT
+
+from vienna_daily.content.store import FactStore, StoredFact, StoreError, similarity, word_set
+
+
+def _fact(day: str, english: str, topic: str = "topic") -> StoredFact:
+    return StoredFact(
+        date=day,
+        topic=topic,
+        english=english,
+        persian=PERSIAN_SHORT,
+        sources=({"title": "wien.gv.at", "url": "https://www.wien.gv.at/x", "resolved": True},),
+        status="draft",
+        created_at=f"{day}T08:00:00+01:00",
+    )
+
+
+def test_word_set_normalises() -> None:
+    assert word_set("The U-Bahn, the U6!") == frozenset({"u", "bahn", "u6"})
+    assert word_set("") == frozenset()
+
+
+def test_similarity() -> None:
+    assert similarity("Vienna has trams.", "vienna HAS trams") == 1.0
+    assert similarity("Vienna trams", "Salzburg mountains") == 0.0
+    assert similarity("", "") == 0.0
+    # {vienna, trams, run, all, night} vs {vienna, trams, run, every, day}: 3 of 7
+    assert similarity("Vienna trams run all night", "Vienna trams run every day") == 3 / 7
+
+
+def test_add_and_recent(tmp_path: Path) -> None:
+    with FactStore(tmp_path / "sub" / "content.db", 0.6) as store:
+        store.add(_fact("2026-12-01", "First fact about trams."))
+        store.add(_fact("2026-12-03", "Third fact about coffee."))
+        store.add(_fact("2026-12-02", "Second fact about parks."))
+        recent = store.recent(2)
+        assert [f.date for f in recent] == ["2026-12-03", "2026-12-02"]
+        assert recent[0].sources[0]["url"] == "https://www.wien.gv.at/x"
+        assert recent[0].persian == PERSIAN_SHORT
+        assert [f.date for f in store.recent(5, exclude_date="2026-12-03")] == [
+            "2026-12-02",
+            "2026-12-01",
+        ]
+        assert store.recent(0) == []
+
+
+def test_for_topic(tmp_path: Path) -> None:
+    with FactStore(tmp_path / "content.db", 0.6) as store:
+        for day in ("2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04"):
+            store.add(_fact(day, f"Tram fact {day}.", topic="trams"))
+        store.add(_fact("2026-12-05", "Coffee fact.", topic="coffee"))
+        assert [f.date for f in store.for_topic("trams", 3)] == [
+            "2026-12-04",
+            "2026-12-03",
+            "2026-12-02",
+        ]
+        assert [f.date for f in store.for_topic("trams", 3, exclude_date="2026-12-04")] == [
+            "2026-12-03",
+            "2026-12-02",
+            "2026-12-01",
+        ]
+        assert store.for_topic("coffee", 3)[0].english == "Coffee fact."
+        assert store.for_topic("parks", 3) == []
+        assert store.for_topic("trams", 0) == []
+
+
+def test_add_same_date_replaces(tmp_path: Path) -> None:
+    db = tmp_path / "content.db"
+    with FactStore(db, 0.6) as store:
+        store.add(_fact("2026-12-01", "Old text."))
+        store.add(_fact("2026-12-01", "New text.", topic="other"))
+    with FactStore(db, 0.6) as reopened:  # persisted on disk
+        facts = reopened.all()
+    assert len(facts) == 1
+    assert (facts[0].english, facts[0].topic) == ("New text.", "other")
+
+
+def test_is_repeat(tmp_path: Path) -> None:
+    with FactStore(tmp_path / "content.db", 0.6) as store:
+        store.add(_fact("2026-12-01", "The Ringstrasse is about 5.3 kilometres long."))
+        assert store.is_repeat("The Ringstrasse is about 5.3 kilometres long!")
+        assert store.is_repeat("Ringstrasse: about 5.3 kilometres long, a lovely walk.")
+        assert not store.is_repeat("Vienna has more than 1,000 drinking fountains.")
+        # The same date never counts as a repeat of itself (re-running a date).
+        assert not store.is_repeat(
+            "The Ringstrasse is about 5.3 kilometres long.", exclude_date="2026-12-01"
+        )
+
+
+@pytest.mark.parametrize("threshold", [-0.1, 1.1])
+def test_invalid_threshold(tmp_path: Path, threshold: float) -> None:
+    with pytest.raises(StoreError):
+        FactStore(tmp_path / "content.db", threshold)

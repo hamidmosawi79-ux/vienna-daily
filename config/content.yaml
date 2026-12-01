@@ -1,0 +1,23 @@
+# Daily Fact content settings. Loaded and validated by vienna_daily/content/settings.py.
+# The API key is never here: it is GEMINI_API_KEY in .env.
+
+models:            # tried in order; the next model is used when one fails
+  research: ["gemini-3.5-flash", "gemini-2.5-flash"]   # grounded (Google Search tool)
+  writing: ["gemini-3.5-flash", "gemini-2.5-flash"]    # JSON output, no search
+
+temperature: 0.4
+
+retries:
+  per_model: 3               # extra attempts per model, only for 429 / 5xx / timeouts
+  backoff_start_seconds: 5   # wait before retry 1; doubles each retry (5, 10, 20)
+
+timeouts:
+  request_seconds: 60        # one Gemini call
+  url_resolve_seconds: 5     # following one grounding redirect URL
+
+english_max_chars: 180
+persian_max_chars: 200
+
+repeat_similarity_threshold: 0.6   # word-set Jaccard >= this against a stored fact -> repeat
+same_topic_facts_in_prompt: 3      # earlier facts on the same topic the research prompt avoids
+flow_retries: 3                    # after a rejection, retry with the next topic this many times

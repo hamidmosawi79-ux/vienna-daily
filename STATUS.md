@@ -10,6 +10,9 @@ Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD).
 - Stage 2: old project inventory (docs/old_project_inventory.md)
 - Stage 3: brand assets + overlay
 - Stage 3-b: overlay refinements
+- Stage 4: Daily Fact content (vienna_daily/content: Gemini wrapper, grounded research +
+  styled bilingual writing, fact store, CLI). First real draft: 2026-12-02 (transport/trams).
+  - Known limit: topics recur every 40 days; expand topics/angles later.
 
 ## Next
-- Stage 4: see the project plan doc
+- Stage 5: see the project plan doc

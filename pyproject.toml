@@ -15,6 +15,7 @@ dependencies = [
     "pillow>=11.0",  # overlay rendering
     "arabic-reshaper>=3.0",  # Persian letter joining (presentation forms)
     "python-bidi>=0.6",  # right-to-left display order per line
+    "google-genai>=3.6",  # official Gemini SDK (Daily Fact research + writing)
 ]
 
 [project.optional-dependencies]
@@ -33,7 +34,9 @@ include = ["vienna_daily*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=vienna_daily --cov-report=term-missing --cov-fail-under=90"
+# Live tests call real APIs and are never run by default or in CI: `pytest -m live` runs them.
+addopts = "-m 'not live' --cov=vienna_daily --cov-report=term-missing --cov-fail-under=90"
+markers = ["live: calls a real external API (needs secrets in .env); skipped by default"]
 
 [tool.ruff]
 target-version = "py312"

@@ -1,0 +1,60 @@
+# Daily Fact topics: 8 categories x 5 topics about everyday life in Vienna and Austria.
+# Loaded and validated by vienna_daily/content/settings.py (load_topics).
+# The category for a date is date.toordinal() % 8 (in this order); the topic rotates each
+# time that category comes round. Keep the order stable: changing it changes past picks.
+
+transport:
+  - How the Vienna U-Bahn lines got their numbers and colours
+  - The yearly public transport pass and what it really costs per day
+  - Night buses and the weekend all-night U-Bahn
+  - Cycling in Vienna, the bike lanes and the city bike scheme
+  - Vienna's tram network and how big it is
+
+food & cafés:
+  - Viennese coffee house culture and how long you may stay with one coffee
+  - The Naschmarkt and what you can buy there
+  - Heurigen, the wine taverns on the edge of the city
+  - Würstelstand sausage stands as a late-night institution
+  - Where the Wiener Schnitzel and Sachertorte traditions come from
+
+history & buildings:
+  - The Ringstrasse and why it replaced the old city walls
+  - Gemeindebauten, Vienna's municipal housing and the Karl-Marx-Hof
+  - St. Stephen's Cathedral and its roof tiles
+  - Schönbrunn Palace and Schönbrunn Zoo
+  - The Hundertwasserhaus and its uneven floors
+
+nature & parks:
+  - The Vienna Woods (Wienerwald) inside and around the city
+  - The Danube Island and how it was built
+  - Vienna's drinking water from the Alpine springs
+  - The Prater park and its long main avenue
+  - Vineyards inside the city limits
+
+culture & music:
+  - Standing-room tickets at the Vienna State Opera
+  - The Vienna Philharmonic New Year's Concert
+  - The ball season and how many balls take place each winter
+  - The MuseumsQuartier as a public meeting place
+  - Free open-air film festivals in summer at Rathausplatz
+
+everyday rules & tips:
+  - Sunday shop closing and what stays open
+  - Registering your address (Meldezettel) after moving
+  - Separating waste and the colours of Vienna's bins
+  - Quiet hours and living in a Viennese apartment building
+  - Tap water quality and the public drinking fountains
+
+sport & leisure:
+  - Public swimming pools and the city's summer baths
+  - Ice skating at the Wiener Eistraum in winter
+  - The Vienna City Marathon
+  - Hiking the city trails (Stadtwanderwege)
+  - Football in Vienna and the rivalry between Rapid and Austria
+
+surprising numbers:
+  - How many people live in Vienna compared with the rest of Austria
+  - How much green space covers the city's area
+  - How many coffee houses Vienna has
+  - How many trees line Vienna's streets
+  - How long the U-Bahn network is
