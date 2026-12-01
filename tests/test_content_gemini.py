@@ -183,6 +183,27 @@ def test_research_sends_search_tool_and_temperature() -> None:
     assert tool.google_search is not None
 
 
+def test_thinking_level_is_set_per_model() -> None:
+    seen: list[tuple[str, types.GenerateContentConfig]] = []
+
+    def generate(
+        *, model: str, contents: str, config: types.GenerateContentConfig
+    ) -> types.GenerateContentResponse:
+        seen.append((model, config))
+        if model == "model-a":
+            raise api_error(404, "gone", "NOT_FOUND")  # fall back to model-b
+        return response("x", [])
+
+    settings = make_settings(thinking_levels={"model-a": "low"})
+    GeminiClient(FAKE_CREDENTIAL, settings, generate=generate).research("p")
+    (model_a, config_a), (model_b, config_b) = seen
+    assert (model_a, model_b) == ("model-a", "model-b")
+    assert config_a.thinking_config is not None
+    assert config_a.thinking_config.thinking_level == types.ThinkingLevel.LOW
+    assert config_a.tools  # the rest of the config is kept
+    assert config_b.thinking_config is None  # not listed: model default
+
+
 # ----------------------------------------------------------------------------- write_json
 
 

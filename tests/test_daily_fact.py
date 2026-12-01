@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -507,6 +508,29 @@ def test_persian_checks_reject(store: FactStore, brand: Brand, persian: str, rea
     assert len(fake.calls) == 2  # rejected before the verify call
 
 
+def test_rejection_logs_candidate_english(
+    store: FactStore, brand: Brand, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake = FakeGenerate(
+        research=[response(ENGLISH, []), _good_research(ANSWER), _supported("UNCLEAR\nNo.")],
+        writing=[json_response(ENGLISH, PERSIAN_RING)],
+    )
+    logger = logging.getLogger("vienna_daily.content.daily_fact")
+    caplog.set_level(logging.WARNING, logger=logger.name)
+    logger.addHandler(caplog.handler)  # setup_logging elsewhere may stop propagation
+    try:
+        with pytest.raises(NoFactToday):
+            _maker(fake, store, brand, make_settings(flow_retries=1)).make(DAY)
+    finally:
+        logger.removeHandler(caplog.handler)
+    warnings = sorted({r.getMessage() for r in caplog.records if r.levelno == logging.WARNING})
+    assert len(warnings) == 2
+    first, second = sorted(warnings, key=lambda m: m.startswith("Attempt 2"))
+    assert "no sources" in first and "candidate English: (none written yet)" in first
+    assert "not SUPPORTED (UNCLEAR)" in second
+    assert f"candidate English: {ENGLISH!r}" in second
+
+
 # ------------------------------------------------------------------- on-screen source
 
 
@@ -599,6 +623,9 @@ def test_json_output_shape(tmp_path: Path, store: FactStore) -> None:
     row = store.recent(1)[0]
     assert (row.date, row.status, row.english) == ("2026-12-02", "draft", ENGLISH)
     assert row.sources == ({"title": "wien.gv.at", "url": FINAL_URL, "resolved": True},)
+    # The audit trail is in the database too, not only in the JSON file.
+    assert row.research_answer == ANSWER
+    assert row.verification == data["verification"]
 
 
 def test_overlay_spec_uses_title_and_domain() -> None:

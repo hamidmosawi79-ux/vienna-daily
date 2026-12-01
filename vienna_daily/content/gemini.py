@@ -235,15 +235,26 @@ class GeminiClient:
             return self.redact(f"{exc.code} {exc.status}: {exc.message}")
         return self.redact(f"{type(exc).__name__}: {exc}")
 
+    def _for_model(
+        self, config: types.GenerateContentConfig, model: str
+    ) -> types.GenerateContentConfig:
+        """`config` plus this model's configured thinking level (unchanged if none is set)."""
+        level = self.settings.thinking_levels.get(model)
+        if level is None:
+            return config
+        thinking = types.ThinkingConfig(thinking_level=types.ThinkingLevel(level.upper()))
+        return config.model_copy(update={"thinking_config": thinking})
+
     def _call(
         self, models: Sequence[str], prompt: str, config: types.GenerateContentConfig, what: str
     ) -> tuple[types.GenerateContentResponse, str]:
         failures: list[str] = []
         retries = self.settings.retry.per_model
         for model in models:
+            model_config = self._for_model(config, model)
             for attempt in range(retries + 1):
                 try:
-                    return self._generate(model=model, contents=prompt, config=config), model
+                    return self._generate(model=model, contents=prompt, config=model_config), model
                 except Exception as exc:  # classified below; never chained (key safety)
                     error: BaseException = exc
                 message = self._describe(error)

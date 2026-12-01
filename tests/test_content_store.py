@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -86,6 +87,54 @@ def test_only_drafts_are_replaced(tmp_path: Path) -> None:
         with pytest.raises(StoreError, match="protected"):
             store.add(_fact("2026-12-01", "New draft."))
         assert store.get("2026-12-01") == published  # unchanged
+
+
+def test_audit_trail_round_trip(tmp_path: Path) -> None:
+    verification = {"verdict": "SUPPORTED", "answer": "SUPPORTED\nWhy.", "sources": []}
+    fact = StoredFact(
+        "2026-12-01",
+        "topic",
+        "English.",
+        PERSIAN_SHORT,
+        (),
+        "draft",
+        "t",
+        research_answer="Grounded answer.",
+        verification=verification,
+    )
+    db = tmp_path / "content.db"
+    with FactStore(db, 0.6) as store:
+        store.add(fact)
+    with FactStore(db, 0.6) as reopened:
+        assert reopened.get("2026-12-01") == fact
+
+
+def test_old_database_is_migrated(tmp_path: Path) -> None:
+    db = tmp_path / "content.db"
+    old = sqlite3.connect(db)  # schema of Stage 4 / 4.1: no audit columns
+    with old:
+        old.execute(
+            "CREATE TABLE facts (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL UNIQUE,"
+            " topic TEXT NOT NULL, english TEXT NOT NULL, persian TEXT NOT NULL,"
+            " sources TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL)"
+        )
+        old.execute(
+            "INSERT INTO facts (date, topic, english, persian, sources, status, created_at)"
+            " VALUES ('2026-12-01', 't', 'Old fact.', 'x', '[]', 'draft', 't')"
+        )
+    old.close()
+    with FactStore(db, 0.6) as store:
+        legacy = store.get("2026-12-01")
+        assert legacy is not None
+        assert (legacy.english, legacy.research_answer, legacy.verification) == (
+            "Old fact.",
+            "",
+            None,
+        )
+        store.add(_fact("2026-12-02", "New fact."))  # new columns are writable
+        assert [f.date for f in store.all()] == ["2026-12-01", "2026-12-02"]
+    with FactStore(db, 0.6):  # opening a migrated database again is a no-op
+        pass
 
 
 def test_add_same_date_replaces(tmp_path: Path) -> None:

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import yaml
@@ -13,6 +14,7 @@ from vienna_daily.core.config import PROJECT_ROOT
 
 DEFAULT_CONTENT = PROJECT_ROOT / "config" / "content.yaml"
 DEFAULT_TOPICS = PROJECT_ROOT / "config" / "topics.yaml"
+THINKING_LEVELS = ("minimal", "low", "medium", "high")
 
 
 class ContentConfigError(Exception):
@@ -43,6 +45,9 @@ class ContentSettings:
     repeat_similarity_threshold: float
     same_topic_facts_in_prompt: int
     flow_retries: int
+    # Gemini thinking effort per model name (e.g. {"gemini-3.5-flash": "low"}). Models that
+    # are not listed keep their default thinking.
+    thinking_levels: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
 
 
 @dataclass(frozen=True)
@@ -108,6 +113,23 @@ def _models(node: Mapping[str, Any], key: str) -> tuple[str, ...]:
     return tuple(m.strip() for m in value)
 
 
+def _thinking_levels(data: Mapping[str, Any]) -> Mapping[str, str]:
+    value = _get(data, "thinking_levels", "")
+    if not isinstance(value, Mapping) or not all(
+        isinstance(model, str) and model.strip() for model in value
+    ):
+        raise ContentConfigError(
+            "Content setting 'thinking_levels' must map model names to a thinking level"
+        )
+    for model, level in value.items():
+        if level not in THINKING_LEVELS:
+            raise ContentConfigError(
+                f"Content setting 'thinking_levels.{model}' must be one of "
+                f"{', '.join(THINKING_LEVELS)}, got {level!r}"
+            )
+    return MappingProxyType({model.strip(): level for model, level in value.items()})
+
+
 def _read_yaml(path: Path, what: str) -> Mapping[str, Any]:
     if not path.is_file():
         raise ContentConfigError(f"{what} file not found: {path}")
@@ -140,6 +162,7 @@ def parse_content_settings(data: Mapping[str, Any]) -> ContentSettings:
         repeat_similarity_threshold=_number(data, "repeat_similarity_threshold", "", 0.0, 1.0),
         same_topic_facts_in_prompt=_int(data, "same_topic_facts_in_prompt", "", 0),
         flow_retries=_int(data, "flow_retries", "", 0),
+        thinking_levels=_thinking_levels(data),
     )
 
 

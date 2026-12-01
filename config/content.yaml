@@ -8,6 +8,12 @@ models:            # tried in order; the next model is used when one fails
 
 temperature: 0.4
 
+# Thinking effort per model (minimal / low / medium / high; Gemini 3.x thinking_level).
+# Models not listed keep their default. In the first runs ~75% of all tokens were thinking.
+# Gemini 2.5 models use a different setting, so they are deliberately not listed here.
+thinking_levels:
+  gemini-3.5-flash: low
+
 retries:
   per_model: 3               # extra attempts per model, only for 429 / 5xx / timeouts
   backoff_start_seconds: 5   # wait before retry 1; doubles each retry (5, 10, 20)

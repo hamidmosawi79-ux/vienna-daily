@@ -279,6 +279,7 @@ class _Run:
     research_model: str = ""
     writing_model: str = ""
     verify_model: str = ""
+    candidate: str = ""  # English of the current attempt, once written (for rejection logs)
 
 
 def _clean(text: str) -> str:
@@ -309,10 +310,17 @@ class DailyFactMaker:
         for attempt in range(self.settings.flow_retries + 1):
             category, topic = pick_topic(day, self.categories, attempt)
             log.info("Attempt %d: %s / %s", attempt + 1, category, topic)
+            run.candidate = ""
             try:
                 return self._attempt(day, category, topic, run)
             except _Rejected as rejection:
-                log.warning("Attempt %d rejected (%s): %s", attempt + 1, topic, rejection)
+                log.warning(
+                    "Attempt %d rejected (%s): %s | candidate English: %s",
+                    attempt + 1,
+                    topic,
+                    rejection,
+                    repr(run.candidate) if run.candidate else "(none written yet)",
+                )
                 reasons.append(f"{topic}: {rejection}")
         raise NoFactToday(
             f"No fact for {day.isoformat()} after {len(reasons)} attempts: " + " | ".join(reasons)
@@ -333,6 +341,7 @@ class DailyFactMaker:
         if confidence != "high":
             raise _Rejected(f"confidence is {confidence!r}, not 'high'")
         english, persian = _clean(english), _clean(persian)
+        run.candidate = english
         if not english:
             raise _Rejected("writing answer has empty English")
         if not _ARABIC_SCRIPT.search(persian):
@@ -450,6 +459,8 @@ def save_fact(fact: DailyFact, content_dir: Path, store: FactStore) -> Path:
             sources=tuple(source.to_dict() for source in fact.sources),
             status=fact.status,
             created_at=fact.created_at,
+            research_answer=fact.research_answer,
+            verification=fact.verification.to_dict(),
         )
     )
     content_dir.mkdir(parents=True, exist_ok=True)

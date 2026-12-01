@@ -57,9 +57,16 @@ CREATE TABLE IF NOT EXISTS facts (
     persian TEXT NOT NULL,
     sources TEXT NOT NULL,
     status TEXT NOT NULL,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    research_answer TEXT NOT NULL DEFAULT '',
+    verification TEXT NOT NULL DEFAULT 'null'
 )
 """
+# Columns added after the first schema: (name, definition). Older databases get them on open.
+_ADDED_COLUMNS = (
+    ("research_answer", "TEXT NOT NULL DEFAULT ''"),
+    ("verification", "TEXT NOT NULL DEFAULT 'null'"),
+)
 
 
 class StoreError(Exception):
@@ -75,6 +82,8 @@ class StoredFact:
     sources: tuple[dict[str, Any], ...]
     status: str
     created_at: str  # ISO 8601
+    research_answer: str = ""  # grounded answer the fact was written from (audit trail)
+    verification: dict[str, Any] | None = None  # {"verdict", "answer", "sources"}
 
 
 def word_set(text: str) -> frozenset[str]:
@@ -110,6 +119,10 @@ class FactStore:
         self._conn.row_factory = sqlite3.Row
         with self._conn:
             self._conn.execute(_SCHEMA)
+            present = {row["name"] for row in self._conn.execute("PRAGMA table_info(facts)")}
+            for name, definition in _ADDED_COLUMNS:
+                if name not in present:  # database created by an older version
+                    self._conn.execute(f"ALTER TABLE facts ADD COLUMN {name} {definition}")
 
     def __enter__(self) -> FactStore:
         return self
@@ -145,12 +158,15 @@ class FactStore:
         with self._conn:
             self._conn.execute(
                 """
-                INSERT INTO facts (date, topic, english, persian, sources, status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO facts (date, topic, english, persian, sources, status, created_at,
+                                   research_answer, verification)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date) DO UPDATE SET
                     topic = excluded.topic, english = excluded.english,
                     persian = excluded.persian, sources = excluded.sources,
-                    status = excluded.status, created_at = excluded.created_at
+                    status = excluded.status, created_at = excluded.created_at,
+                    research_answer = excluded.research_answer,
+                    verification = excluded.verification
                 """,
                 (
                     fact.date,
@@ -160,6 +176,8 @@ class FactStore:
                     json.dumps(list(fact.sources), ensure_ascii=False),
                     fact.status,
                     fact.created_at,
+                    fact.research_answer,
+                    json.dumps(fact.verification, ensure_ascii=False),
                 ),
             )
 
@@ -174,6 +192,8 @@ class FactStore:
                 sources=tuple(json.loads(row["sources"])),
                 status=row["status"],
                 created_at=row["created_at"],
+                research_answer=row["research_answer"],
+                verification=json.loads(row["verification"]),
             )
             for row in rows
         ]

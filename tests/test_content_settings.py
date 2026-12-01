@@ -47,6 +47,7 @@ def test_project_content_settings() -> None:
     assert settings.persian_max_chars == 200
     assert settings.repeat_similarity_threshold == 0.6
     assert settings.flow_retries == 3
+    assert dict(settings.thinking_levels) == {"gemini-3.5-flash": "low"}
 
 
 def test_project_topics_are_8_by_5() -> None:
@@ -94,11 +95,20 @@ _DELETE = object()
         ("repeat_similarity_threshold", 1.5, "between 0.0 and 1.0"),
         ("flow_retries", _DELETE, "Missing required content setting 'flow_retries'"),
         ("timeouts.url_resolve_seconds", _DELETE, "timeouts.url_resolve_seconds"),
+        ("thinking_levels", ["low"], "must map model names"),
+        ("thinking_levels", {" ": "low"}, "must map model names"),
+        ("thinking_levels", {"gemini-x": "max"}, "must be one of minimal, low"),
+        ("thinking_levels", _DELETE, "'thinking_levels'"),
     ],
 )
 def test_invalid_content_settings(dotted: str, value: Any, message: str) -> None:
     with pytest.raises(ContentConfigError, match=message):
         parse_content_settings(_set(_raw(), dotted, value))
+
+
+def test_empty_thinking_levels_allowed() -> None:
+    settings = parse_content_settings(_set(_raw(), "thinking_levels", {}))
+    assert dict(settings.thinking_levels) == {}
 
 
 def test_content_file_errors(tmp_path: Path) -> None:

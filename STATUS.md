@@ -21,6 +21,9 @@ Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD).
   API call; JSON is written only after the store accepts). Persian must contain exactly the
   English numbers (digits/separators normalised) and no links. On-screen source is the first
   resolved source.
+- Stage 4.3: audit trail in DB (research_answer + verification columns; older databases are
+  migrated on open), rejected attempts log their English candidate, per-model thinking level
+  (gemini-3.5-flash: low; one real run: ~70% fewer tokens per accepted fact, still verified).
 
 ## Next
 - Stage 5: see the project plan doc
