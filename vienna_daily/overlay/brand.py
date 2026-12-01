@@ -19,6 +19,7 @@ RGBA = tuple[int, int, int, int]
 Rect = tuple[int, int, int, int]  # left, top, right, bottom (right/bottom exclusive)
 
 _HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
+PERSIAN_SCALE_RANGE = (0.8, 1.5)
 
 
 class BrandError(Exception):
@@ -46,7 +47,11 @@ class BrandColors:
 class FontSizing:
     start: int
     step: int
-    minimum: int
+    minimum: int  # applies to the shared (English) size
+    persian_scale: float  # Persian size = round(shared size x this)
+
+    def persian_size(self, size: int) -> int:
+        return round(size * self.persian_scale)
 
     def sizes(self) -> list[int]:
         """Font sizes to try, largest first, ending exactly at the minimum."""
@@ -177,7 +182,14 @@ def _parse(data: Mapping[str, Any], project_root: Path) -> Brand:
         start=_int(size_node, "start", "body_font_size.", 1),
         step=_int(size_node, "step", "body_font_size.", 1),
         minimum=_int(size_node, "minimum", "body_font_size.", 1),
+        persian_scale=_positive_float(size_node, "persian_scale", "body_font_size."),
     )
+    low, high = PERSIAN_SCALE_RANGE
+    if not low <= sizing.persian_scale <= high:
+        raise BrandError(
+            f"Brand setting 'body_font_size.persian_scale' must be between {low} and {high}, "
+            f"got {sizing.persian_scale}"
+        )
     if sizing.minimum > sizing.start or (sizing.start - sizing.minimum) % sizing.step:
         raise BrandError(
             "Brand 'body_font_size' must satisfy minimum <= start and reach minimum "

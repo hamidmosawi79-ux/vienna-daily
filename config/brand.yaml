@@ -22,18 +22,21 @@ fonts:             # paths relative to the project root
 colors:
   gold: "#FFD700"      # title
   white: "#FFFFFF"     # English and Persian body text
-  handle: "#B4A000"
+  handle: "#FFD700"    # handle (same gold as the title)
   source: "#C8C8C8"
   text_box:            # background box behind every text element
     color: "#000000"
     alpha: 170         # 0 = transparent, 255 = opaque
 
-# English and Persian have EQUAL weight: one shared font size for both bodies.
+# English and Persian have EQUAL weight: one shared font size shrinks both together.
 # Start at `start`, shrink by `step` until both fit; below `minimum` -> error (never overflow).
+# `minimum` applies to the shared (English) size. Vazirmatn draws smaller than Montserrat at the
+# same px size, so Persian uses round(shared size x persian_scale) to look equally big.
 body_font_size:
   start: 52
   step: 2
   minimum: 30
+  persian_scale: 1.10  # allowed 0.8 - 1.5
 
 layout:
   title_size: 56       # px, title font size (latin font)

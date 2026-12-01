@@ -9,7 +9,7 @@ from vienna_daily.overlay.render import (
     save_png,
     to_png_bytes,
 )
-from vienna_daily.overlay.text import shape_persian_line, wrap_words
+from vienna_daily.overlay.text import shape_persian_line, to_persian_digits, wrap_words
 
 __all__ = [
     "Brand",
@@ -21,6 +21,7 @@ __all__ = [
     "render_overlay",
     "save_png",
     "shape_persian_line",
+    "to_persian_digits",
     "to_png_bytes",
     "wrap_words",
 ]
