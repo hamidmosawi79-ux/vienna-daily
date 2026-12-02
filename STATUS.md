@@ -57,12 +57,27 @@ their own git worktree and log the commit SHA.
     tests failed before the fix. Review fixes (Qodo): OSError fails one clip only, proxy
     reused only if clips.db confirms it for the same size + mtime + fingerprint, odd ffprobe
     values are a per-file error, ingest no longer creates raw_dir.
-  - Known limits: proxies are slow (~2 h for the 3 clips, ~45 GB); a same-size edit in the
-    middle of a file with its mtime restored is not detected (head + tail fingerprint).
+  - WHO stopped the first run: the Claude Code session that started it. The run was that
+    session's background task (started 23:51:29); the session ended at 23:54:00 (its last
+    transcript event) and its background tasks were killed with it: the run log has only
+    its "started" line (no exit/finished line) and the partial was last written 23:53:59.
+    A second outside stop seen on 2026-12-02: the PC slept 07:59–09:58 during the next run
+    (encode paused 2 h, then went on). Rule from now on: long jobs run detached from the
+    session (own process started outside the session's process tree, sleep blocked while
+    it runs, own log file that records the commit SHA), from their own git worktree.
+  - Sizes: "~45 GB" is the SOURCE footage (10.1 + 17.2 + 17.2 GB). Proxies are small:
+    0009 (33.5 min, 1080p60) -> 188 MiB (~0.78 Mbit/s). Per-clip sizes of all 3 are in the
+    PR #1 report.
+  - Known limits: proxies are slow (~2 h of encoding for 2.5 h of footage, ~0.45x realtime on
+    the 4K 120 fps clips); a same-size edit in the middle of a file with its mtime restored
+    is not detected (head + tail fingerprint).
 
 ## Next
 - Merge PR #1 (Stage 5), then PR #2 (5.5 item 9a), tag v0.1.0.
 - Stage 5.5: foundation hardening (docs/PLAN.md), waits for the lead's go.
 - Recorded for later: (a) proxy performance PR after v0.1.0: measure x realtime per clip,
-  try hardware decode (d3d11va / qsv / cuda, auto-detected, CPU fallback). (b) Stage 5.5
-  item 3: paths.ensure() must never create input folders; remove the unused raw_dir setting.
+  try hardware decode (d3d11va / qsv / cuda, auto-detected, CPU fallback) and 30 fps proxies
+  (fps filter; shot selection does not need 120 fps), encode time before/after for each.
+  (b) Stage 5.5 item 3: paths.ensure() must never create input folders; remove the unused
+  raw_dir setting. (c) Stage 5.5 item 10, docs/BACKLOG.md: "slow motion from 120 fps
+  sources, behind a feature flag, default off".
