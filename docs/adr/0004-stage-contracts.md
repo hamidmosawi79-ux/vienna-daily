@@ -1,0 +1,77 @@
+# 0004. Stage contracts: versioned pydantic models, validated at both ends of a boundary
+
+- Status: Proposed (checkpoint B, 2026-12-02), waiting for the lead's approval
+- Date: 2026-12-02
+
+## Context
+
+Stages hand data to each other through files and database rows: ingest -> `clips.db` rows,
+content -> the fact JSON and `content.db`, and later scenes -> shots, edit -> render jobs, and
+publish. Today these are dataclasses with hand-written checks. The fact JSON
+(`2026-12-02_daily_fact.json`) has no `schema_version`. A field renamed in one stage breaks
+the next stage only at run time, often far from the cause. pydantic 2 is in
+`requirements.lock` already, but only as a dependency of google-genai.
+
+## Decision
+
+- **One model per boundary.** Each model lives in `vienna_daily/contracts/` (`fact.py`,
+  `clip.py`, and later `shot.py`, `render_job.py`, `publish_job.py`). Each is a pydantic v2
+  model with `extra="forbid"` and `frozen=True`. pydantic becomes a direct, pinned dependency.
+- **`schema_version` on every record that leaves a stage as a file**, as
+  `schema_version: Literal[N]`. Each contract has its own number, starting at 1.
+  - Database rows carry no per-row version. The database version is `PRAGMA user_version`
+    (ADR 0003), and the store class turns rows into the contract model.
+- **Where validation happens: at both ends of every boundary, and nowhere else.**
+  - The producer builds the model before writing, so an invalid record is never written.
+  - The consumer validates when reading (`Model.model_validate_json` / from a row).
+  - Inside a stage, code works with the validated model and does not re-check.
+- **Old versions are upgraded in memory on read, never rewritten in place.**
+  - This follows the pattern of `core/config_schema.py`: one function per step, v0 -> v1,
+    v1 -> v2. A file without `schema_version` is version 0.
+  - A version newer than the code is refused ("update the code").
+  - Approved facts on disk are never rewritten to upgrade them.
+- **Fail fast with a clear error.** `ContractError` names the file or row, the field and the
+  problem, and the stage stops before doing any work.
+- **Contract tests per boundary** under `tests/contracts/`:
+  - The producer's output validates.
+  - The consumer accepts a fixture file of every supported version
+    (`fixtures/fact_v0.json`, `fact_v1.json`).
+  - An unknown field, a wrong type and a newer version are each refused.
+
+## Example
+
+```python
+# vienna_daily/contracts/fact.py
+class Fact(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal[1] = 1
+    date: datetime.date
+    topic: str = Field(min_length=1)
+    english: str = Field(min_length=1)
+    persian: str = Field(min_length=1)
+    sources: list[Source] = Field(min_length=1)
+    status: Literal["draft", "approved", "rejected", "published"]
+    ...
+
+
+fact = read_fact(path)  # upgrades v0 -> v1 in memory, then Fact.model_validate(...)
+```
+
+The existing `2026-12-02_daily_fact.json` has no `schema_version`. It is read as version 0
+and upgraded in memory to `Fact` v1; the file itself stays unchanged. A file with
+`"schema_version": 2` is refused as `ContractError: ... is schema version 2, this code
+knows up to 1 (update the code)`.
+
+## Consequences
+
+- A mismatch between stages becomes an immediate, named error at the boundary, not a wrong
+  video later.
+- Every change to a contract needs:
+  - a version bump;
+  - an upgrade function;
+  - a fixture for the old version;
+  - a CHANGELOG line.
+- The models replace the hand-written dataclass checks and get no second layer of checks
+  inside stages.
+- pydantic is pinned in `pyproject.toml` and `requirements.lock`. Dependabot proposes
+  updates; they merge only on green CI (item 8).
