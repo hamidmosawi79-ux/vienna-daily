@@ -76,6 +76,14 @@ Schemas are numbered SQL files (docs/adr/0003): `vienna_daily/content/migrations
    backup to `paths.backup_dir`. A database newer than the code, or with a schema that differs
    from what its migrations build, is refused.
 
+How a migration runs: under the database's write lock, the version is read, the schema must
+equal the schema of that version (else refused, nothing changed, no backup), a verified backup
+is written, then all missing steps run in ONE transaction, each followed by a schema check;
+any failure rolls everything back. Migration files must end every statement with `;` (checked
+when the files load). `paths.backup_dir` must be a folder only your user account can change:
+backups are written with exclusive creates, but a folder other accounts can rename entries in
+is not a safe place for the only copy of precious data.
+
 ## Data folders: precious vs rebuildable
 
 | Folder (`config/settings.yaml`) | Holds | Rule |

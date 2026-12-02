@@ -77,12 +77,14 @@ def _backup_dir(project_root: Path, value: Any) -> Path:
     """paths.backup_dir, or <project>-backups next to the project. Must be outside the
     project: a backup inside it would be deleted or moved together with it."""
     if value is None:
-        return project_root.parent / f"{project_root.name}-backups"
-    if not isinstance(value, str) or not value.strip():
+        folder = project_root.parent / f"{project_root.name}-backups"
+    elif not isinstance(value, str) or not value.strip():
         raise ConfigError(
             f"Setting 'paths.backup_dir' in settings.yaml must be a path, got {value!r}"
         )
-    folder = _resolve_path(project_root, value)
+    else:
+        folder = _resolve_path(project_root, value)
+    # Checked for the default too: a link at the default place could point into the project.
     real, root = folder.resolve(), project_root.resolve()
     if real == root or root in real.parents:
         raise ConfigError(f"'paths.backup_dir' ({folder}) must be outside the project ({root})")

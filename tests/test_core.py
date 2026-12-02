@@ -381,3 +381,22 @@ def test_setup_logging_twice_does_not_duplicate_handlers(tmp_path: Path) -> None
     logger.info("once")
     close_handlers(logger)
     assert log_file.read_text(encoding="utf-8").count("once") == 1
+
+
+def test_a_default_backup_dir_linking_into_the_project_is_refused(project: Path) -> None:
+    """Qodo #2 on PR #6: the default sibling folder is checked too."""
+    inside = project / "data" / "bk"
+    inside.mkdir(parents=True)
+    link = project.resolve().parent / f"{project.name}-backups"
+    try:
+        link.symlink_to(inside, target_is_directory=True)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        made = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(inside)], capture_output=True, check=False
+        )
+        if made.returncode:
+            pytest.skip("cannot make a junction here")
+    with pytest.raises(ConfigError, match="outside the project"):
+        load_config(settings_of(project))

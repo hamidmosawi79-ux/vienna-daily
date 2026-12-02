@@ -51,7 +51,8 @@ def check_database_closed(work_dir: Path) -> None:
     db = work_dir / DB
     if not db.is_file():
         return
-    connection = sqlite3.connect(f"file:{db.as_posix()}?mode=rw", uri=True, timeout=0)
+    uri = f"{db.resolve().as_uri()}?mode=rw"  # percent-encoded: '?' or '#' in folder names
+    connection = sqlite3.connect(uri, uri=True, timeout=0)
     try:
         connection.execute("BEGIN EXCLUSIVE")
         connection.rollback()

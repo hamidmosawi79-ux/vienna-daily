@@ -184,3 +184,32 @@ def test_runs_as_a_module(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(SystemExit) as exit_info:
         runpy.run_module("vienna_daily.devtools.migrate_db", run_name="__main__")
     assert exit_info.value.code == 0
+
+
+def test_a_wal_commit_during_the_dry_run_is_detected(
+    project: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Qodo #5: a commit that lands in the -wal file leaves the main file's hash unchanged;
+    the database content is compared too."""
+    path = project.work_dir / "clips.db"
+    writer = sqlite3.connect(path)
+    writer.execute("PRAGMA journal_mode = WAL")
+    writer.execute("PRAGMA wal_autocheckpoint = 0")
+    real_run = migrate_db._run
+
+    def run_and_write(*args: Any) -> Any:
+        result = real_run(*args)
+        writer.execute("UPDATE clips SET status = 'missing'")
+        writer.commit()  # into the -wal file only (no checkpoint)
+        return result
+
+    monkeypatch.setattr(migrate_db, "_run", run_and_write)
+    file_hash = sha256(path)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    try:
+        with pytest.raises(MigrationError, match="changed during the dry run"):
+            migrate_db.dry_run(path, CLIPS_DB, scratch)
+        assert sha256(path) == file_hash  # the main file alone would not have shown it
+    finally:
+        writer.close()

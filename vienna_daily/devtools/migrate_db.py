@@ -33,6 +33,7 @@ from vienna_daily.core.migrations import (
     MigrationError,
     check_data_unchanged,
     migrate,
+    read_only_uri,
     table_checksums,
     table_columns,
 )
@@ -49,6 +50,15 @@ class Result:
     after: dict[str, tuple[int, str]]
     backup: Path | None
     changed: list[str]
+
+
+def _logical_state(path: Path) -> tuple[int, dict[str, tuple[int, str]]]:
+    """(schema version, per-table checksums), read through SQLite (read-only)."""
+    conn = sqlite3.connect(read_only_uri(path), uri=True)
+    try:
+        return _version(conn), table_checksums(conn)
+    finally:
+        conn.close()
 
 
 def _version(conn: sqlite3.Connection) -> int:
@@ -84,10 +94,11 @@ def dry_run(
 ) -> Result:
     """Migrate a copy of `path` in `scratch`; the original is opened read-only."""
     original = sha256(path)
+    state = _logical_state(path)
     copy = scratch / database.name
     target = sqlite3.connect(copy)
     try:
-        source = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+        source = sqlite3.connect(read_only_uri(path), uri=True)
         try:
             source.backup(target)
         finally:
@@ -95,7 +106,9 @@ def dry_run(
         result = _run(target, copy, database, scratch / "backups", clock)
     finally:
         target.close()  # always: an open handle would block deleting the scratch folder
-    if sha256(path) != original:
+    # Both the file and the database content (which can change in a -wal file without the
+    # main file changing) must be as before.
+    if sha256(path) != original or _logical_state(path) != state:
         raise MigrationError(f"{path} changed during the dry run (another process writing?)")
     return replace(result, path=path)
 
