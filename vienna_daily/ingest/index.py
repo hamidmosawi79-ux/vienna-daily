@@ -26,6 +26,7 @@ from vienna_daily.ingest.probe import MediaInfo
 CHUNK = 1024 * 1024  # fingerprint reads the first and the last MiB
 STATUS_OK = "ok"
 STATUS_ERROR = "error"
+STATUS_MISSING = "missing"  # was indexed, no longer in the source; row and data are kept
 PROXY_OK = "ok"
 PROXY_FAILED = "failed"
 PROXY_SKIPPED = "skipped"
@@ -107,12 +108,12 @@ class ScanResult:
     indexed: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)  # (path, message)
-    removed: list[str] = field(default_factory=list)  # paths no longer in the source
+    missing: list[str] = field(default_factory=list)  # newly marked: no longer in the source
 
 
 def _to_record(row: sqlite3.Row) -> ClipRecord:
     info = None
-    if row["status"] == STATUS_OK:
+    if row["status"] in (STATUS_OK, STATUS_MISSING) and row["duration"] is not None:
         info = MediaInfo(
             duration=row["duration"],
             width=row["width"],
@@ -230,13 +231,26 @@ class ClipIndex:
             raise IngestError(f"A {status} proxy needs a reason")
         self._update_proxy(path, "", 0, status, reason)
 
-    def remove_missing(self, present: Iterable[Path | str]) -> list[str]:
-        """Delete rows whose path is not in `present`. Returns the removed paths, sorted."""
+    def mark_missing(self, present: Iterable[Path | str]) -> list[str]:
+        """Set status "missing" on rows whose path is not in `present` (all other columns,
+        incl. media info and proxy, are kept: later stages need the clip history).
+
+        Returns the paths newly marked, sorted. Rows are deleted only by prune_missing()."""
         keep = {str(path) for path in present}
-        gone = sorted(row["path"] for row in self._conn.execute("SELECT path FROM clips"))
-        gone = [path for path in gone if path not in keep]
+        rows = self._conn.execute("SELECT path FROM clips WHERE status != ?", (STATUS_MISSING,))
+        gone = sorted(row["path"] for row in rows if row["path"] not in keep)
         with self._conn:
-            self._conn.executemany("DELETE FROM clips WHERE path = ?", [(p,) for p in gone])
+            self._conn.executemany(
+                "UPDATE clips SET status = ? WHERE path = ?", [(STATUS_MISSING, p) for p in gone]
+            )
+        return gone
+
+    def prune_missing(self) -> list[str]:
+        """Delete every row with status "missing" (only on explicit request: --prune)."""
+        rows = self._conn.execute("SELECT path FROM clips WHERE status = ?", (STATUS_MISSING,))
+        gone = sorted(row["path"] for row in rows)
+        with self._conn:
+            self._conn.execute("DELETE FROM clips WHERE status = ?", (STATUS_MISSING,))
         return gone
 
     def _update_proxy(
@@ -265,11 +279,16 @@ def scan(
     proxy must be rebuilt. Known limit: a same-size edit in the middle of a file whose mtime
     is also restored is not detected (sources are read-only camera originals).
 
-    After every file was handled, rows for files no longer listed are removed (a deleted or
-    renamed clip). An interrupted scan removes nothing.
+    After every file was handled, rows for files no longer listed get status "missing" (a
+    deleted or renamed clip); their data and proxy are kept, and a clip that comes back is
+    probed again. Nothing is ever deleted here (see ClipIndex.prune_missing). An empty file
+    list is refused before anything is written: an unplugged drive must not mark the whole
+    index missing. An interrupted scan marks nothing missing.
     """
     result = ScanResult()
     files = list(files)
+    if not files:
+        raise IngestError("No source files to scan; the clip index was not changed")
     for path in files:
         stat = path.stat()
         existing = index.get(path)
@@ -313,7 +332,7 @@ def scan(
             raise
         index.put(ClipRecord(status=STATUS_OK, info=info, **common))
         result.indexed.append(str(path))
-    result.removed = index.remove_missing(files)
-    for name in result.removed:
-        log.info("Removed from the index (no longer in the source): %s", name)
+    result.missing = index.mark_missing(files)
+    for name in result.missing:
+        log.warning("No longer in the source (marked missing, row kept): %s", name)
     return result

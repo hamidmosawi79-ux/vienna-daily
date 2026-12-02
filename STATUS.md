@@ -1,8 +1,11 @@
 # STATUS
 Plan: see docs/PLAN.md.
-Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD, settings.yaml raw_dir;
-not used yet). Ingest (Stage 5) reads the sources in config/ingest.yaml, read only:
-D:\DShorts_Core\assets\dji_raw.
+Project path: D:\ViennaDaily (SSD). Ingest (Stage 5) reads the one source folder in
+config/ingest.yaml, read only: D:\DShorts_Core\assets\dji_raw. settings.yaml raw_dir
+(E:\ViennaDaily-raw) is unused; the folder exists only because core paths.ensure() created it
+(empty, 2026-12-01 21:50, from the Stage 4 content CLI). Removal planned in Stage 5.5 item 3.
+Workflow: feature branch + PR, merge on green CI (CONTRIBUTING.md). Long-running jobs run in
+their own git worktree and log the commit SHA.
 
 ## Done
 - Stage 0: plan approved
@@ -37,6 +40,29 @@ D:\DShorts_Core\assets\dji_raw.
   - Known limit: verify can answer SUPPORTED to false claims (seen 3 times); human approval
     is required before any use.
 - Stage 4.5: line names not counted as numbers; 'most'/'least' allowed
+- Stage 5: ingest + clip index (vienna_daily/ingest; PR #1). Read-only scan of the one source
+  folder into data/work/clips.db (media info, 10-bit/HDR/4K flags, no GPS) and 540p proxies
+  in data/work/proxies. Per-clip proxy status ok / failed / skipped + reason; summary; exit 1
+  on any failure unless --allow-partial. Clips no longer in the source are marked "missing"
+  (row kept; --prune deletes); an empty or missing source folder aborts and changes nothing.
+  - Proxy ROOT CAUSE (first real run, 2026-12-01 23:51): 0 of 3 proxies were made, not 1.
+    The run was stopped from outside about 150 s into the first encode (no proxy step logged;
+    the last write to 9e90…partial.mp4 was at 23:53:59; that file had no moov atom). Each
+    encode takes 12–60 min (4K 120 fps HEVC: ~2.2 s per source second), so clips 0010 and
+    0011 were never started. The code made this invisible: the stop left the .partial.mp4
+    behind and wrote nothing to clips.db, and the CLI printed no per-clip status.
+  - Fix: an interrupted encode deletes its partial file and records the clip as failed
+    ("interrupted"); stale partials are removed at the next run; every clip stores its proxy
+    status + reason; the CLI prints a summary and exits non-zero on any failure. Regression
+    tests failed before the fix. Review fixes (Qodo): OSError fails one clip only, proxy
+    reused only if clips.db confirms it for the same size + mtime + fingerprint, odd ffprobe
+    values are a per-file error, ingest no longer creates raw_dir.
+  - Known limits: proxies are slow (~2 h for the 3 clips, ~45 GB); a same-size edit in the
+    middle of a file with its mtime restored is not detected (head + tail fingerprint).
 
 ## Next
-- Stage 6: scene detection and selection (see docs/PLAN.md)
+- Merge PR #1 (Stage 5), then PR #2 (5.5 item 9a), tag v0.1.0.
+- Stage 5.5: foundation hardening (docs/PLAN.md), waits for the lead's go.
+- Recorded for later: (a) proxy performance PR after v0.1.0: measure x realtime per clip,
+  try hardware decode (d3d11va / qsv / cuda, auto-detected, CPU fallback). (b) Stage 5.5
+  item 3: paths.ensure() must never create input folders; remove the unused raw_dir setting.

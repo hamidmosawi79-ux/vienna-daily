@@ -1,6 +1,6 @@
 """Ingest CLI.
 
-    .venv\\Scripts\\python.exe -m vienna_daily.ingest --scan [--proxies] [--allow-partial]
+    .venv\\Scripts\\python.exe -m vienna_daily.ingest --scan [--proxies] [--allow-partial] [--prune]
     .venv\\Scripts\\python.exe -m vienna_daily.ingest --list
 
 --scan indexes every source file (data/work/clips.db); --proxies also makes proxies
@@ -9,12 +9,17 @@ checked before and after, and any change is a loud error (exit code 2).
 
 Each clip's proxy status (ok / failed / skipped + reason) is stored in clips.db. Any probe or
 proxy failure gives exit code 1 unless --allow-partial is given; Ctrl+C gives 130.
+
+A missing or empty source folder is an error and changes nothing. Clips that left the source
+are marked "missing" and kept (later stages need the history); --prune deletes those rows.
+Every run prints and logs the git commit it runs from.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -47,6 +52,30 @@ from vienna_daily.ingest.settings import IngestSettings, load_ingest_settings
 
 log = logging.getLogger("vienna_daily.ingest.cli")
 INTERRUPTED_PROXY = "interrupted before the proxy was finished"
+
+
+def code_version(root: Path) -> str:
+    """The git commit the code runs from ("+dirty" if tracked files differ), for run logs.
+
+    Stage 5.5 item 7 replaces this with a full run manifest."""
+    try:
+        sha = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown (not a git checkout)"
+    return f"{sha}+dirty" if dirty else sha
 
 
 def _mib(size: int) -> str:
@@ -92,15 +121,23 @@ def run_scan(
     proxies: bool,
     zone: ZoneInfo,
     allow_partial: bool = False,
+    prune: bool = False,
 ) -> int:
     """Index (and optionally proxy) every source file. Returns the exit code.
 
-    Any probe or proxy failure gives exit code 1, unless allow_partial is set.
+    Any probe or proxy failure gives exit code 1, unless allow_partial is set. A missing or
+    empty source folder is an error and changes nothing. Clips no longer in the source are
+    marked "missing" (kept); prune=True deletes those rows.
     """
     sources = settings.sources
     ensure_outside(db_path, sources)
     ensure_outside(proxies_dir, sources)
     files = list_source_files(sources, settings.extensions)
+    if not files:
+        raise IngestError(
+            f"No {'/'.join(settings.extensions)} files in {', '.join(map(str, sources))} "
+            "(drive unplugged or wrong 'source' in config/ingest.yaml?); nothing was changed"
+        )
     before = snapshot(files)
     print(f"Sources: {', '.join(str(s) for s in sources)} ({len(files)} files, read only)")
     failures = 0
@@ -118,8 +155,12 @@ def run_scan(
                 print(f"skipped  {Path(path).name} (unchanged)")
             for path, message in result.errors:
                 print(f"ERROR    {Path(path).name}: {message}")
-            for path in result.removed:
-                print(f"removed  {Path(path).name} (no longer in the source)")
+            for path in result.missing:
+                print(f"missing  {Path(path).name} (no longer in the source; row kept)")
+            if prune:
+                for path in index.prune_missing():
+                    print(f"pruned   {Path(path).name} (missing row deleted: --prune)")
+                    log.warning("Pruned missing clip row %s", path)
             failures = len(result.errors)
             if proxies:
                 counts = _make_proxies(index, files, settings, proxies_dir)
@@ -208,11 +249,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="with --scan: exit 0 even if some files could not be probed or proxied",
     )
+    parser.add_argument(
+        "--prune",
+        action="store_true",
+        help="with --scan: delete rows of clips marked missing (default: keep them)",
+    )
     args = parser.parse_args(argv)
-    if args.proxies and not args.scan:
-        parser.error("--proxies is only used with --scan")
-    if args.allow_partial and not args.scan:
-        parser.error("--allow-partial is only used with --scan")
+    for flag in ("proxies", "allow_partial", "prune"):
+        if getattr(args, flag) and not args.scan:
+            parser.error(f"--{flag.replace('_', '-')} is only used with --scan")
 
     try:
         config = load_config()
@@ -227,6 +272,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         for folder in (paths.work_dir, paths.logs_dir):
             folder.mkdir(parents=True, exist_ok=True)
         setup_logging(paths.log_file)
+        code = code_version(config.project_root)
+        print(f"Code: {code}")
+        log.info("ingest %s started, code %s", " ".join(argv or sys.argv[1:]), code)
         if args.list:
             with ClipIndex(db_path) as index:
                 print(format_table(index.all()))
@@ -238,6 +286,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.proxies,
             ZoneInfo(config.timezone),
             allow_partial=args.allow_partial,
+            prune=args.prune,
         )
     except KeyboardInterrupt:
         print(

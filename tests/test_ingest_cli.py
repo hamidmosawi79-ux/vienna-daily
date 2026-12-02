@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import runpy
 import sqlite3
+import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -346,14 +347,79 @@ def test_unconfirmed_proxy_file_is_rebuilt(
     assert out.count("(present, valid)") == 2
 
 
-def test_deleted_clip_is_removed_from_the_index(
-    project: dict[str, Any], capsys: pytest.CaptureFixture[str]
+def test_deleted_clip_is_marked_missing_and_pruned_only_on_request(
+    project: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     cli.main(["--scan"])
     project["files"][3].unlink()
     capsys.readouterr()
     assert cli.main(["--scan"]) == 0
-    assert "removed  d_corrupt.mp4 (no longer in the source)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "missing  d_corrupt.mp4 (no longer in the source; row kept)" in out
+    assert "d_corrupt.mp4" in _proxy_rows(tmp_path)
+    assert cli.main(["--scan", "--prune"]) == 0
+    assert "pruned   d_corrupt.mp4 (missing row deleted: --prune)" in capsys.readouterr().out
+    assert "d_corrupt.mp4" not in _proxy_rows(tmp_path)
+
+
+def test_empty_source_folder_aborts_and_changes_nothing(
+    project: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["--scan"]) == 1  # the corrupt file
+    before = _proxy_rows(tmp_path)
+    db = tmp_path / "data" / "work" / "clips.db"
+    stamp = db.stat().st_mtime_ns
+    for path in project["files"]:
+        path.unlink()  # folder still there, but empty (e.g. card not inserted)
+    capsys.readouterr()
+    for argv in (["--scan"], ["--scan", "--prune"]):
+        assert cli.main(argv) == 1
+        err = capsys.readouterr().err
+        assert "No .mov/.mp4 files in" in err and "nothing was changed" in err
+    assert _proxy_rows(tmp_path) == before
+    assert db.stat().st_mtime_ns == stamp
+
+
+def test_missing_source_folder_changes_nothing(
+    project: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli.main(["--scan"])
+    before = _proxy_rows(tmp_path)
+    project["settings"] = make_settings(tmp_path / "unplugged")
+    assert cli.main(["--scan", "--prune"]) == 1
+    assert "Source folder not found" in capsys.readouterr().err
+    assert _proxy_rows(tmp_path) == before
+
+
+def test_prune_needs_scan() -> None:
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["--list", "--prune"])
+    assert caught.value.code == 2
+
+
+def test_every_run_prints_the_code_version(
+    project: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli.main(["--list"])
+    assert "Code: unknown (not a git checkout)" in capsys.readouterr().out
+
+
+def test_code_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = {"rev-parse": "abc123\n", "status": ""}
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert command[:3] == ["git", "-C", str(tmp_path)]
+        return subprocess.CompletedProcess(command, 0, stdout=answers[command[3]], stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert cli.code_version(tmp_path) == "abc123"
+    answers["status"] = " M vienna_daily/ingest/cli.py\n"
+    assert cli.code_version(tmp_path) == "abc123+dirty"
+
+
+def test_code_version_of_this_checkout() -> None:
+    version = cli.code_version(Path(cli.__file__).resolve().parents[2])
+    assert len(version.removesuffix("+dirty")) == 40
 
 
 def test_ingest_does_not_create_the_raw_folder(project: dict[str, Any], tmp_path: Path) -> None:

@@ -194,18 +194,69 @@ def test_set_proxy_status_validates(tmp_path: Path) -> None:
             index.set_proxy_status("p", "failed", "boom")
 
 
-def test_deleted_and_renamed_clips_leave_the_index(tmp_path: Path) -> None:
+def test_deleted_and_renamed_clips_are_marked_missing_and_kept(tmp_path: Path) -> None:
+    """Rows are never deleted by a scan: later stages need the clip history."""
     files = write_sources(tmp_path / "src")
     with ClipIndex(tmp_path / "clips.db") as index:
         scan(index, files, fake_probe(), _clock)
+        index.set_proxy(files[2], tmp_path / "c.mp4", 77)
+        before = index.get(files[2])
         files[3].unlink()  # d_corrupt.mp4 deleted
         renamed = files[2].with_name("c_renamed.mp4")
         files[2].rename(renamed)
         current = [files[0], files[1], renamed]
         result = scan(index, current, fake_probe(), _clock)
-        names = [record.name for record in index.all()]
-    assert result.removed == sorted([str(files[2]), str(files[3])])
-    assert names == ["a_1080p.MP4", "b_hlg4k.mov", "c_renamed.mp4"]
+        statuses = {record.name: record.status for record in index.all()}
+        kept = index.get(files[2])
+        again = scan(index, current, fake_probe(), _clock)
+    assert result.missing == sorted([str(files[2]), str(files[3])])
+    assert again.missing == []  # already marked: not reported twice
+    assert statuses == {
+        "a_1080p.MP4": "ok",
+        "b_hlg4k.mov": "ok",
+        "c_noaudio.mp4": "missing",
+        "c_renamed.mp4": "error",  # (the fake probe knows files by name only)
+        "d_corrupt.mp4": "missing",
+    }
+    # Everything but the status is kept: media info and proxy.
+    assert before is not None and kept is not None
+    assert kept == replace(before, status="missing")
+    assert kept.info is not None and kept.proxy_bytes == 77
+
+
+def test_missing_clip_that_comes_back_is_probed_again(tmp_path: Path) -> None:
+    files = write_sources(tmp_path / "src")
+    with ClipIndex(tmp_path / "clips.db") as index:
+        scan(index, files, fake_probe(), _clock)
+        index.set_proxy(files[0], tmp_path / "a.mp4", 5)
+        scan(index, files[1:], fake_probe(), _clock)
+        assert index.get(files[0]) is not None
+        result = scan(index, files, fake_probe(), _clock)
+        back = index.get(files[0])
+    assert str(files[0]) in result.indexed
+    assert back is not None and back.status == "ok"
+    assert (back.proxy_status, back.proxy_bytes) == ("ok", 5)  # same file: proxy still valid
+
+
+def test_prune_deletes_only_missing_rows(tmp_path: Path) -> None:
+    files = write_sources(tmp_path / "src")
+    with ClipIndex(tmp_path / "clips.db") as index:
+        scan(index, files, fake_probe(), _clock)
+        scan(index, files[:2], fake_probe(), _clock)
+        assert index.prune_missing() == sorted([str(files[2]), str(files[3])])
+        assert [record.name for record in index.all()] == ["a_1080p.MP4", "b_hlg4k.mov"]
+        assert index.prune_missing() == []
+
+
+def test_empty_file_list_changes_nothing(tmp_path: Path) -> None:
+    """An unplugged drive must never mark the whole index missing."""
+    files = write_sources(tmp_path / "src")
+    with ClipIndex(tmp_path / "clips.db") as index:
+        scan(index, files, fake_probe(), _clock)
+        before = index.all()
+        with pytest.raises(IngestError, match="No source files to scan; the clip index was not"):
+            scan(index, [], fake_probe(), _clock)
+        assert index.all() == before
 
 
 @pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
