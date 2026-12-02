@@ -34,5 +34,7 @@ After changing dependencies in `pyproject.toml`, reinstall without the lock and 
 
 Changes reach `main` only through pull requests with green CI: see `CONTRIBUTING.md`.
 Releases are listed in `CHANGELOG.md`.
+Design decisions are in `docs/adr/`, how to add profiles, platforms or fact sources in
+`docs/EXTENDING.md`, and ideas that are not built in `docs/BACKLOG.md`.
 
 Settings live in `config/settings.yaml`; secrets in `.env`. Progress is tracked in `STATUS.md`.

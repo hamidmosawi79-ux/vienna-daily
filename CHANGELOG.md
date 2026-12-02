@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Docs (Stage 5.5 item 10): `docs/adr/` (ADR 0001-0003 and a template), `docs/EXTENDING.md`,
+  `docs/BACKLOG.md`.
+
 ## [0.1.0] - 2026-12-02
 
 Baseline release and first rollback point: Stages 0–5. Nothing is published (`dry_run: true`).
