@@ -30,9 +30,11 @@ Baseline release and first rollback point: Stages 0–5. Nothing is published (`
 - **Stage 4.4:** content safety rules and the human approval gate (`--approve` / `--reject`);
   later stages may use approved facts only.
 - **Stage 4.5:** number and ranking rule fixes.
-- **Stage 5:** read-only ingest of source footage into `data/work/clips.db` and small proxies,
-  with per-clip proxy status (ok / failed / skipped + reason) and a single source path in
-  `config/ingest.yaml`.
+- **Stage 5:** read-only ingest of source footage into `data/work/clips.db` and 540p proxies,
+  with per-clip proxy status (ok / failed / skipped + reason), a summary and non-zero exit
+  on any failure (`--allow-partial`), a single source path in `config/ingest.yaml`, clips
+  that leave the source kept as `missing` (`--prune` deletes), an empty or missing source
+  refused, and the git SHA printed and logged on every run.
 - Pull requests only: `CONTRIBUTING.md` and a local pre-push hook that refuses pushes to `main`.
 - `vienna_daily.devtools.run_detached`: long jobs run in their own git worktree, detached from
   the session (WMI), with sleep blocked and a UTF-8 log that records the commit SHA.
