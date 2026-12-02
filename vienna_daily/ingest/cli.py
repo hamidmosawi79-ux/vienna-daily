@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import subprocess
 import sys
 import time
@@ -57,7 +58,11 @@ INTERRUPTED_PROXY = "interrupted before the proxy was finished"
 def code_version(root: Path) -> str:
     """The git commit the code runs from ("+dirty" if tracked files differ), for run logs.
 
+    Inherited GIT_* variables are dropped: inside a git hook GIT_DIR / GIT_INDEX_FILE point at
+    another repository, and `git -C root` would then report that repository's commit.
+
     Stage 5.5 item 7 replaces this with a full run manifest."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     try:
         sha = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "HEAD"],
@@ -65,6 +70,7 @@ def code_version(root: Path) -> str:
             text=True,
             timeout=30,
             check=True,
+            env=env,
         ).stdout.strip()
         dirty = subprocess.run(
             ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
@@ -72,6 +78,7 @@ def code_version(root: Path) -> str:
             text=True,
             timeout=30,
             check=True,
+            env=env,
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return "unknown (not a git checkout)"

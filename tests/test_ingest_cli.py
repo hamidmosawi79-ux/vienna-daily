@@ -422,6 +422,25 @@ def test_code_version_of_this_checkout() -> None:
     assert len(version.removesuffix("+dirty")) == 40
 
 
+def test_code_version_ignores_git_variables_from_a_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: inside a git hook GIT_DIR points at this repository; a folder that is not
+    a git checkout must still report "unknown", not this repository's commit."""
+    root = Path(cli.__file__).resolve().parents[2]
+    clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    git_dir = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--absolute-git-dir"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env=clean,
+    ).stdout.strip()
+    monkeypatch.setenv("GIT_DIR", git_dir)
+    monkeypatch.setenv("GIT_INDEX_FILE", str(Path(git_dir) / "index"))
+    assert cli.code_version(tmp_path) == "unknown (not a git checkout)"
+
+
 def test_ingest_does_not_create_the_raw_folder(project: dict[str, Any], tmp_path: Path) -> None:
     """Review fix: ingest makes only its own folders (not settings.yaml's raw_dir)."""
     cli.main(["--list"])
