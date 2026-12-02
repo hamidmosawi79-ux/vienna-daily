@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import json
 import logging
 import re
 import sys
@@ -67,8 +66,15 @@ from vienna_daily.content.store import (
     STATUS_DRAFT,
     STATUS_REJECTED,
     FactStore,
-    StoredFact,
     StoreError,
+)
+from vienna_daily.contracts import (
+    ContractError,
+    FactFile,
+    StoredFact,
+    read_fact_file,
+    validate,
+    write_fact_file,
 )
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
 from vienna_daily.overlay import (
@@ -568,32 +574,33 @@ def fact_path(content_dir: Path, day: str) -> Path:
     return content_dir / f"{day}_daily_fact.json"
 
 
-def _write_json(path: Path, record: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+_ROW_FIELDS = (
+    "date",
+    "topic",
+    "english",
+    "persian",
+    "sources",
+    "status",
+    "created_at",
+    "research_answer",
+    "verification",
+)
 
 
 def save_fact(fact: DailyFact, content_dir: Path, store: FactStore) -> Path:
     """Store the fact as a draft row, then write <content_dir>/<date>_daily_fact.json.
 
-    The store goes first: if it refuses (the date's fact is protected), the JSON file of that
-    fact is left untouched.
+    Both contracts are checked first, so an invalid fact changes nothing. Then the store goes
+    first: if it refuses (the date's fact is protected), the JSON file of that fact is left
+    untouched.
     """
-    store.add(
-        StoredFact(
-            date=fact.date,
-            topic=fact.topic,
-            english=fact.english,
-            persian=fact.persian,
-            sources=tuple(source.to_dict() for source in fact.sources),
-            status=fact.status,
-            created_at=fact.created_at,
-            research_answer=fact.research_answer,
-            verification=fact.verification.to_dict(),
-        )
-    )
+    record = fact.to_dict()
+    where = f"new fact {fact.date}"
+    fact_file = validate(FactFile, record, where)
+    row = validate(StoredFact, {key: record[key] for key in _ROW_FIELDS}, where)
+    store.add(row)
     path = fact_path(content_dir, fact.date)
-    _write_json(path, fact.to_dict())
+    write_fact_file(path, fact_file)
     return path
 
 
@@ -658,8 +665,9 @@ def review(
     stored = store.get(day)
     if stored is None or not path.is_file():
         raise StoreError(f"No Daily Fact for {day} (database row and {path.name} are needed)")
-    record = json.loads(path.read_text(encoding="utf-8"))
-    if stored.status != STATUS_DRAFT or record.get("status") != STATUS_DRAFT:
+    fact_file = read_fact_file(path)  # validated; an older version is upgraded in memory
+    record = fact_file.model_dump(mode="json")
+    if stored.status != STATUS_DRAFT or fact_file.status != STATUS_DRAFT:
         raise StoreError(
             f"The fact for {day} has status '{stored.status}'; only drafts can be reviewed"
         )
@@ -670,9 +678,8 @@ def review(
         return False
     at = clock().isoformat(timespec="seconds")
     store.set_status(day, status, at)
-    record["status"] = status
-    record[f"{status}_at"] = at
-    _write_json(path, record)
+    reviewed = {**record, "status": status, f"{status}_at": at}
+    write_fact_file(path, validate(FactFile, reviewed, str(path)))
     log.info("Daily Fact %s %s by human review at %s", day, status, at)
     print(f"{day}: {status} at {at}")
     return True
@@ -772,6 +779,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         OverlayError,
         PreviewError,
         StoreError,
+        ContractError,
     ) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

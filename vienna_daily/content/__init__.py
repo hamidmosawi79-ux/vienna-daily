@@ -20,7 +20,8 @@ from vienna_daily.content.settings import (
     load_content_settings,
     load_topics,
 )
-from vienna_daily.content.store import FactStore, StoredFact, similarity
+from vienna_daily.content.store import FactStore, similarity
+from vienna_daily.contracts import StoredFact
 
 __all__ = [
     "Category",

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -12,9 +11,9 @@ from zoneinfo import ZoneInfo
 import pytest
 from ingest_fakes import GPS, fake_probe, write_sources
 
+from vienna_daily.contracts import ClipRecord, MediaInfo
 from vienna_daily.ingest.errors import IngestError
-from vienna_daily.ingest.index import CHUNK, ClipIndex, ClipRecord, fingerprint, scan
-from vienna_daily.ingest.probe import MediaInfo
+from vienna_daily.ingest.index import CHUNK, ClipIndex, fingerprint, scan
 
 NOW = datetime(2026, 12, 2, 9, 0, tzinfo=ZoneInfo("Europe/Vienna"))
 
@@ -181,8 +180,8 @@ def test_old_database_gets_the_proxy_status_columns(tmp_path: Path) -> None:
             "",
         )
         index.set_proxy_status("p", "skipped", "not indexed: bad")
-        assert index.get("p") == replace(
-            record, proxy_status="skipped", proxy_reason="not indexed: bad"
+        assert index.get("p") == record.model_copy(
+            update={"proxy_status": "skipped", "proxy_reason": "not indexed: bad"}
         )
     backups = list((tmp_path / "backups").iterdir())
     assert [b.name.startswith("clips-v0-") for b in backups] == [True]
@@ -230,7 +229,7 @@ def test_deleted_and_renamed_clips_are_marked_missing_and_kept(tmp_path: Path) -
     }
     # Everything but the status is kept: media info and proxy.
     assert before is not None and kept is not None
-    assert kept == replace(before, status="missing")
+    assert kept == before.model_copy(update={"status": "missing"})
     assert kept.info is not None and kept.proxy_bytes == 77
 
 

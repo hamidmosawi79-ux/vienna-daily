@@ -11,17 +11,16 @@ import json
 import math
 import subprocess
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from vienna_daily.contracts.clip import MediaInfo
 from vienna_daily.ingest.errors import IngestError, ProbeError
 from vienna_daily.overlay.preview import PreviewError
 from vienna_daily.overlay.preview import _tool as _find_on_path  # Stage 3's ffmpeg lookup
 
 PROBE_ARGS = ("-v", "error", "-show_format", "-show_streams", "-of", "json")
-HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})  # HLG, PQ
 
 Runner = Callable[..., "subprocess.CompletedProcess[bytes]"]  # subprocess.run-compatible
 
@@ -32,34 +31,6 @@ def find_tool(name: str) -> str:
         return _find_on_path(name)
     except PreviewError as exc:
         raise IngestError(str(exc)) from None
-
-
-@dataclass(frozen=True)
-class MediaInfo:
-    duration: float  # seconds
-    width: int
-    height: int
-    fps: float | None  # from r_frame_rate
-    codec: str
-    pix_fmt: str
-    bit_depth: int
-    color_transfer: str
-    color_primaries: str
-    rotation: int  # degrees, as reported (0 if none)
-    has_audio: bool
-    creation_time: str  # as reported by the container ("" if none)
-
-    @property
-    def is_10bit(self) -> bool:
-        return self.bit_depth >= 10
-
-    @property
-    def is_hdr(self) -> bool:
-        return self.color_transfer in HDR_TRANSFERS
-
-    @property
-    def is_4k(self) -> bool:
-        return max(self.width, self.height) >= 3840
 
 
 def parse_fps(rate: str | None) -> float | None:

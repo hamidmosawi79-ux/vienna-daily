@@ -1,0 +1,170 @@
+{
+  "$defs": {
+    "FactVerification": {
+      "additionalProperties": false,
+      "properties": {
+        "answer": {
+          "title": "Answer",
+          "type": "string"
+        },
+        "official_source": {
+          "title": "Official Source",
+          "type": "boolean"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/SourceRef"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "verdict": {
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "verdict",
+        "answer",
+        "sources",
+        "official_source"
+      ],
+      "title": "FactVerification",
+      "type": "object"
+    },
+    "SourceRef": {
+      "additionalProperties": false,
+      "properties": {
+        "resolved": {
+          "title": "Resolved",
+          "type": "boolean"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "url",
+        "resolved"
+      ],
+      "title": "SourceRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "approved_at": {
+      "default": "",
+      "title": "Approved At",
+      "type": "string"
+    },
+    "category": {
+      "minLength": 1,
+      "title": "Category",
+      "type": "string"
+    },
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "date": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "title": "Date",
+      "type": "string"
+    },
+    "english": {
+      "minLength": 1,
+      "title": "English",
+      "type": "string"
+    },
+    "models": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Models",
+      "type": "object"
+    },
+    "persian": {
+      "minLength": 1,
+      "title": "Persian",
+      "type": "string"
+    },
+    "rejected_at": {
+      "default": "",
+      "title": "Rejected At",
+      "type": "string"
+    },
+    "research_answer": {
+      "title": "Research Answer",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "screen_source": {
+      "minLength": 1,
+      "title": "Screen Source",
+      "type": "string"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SourceRef"
+      },
+      "minItems": 1,
+      "title": "Sources",
+      "type": "array"
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "approved",
+        "rejected",
+        "published"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "token_usage": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Token Usage",
+      "type": "object"
+    },
+    "topic": {
+      "minLength": 1,
+      "title": "Topic",
+      "type": "string"
+    },
+    "verification": {
+      "$ref": "#/$defs/FactVerification"
+    }
+  },
+  "required": [
+    "date",
+    "category",
+    "topic",
+    "english",
+    "persian",
+    "research_answer",
+    "sources",
+    "screen_source",
+    "verification",
+    "models",
+    "token_usage",
+    "created_at",
+    "status"
+  ],
+  "title": "FactFile",
+  "type": "object"
+}

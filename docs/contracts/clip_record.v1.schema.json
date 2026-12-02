@@ -1,0 +1,174 @@
+{
+  "$defs": {
+    "MediaInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "bit_depth": {
+          "title": "Bit Depth",
+          "type": "integer"
+        },
+        "codec": {
+          "title": "Codec",
+          "type": "string"
+        },
+        "color_primaries": {
+          "title": "Color Primaries",
+          "type": "string"
+        },
+        "color_transfer": {
+          "title": "Color Transfer",
+          "type": "string"
+        },
+        "creation_time": {
+          "title": "Creation Time",
+          "type": "string"
+        },
+        "duration": {
+          "minimum": 0,
+          "title": "Duration",
+          "type": "number"
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Fps"
+        },
+        "has_audio": {
+          "title": "Has Audio",
+          "type": "boolean"
+        },
+        "height": {
+          "minimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "pix_fmt": {
+          "title": "Pix Fmt",
+          "type": "string"
+        },
+        "rotation": {
+          "title": "Rotation",
+          "type": "integer"
+        },
+        "width": {
+          "minimum": 0,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "duration",
+        "width",
+        "height",
+        "fps",
+        "codec",
+        "pix_fmt",
+        "bit_depth",
+        "color_transfer",
+        "color_primaries",
+        "rotation",
+        "has_audio",
+        "creation_time"
+      ],
+      "title": "MediaInfo",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "error": {
+      "default": "",
+      "title": "Error",
+      "type": "string"
+    },
+    "fingerprint": {
+      "title": "Fingerprint",
+      "type": "string"
+    },
+    "indexed_at": {
+      "title": "Indexed At",
+      "type": "string"
+    },
+    "info": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MediaInfo"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "mtime_ns": {
+      "title": "Mtime Ns",
+      "type": "integer"
+    },
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "path": {
+      "title": "Path",
+      "type": "string"
+    },
+    "proxy_bytes": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Proxy Bytes",
+      "type": "integer"
+    },
+    "proxy_path": {
+      "default": "",
+      "title": "Proxy Path",
+      "type": "string"
+    },
+    "proxy_reason": {
+      "default": "",
+      "title": "Proxy Reason",
+      "type": "string"
+    },
+    "proxy_status": {
+      "default": "",
+      "enum": [
+        "",
+        "ok",
+        "failed",
+        "skipped"
+      ],
+      "title": "Proxy Status",
+      "type": "string"
+    },
+    "size": {
+      "minimum": 0,
+      "title": "Size",
+      "type": "integer"
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "error",
+        "missing"
+      ],
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "name",
+    "size",
+    "mtime_ns",
+    "fingerprint",
+    "status",
+    "indexed_at"
+  ],
+  "title": "ClipRecord",
+  "type": "object"
+}

@@ -1,0 +1,79 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bit_depth": {
+      "title": "Bit Depth",
+      "type": "integer"
+    },
+    "codec": {
+      "title": "Codec",
+      "type": "string"
+    },
+    "color_primaries": {
+      "title": "Color Primaries",
+      "type": "string"
+    },
+    "color_transfer": {
+      "title": "Color Transfer",
+      "type": "string"
+    },
+    "creation_time": {
+      "title": "Creation Time",
+      "type": "string"
+    },
+    "duration": {
+      "minimum": 0,
+      "title": "Duration",
+      "type": "number"
+    },
+    "fps": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Fps"
+    },
+    "has_audio": {
+      "title": "Has Audio",
+      "type": "boolean"
+    },
+    "height": {
+      "minimum": 0,
+      "title": "Height",
+      "type": "integer"
+    },
+    "pix_fmt": {
+      "title": "Pix Fmt",
+      "type": "string"
+    },
+    "rotation": {
+      "title": "Rotation",
+      "type": "integer"
+    },
+    "width": {
+      "minimum": 0,
+      "title": "Width",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "duration",
+    "width",
+    "height",
+    "fps",
+    "codec",
+    "pix_fmt",
+    "bit_depth",
+    "color_transfer",
+    "color_primaries",
+    "rotation",
+    "has_audio",
+    "creation_time"
+  ],
+  "title": "MediaInfo",
+  "type": "object"
+}

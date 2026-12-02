@@ -16,6 +16,7 @@ from google.genai import errors, types
 
 from vienna_daily.content.gemini import GeminiClient
 from vienna_daily.content.settings import ContentSettings, RetryPolicy
+from vienna_daily.contracts import StoredFact
 
 # Not a real key: a recognisable marker so tests can check it never leaks.
 FAKE_CREDENTIAL = "FAKE-CREDENTIAL-FOR-TESTS-0001"
@@ -165,4 +166,29 @@ def make_client(
         generate=fake,
         sleep=recorded.append,
         opener=opener or redirect_opener({}),
+    )
+
+
+def stored_fact(
+    date: str,
+    topic: str,
+    english: str,
+    persian: str,
+    sources: tuple[dict[str, Any], ...] = (),
+    status: str = "draft",
+    created_at: str = "t",
+    **extra: Any,
+) -> StoredFact:
+    """A StoredFact from plain values (validated like a database row)."""
+    return StoredFact.model_validate(
+        {
+            "date": date,
+            "topic": topic,
+            "english": english,
+            "persian": persian,
+            "sources": sources,
+            "status": status,
+            "created_at": created_at,
+            **extra,
+        }
     )

@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-30",
+  "category": "transport",
+  "topic": "Sample topic for the contract fixture",
+  "english": "Sample English fact text for the fixture.",
+  "persian": "متن نمونه برای آزمون",
+  "research_answer": "Sample grounded answer.",
+  "sources": [
+    {
+      "title": "wien.gv.at",
+      "url": "https://www.wien.gv.at/sample",
+      "resolved": true
+    }
+  ],
+  "screen_source": "wien.gv.at",
+  "verification": {
+    "verdict": "SUPPORTED",
+    "answer": "SUPPORTED\nSample.",
+    "sources": [
+      {
+        "title": "wien.gv.at",
+        "url": "https://www.wien.gv.at/sample",
+        "resolved": true
+      }
+    ],
+    "official_source": true
+  },
+  "models": {
+    "research": "model-r",
+    "writing": "model-w",
+    "verify": "model-v"
+  },
+  "token_usage": {
+    "prompt": 10,
+    "output": 5,
+    "total": 15
+  },
+  "created_at": "2026-11-30T08:00:00+01:00",
+  "status": "approved",
+  "approved_at": "2026-11-30T09:00:00+01:00",
+  "rejected_at": ""
+}

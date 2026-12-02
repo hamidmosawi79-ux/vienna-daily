@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from vienna_daily.contracts import ClipRecord
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
 from vienna_daily.ingest.errors import IngestError, SourceChangedError
 from vienna_daily.ingest.index import (
@@ -39,7 +40,6 @@ from vienna_daily.ingest.index import (
     PROXY_SKIPPED,
     STATUS_OK,
     ClipIndex,
-    ClipRecord,
     scan,
 )
 from vienna_daily.ingest.probe import probe_file
