@@ -8,7 +8,16 @@ from pathlib import Path
 import pytest
 from content_fakes import PERSIAN_SHORT
 
-from vienna_daily.content.store import FactStore, StoredFact, StoreError, similarity, word_set
+from vienna_daily.content.store import (
+    DATABASE,
+    FactStore,
+    StoredFact,
+    StoreError,
+    similarity,
+    word_set,
+)
+from vienna_daily.core.migrations import migrate
+from vienna_daily.core.safe_files import sha256
 
 
 def _fact(day: str, english: str, topic: str = "topic") -> StoredFact:
@@ -123,9 +132,17 @@ def test_old_database_is_migrated(tmp_path: Path) -> None:
             " VALUES ('2026-12-01', 't', 'Old fact.', 'x', '[]', 'draft', 't')"
         )
     old.close()
-    with pytest.raises(StoreError, match="no backup folder was given; nothing was changed"):
+    file_before = sha256(db)
+    # content.db is precious: a normal open refuses, changes nothing, writes no backup.
+    with pytest.raises(StoreError, match=r"not migrated automatically: run .*migrate_db --apply"):
         FactStore(db, 0.6)
-    with FactStore(db, 0.6, backup_dir=tmp_path / "backups") as store:
+    assert sha256(db) == file_before
+    conn = sqlite3.connect(db)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+    report = migrate(conn, DATABASE, tmp_path / "backups", explicit=True)  # = migrate_db --apply
+    conn.close()
+    assert report.backup is not None and report.adopted
+    with FactStore(db, 0.6) as store:
         legacy = store.get("2026-12-01")
         assert legacy is not None
         assert (legacy.english, legacy.research_answer, legacy.verification) == (
@@ -135,9 +152,16 @@ def test_old_database_is_migrated(tmp_path: Path) -> None:
         )
         store.add(_fact("2026-12-02", "New fact."))  # new columns are writable
         assert [f.date for f in store.all()] == ["2026-12-01", "2026-12-02"]
-    with FactStore(db, 0.6):  # version 1 now: opening it again needs no backup
-        pass
     assert len(list((tmp_path / "backups").iterdir())) == 1
+
+
+def test_a_new_content_database_is_created_at_the_latest_version(tmp_path: Path) -> None:
+    """Refusing applies to existing data only: a missing content.db is simply created."""
+    with FactStore(tmp_path / "content.db", 0.6):
+        pass
+    conn = sqlite3.connect(tmp_path / "content.db")
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == DATABASE.latest
+    conn.close()
 
 
 def test_set_status_only_from_draft(tmp_path: Path) -> None:

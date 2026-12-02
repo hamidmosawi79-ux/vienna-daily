@@ -76,7 +76,7 @@ def _run(
         raise MigrationError(f"{path} fails its integrity check; nothing was changed")
     columns = table_columns(conn)
     before = table_checksums(conn, columns)
-    report = migrate(conn, database, backup_dir, clock)
+    report = migrate(conn, database, backup_dir, clock, explicit=True)
     after = table_checksums(conn, columns)
     return Result(
         path,

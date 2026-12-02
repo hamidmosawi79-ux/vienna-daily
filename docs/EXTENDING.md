@@ -71,10 +71,16 @@ Schemas are numbered SQL files (docs/adr/0003): `vienna_daily/content/migrations
    and checks every old row is unchanged (`table_checksums` before and after).
 3. Before merging, run `python -m vienna_daily.devtools.migrate_db` (a dry run on copies of
    the real databases: versions, row counts, checksums) and put its output in the PR.
-4. After merging, `python -m vienna_daily.devtools.migrate_db --apply` (or the next normal run)
-   migrates the real files; every migration of an existing database first writes a verified
+4. After merging, stop every run and use `python -m vienna_daily.devtools.migrate_db --apply`
+   to migrate the real files. Every migration of an existing database first writes a verified
    backup to `paths.backup_dir`. A database newer than the code, or with a schema that differs
    from what its migrations build, is refused.
+
+**Precious databases never migrate on open.** A database in `data/store` (`content.db`) is
+defined with `auto_migrate=False`. A normal run that finds it outdated stops with "run
+migrate_db --apply first" and changes nothing. Only rebuildable databases in `data/work`
+(`clips.db`) migrate when opened, with a backup first. A new database in `data/store` must also
+be defined with `auto_migrate=False`.
 
 How a migration runs: under the database's write lock, the version is read, the schema must
 equal the schema of that version (else refused, nothing changed, no backup), a verified backup
@@ -83,6 +89,33 @@ any failure rolls everything back. Migration files must end every statement with
 when the files load). `paths.backup_dir` must be a folder only your user account can change:
 backups are written with exclusive creates, but a folder other accounts can rename entries in
 is not a safe place for the only copy of precious data.
+
+## Restore a database backup
+
+Each migration backup is a folder `<paths.backup_dir>/<db>-v<version>-<timestamp>/`. It holds
+the database file and a `SHA256SUMS` file. Restoring never overwrites anything:
+
+1. **Restore to a copy and check it.** The destination must not exist yet:
+
+       .venv\Scripts\python.exe -m vienna_daily.devtools.restore_db ^
+           D:\ViennaDaily-backups\content-v0-<timestamp>\content.db ^
+           D:\ViennaDaily-restore\content.db ^
+           --compare <a database it must equal, e.g. an earlier backup>
+
+   The tool first checks the backup against `SHA256SUMS`. It then copies the backup with an
+   exclusive create, verifies the copy, and opens it read-only. It prints the schema version,
+   the integrity check result, and the row count and SHA-256 of each table. With `--compare`, it
+   exits 1 on any difference.
+2. **Put it back (only if needed).** Stop every run first.
+   - Rename the live file aside, together with any `-wal`/`-shm`/`-journal` files. Keep them,
+     e.g. as `content.db.replaced-<timestamp>`.
+   - Run the same command with the live path as the destination, e.g.
+     `data\store\content.db`.
+   - Check out the code version that matches the restored schema version. Newer code refuses
+     an older `content.db` until `migrate_db --apply` runs again.
+
+A restore drill was run before the first real migration (PR #6). The drill restored each
+migration backup to a copy and compared it with the Checkpoint A backup. Both were identical.
 
 ## Data folders: precious vs rebuildable
 

@@ -22,6 +22,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   checked after every migration; pre-migration databases are adopted as version 1 only if
   they match the baseline exactly. `python -m vienna_daily.devtools.migrate_db` (dry run on
   copies by default). Optional `paths.backup_dir` (default `<project>-backups`).
+- Precious databases (`content.db` in data/store) never migrate on open: a normal run stops
+  with "run migrate_db --apply first". Only rebuildable databases (`clips.db`) migrate on open.
+- `python -m vienna_daily.devtools.restore_db BACKUP DEST [--compare REF]`: restores a
+  database backup to a new location (never overwrites), verified against SHA256SUMS, opened
+  read-only and compared row by row; the procedure is in docs/EXTENDING.md.
 
 ### Removed
 

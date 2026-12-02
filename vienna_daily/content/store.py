@@ -68,6 +68,7 @@ DATABASE = Database(
             ("rejected_at", "TEXT NOT NULL DEFAULT ''"),
         )
     },
+    auto_migrate=False,  # precious data: migrate only via migrate_db --apply
 )
 # Every column of a fact row except its id, in table order.
 _FACT_COLUMNS = (
@@ -139,9 +140,7 @@ class FactStore:
     draft to approved or rejected (set_status).
     """
 
-    def __init__(
-        self, db_path: Path | str, threshold: float, backup_dir: Path | None = None
-    ) -> None:
+    def __init__(self, db_path: Path | str, threshold: float) -> None:
         if not 0.0 <= threshold <= 1.0:
             raise StoreError(f"Repeat threshold must be between 0 and 1, got {threshold}")
         self.db_path = Path(db_path)
@@ -150,7 +149,9 @@ class FactStore:
         self._conn = sqlite3.connect(self.db_path)
         self._conn.row_factory = sqlite3.Row
         try:
-            migrate(self._conn, DATABASE, backup_dir)
+            # content.db is precious: an older one is refused here (MigrationNeeded) and
+            # migrated only by devtools/migrate_db --apply. A new one is created at the latest.
+            migrate(self._conn, DATABASE, None)
         except MigrationError as exc:
             self._conn.close()
             raise StoreError(str(exc)) from exc

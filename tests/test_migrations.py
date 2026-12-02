@@ -3,6 +3,7 @@
 import sqlite3
 import sys
 import threading
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from vienna_daily.core.migrations import (
     Database,
     Migration,
     MigrationError,
+    MigrationNeededError,
     backup_database,
     check_data_unchanged,
     describe,
@@ -298,7 +300,7 @@ def test_baseline_matches_the_pre_migration_code_schema(tmp_path: Path, database
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
     conn.commit()
     v1.close()
-    report = migrate(conn, database, tmp_path / "bk", CLOCK)
+    report = migrate(conn, database, tmp_path / "bk", CLOCK, explicit=True)
     assert report.adopted and version(conn) == database.latest
     conn.close()
 
@@ -458,3 +460,32 @@ def test_a_wal_database_is_backed_up_as_one_file(tmp_path: Path) -> None:
     assert copy.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
     copy.close()
     conn.close()
+
+
+# ------------------------------------------------------------------ precious databases
+
+
+def test_a_precious_database_is_migrated_only_on_request(tmp_path: Path) -> None:
+    """Lead's condition 1: auto_migrate=False databases never migrate as a side effect."""
+    precious = replace(TOY, auto_migrate=False)
+    conn = v1_db(tmp_path / "toy.db")
+    with pytest.raises(
+        MigrationNeededError, match=r"not migrated automatically: run .*--apply first"
+    ):
+        migrate(conn, precious, tmp_path / "bk", CLOCK)
+    assert version(conn) == 1 and not (tmp_path / "bk").exists()
+    report = migrate(conn, precious, tmp_path / "bk", CLOCK, explicit=True)
+    assert (report.from_version, version(conn)) == (1, 2) and report.backup is not None
+    assert migrate(conn, precious, None, CLOCK).backup is None  # current: opens normally
+    conn.close()
+
+
+def test_a_new_precious_database_is_still_created(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "toy.db")
+    migrate(conn, replace(TOY, auto_migrate=False), None, CLOCK)
+    assert version(conn) == 2
+    conn.close()
+
+
+def test_the_store_policy_of_the_real_databases() -> None:
+    assert (CONTENT_DB.auto_migrate, CLIPS_DB.auto_migrate) == (False, True)

@@ -739,7 +739,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         with FactStore(
             paths.store_dir / "content.db",
             settings.repeat_similarity_threshold,
-            backup_dir=config.backup_dir,
         ) as store:
             if args.date is None:
                 _utf8_stdout()

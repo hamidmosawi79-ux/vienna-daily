@@ -17,6 +17,11 @@ missing, and the result must match the version-1 schema exactly before it is sta
 version 1. Whether adoption will succeed is tried on a schema-only copy first, so a refused
 layout costs no backup and changes nothing.
 
+Precious databases (`auto_migrate=False`, e.g. content.db under data/store) are never
+migrated as a side effect of opening them: migrate() refuses with MigrationNeededError unless the
+caller says `explicit=True` (only devtools/migrate_db --apply does). A new, empty database
+is still created at the latest version. Rebuildable databases (clips.db) migrate on open.
+
 The schema comparison covers columns (types, NOT NULL, defaults, keys), indexes, foreign keys,
 AUTOINCREMENT, and the whitespace-normalised SQL of every table, index, view and trigger
 (CHECK, COLLATE and partial-index differences show up there).
@@ -44,6 +49,13 @@ Signature = dict[str, Any]
 
 class MigrationError(Exception):
     """A database could not be migrated; the message says what was (not) changed."""
+
+
+class MigrationNeededError(MigrationError):
+    """A precious database is older than the code; it is migrated only on request."""
+
+
+MIGRATE_COMMAND = r".venv\Scripts\python.exe -m vienna_daily.devtools.migrate_db --apply"
 
 
 def _strip_comments(sql: str) -> str:
@@ -85,6 +97,9 @@ class Database:
     migrations: tuple[Migration, ...]
     # table -> ((column, definition), ...) that code before migrations added on open.
     legacy_columns: Mapping[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    # False for precious data (data/store): an existing database is migrated only by an
+    # explicit request (migrate_db --apply), never by opening it during a normal run.
+    auto_migrate: bool = True
 
     @property
     def latest(self) -> int:
@@ -342,8 +357,11 @@ def migrate(
     database: Database,
     backup_dir: Path | None,
     clock: Callable[[], datetime] = datetime.now,
+    *,
+    explicit: bool = False,
 ) -> MigrationReport:
-    """Bring the open database to the latest version (see the module docstring)."""
+    """Bring the open database to the latest version (see the module docstring).
+    `explicit`: the user asked for this migration (needed for auto_migrate=False databases)."""
     if conn.in_transaction:
         raise MigrationError("migrate() needs a connection without an open transaction")
     latest = database.latest
@@ -362,6 +380,13 @@ def migrate(
         if version == latest:
             conn.rollback()  # nothing to do
             return MigrationReport(start, latest, None)
+        if existing and not database.auto_migrate and not explicit:
+            raise MigrationNeededError(
+                f"{database.name} is at schema version {version}, this code needs {latest}. "
+                f"It holds precious data and is not migrated automatically: run "
+                f"{MIGRATE_COMMAND} first (it backs up, migrates and checks). "
+                "Nothing was changed."
+            )
         if existing:
             if backup_dir is None:
                 raise MigrationError(
@@ -386,6 +411,8 @@ def migrate(
     except (sqlite3.Error, MigrationError) as exc:
         if conn.in_transaction:
             conn.rollback()
+        if isinstance(exc, MigrationNeededError):
+            raise
         raise MigrationError(
             f"Migrating {database.name} failed ({exc}); everything was rolled back, the "
             f"database is unchanged. Backup: {backup or 'none made'}"
