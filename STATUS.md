@@ -1,6 +1,8 @@
 # STATUS
-Plan: see the project plan doc (maintained by Claude in chat).
-Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD).
+Plan: see docs/PLAN.md.
+Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD, settings.yaml raw_dir;
+not used yet). Ingest (Stage 5) reads the sources in config/ingest.yaml, read only:
+D:\DShorts_Core\assets\dji_raw.
 
 ## Done
 - Stage 0: plan approved
@@ -37,4 +39,4 @@ Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD).
 - Stage 4.5: line names not counted as numbers; 'most'/'least' allowed
 
 ## Next
-- Stage 5: see the project plan doc
+- Stage 6: scene detection and selection (see docs/PLAN.md)
