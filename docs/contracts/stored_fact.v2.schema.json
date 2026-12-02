@@ -1,0 +1,144 @@
+{
+  "$defs": {
+    "FactVerification": {
+      "additionalProperties": false,
+      "properties": {
+        "answer": {
+          "title": "Answer",
+          "type": "string"
+        },
+        "official_source": {
+          "title": "Official Source",
+          "type": "boolean"
+        },
+        "sources": {
+          "items": {
+            "$ref": "#/$defs/SourceRef"
+          },
+          "title": "Sources",
+          "type": "array"
+        },
+        "verdict": {
+          "title": "Verdict",
+          "type": "string"
+        }
+      },
+      "required": [
+        "verdict",
+        "answer",
+        "sources",
+        "official_source"
+      ],
+      "title": "FactVerification",
+      "type": "object"
+    },
+    "SourceRef": {
+      "additionalProperties": false,
+      "properties": {
+        "resolved": {
+          "title": "Resolved",
+          "type": "boolean"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "url",
+        "resolved"
+      ],
+      "title": "SourceRef",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "approved_at": {
+      "default": "",
+      "title": "Approved At",
+      "type": "string"
+    },
+    "approved_sha256": {
+      "default": "",
+      "pattern": "^([0-9a-f]{64})?$",
+      "title": "Approved Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "date": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "title": "Date",
+      "type": "string"
+    },
+    "english": {
+      "title": "English",
+      "type": "string"
+    },
+    "persian": {
+      "title": "Persian",
+      "type": "string"
+    },
+    "rejected_at": {
+      "default": "",
+      "title": "Rejected At",
+      "type": "string"
+    },
+    "research_answer": {
+      "default": "",
+      "title": "Research Answer",
+      "type": "string"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/$defs/SourceRef"
+      },
+      "title": "Sources",
+      "type": "array"
+    },
+    "status": {
+      "enum": [
+        "draft",
+        "approved",
+        "rejected",
+        "published"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "topic": {
+      "title": "Topic",
+      "type": "string"
+    },
+    "verification": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FactVerification"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "date",
+    "topic",
+    "english",
+    "persian",
+    "sources",
+    "status",
+    "created_at"
+  ],
+  "title": "StoredFact",
+  "type": "object"
+}

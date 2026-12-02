@@ -996,7 +996,9 @@ def test_review_sets_status_in_db_and_json(
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["status"] == status
     assert data[stamp] == "2026-12-01T09:30:00+01:00"
-    assert (store.approved("2026-12-02") is not None) == (status == "approved")
+    assert (store.approved("2026-12-02", tmp_path / "content") is not None) == (
+        status == "approved"
+    )
 
 
 @pytest.mark.parametrize("reply", ["", "n", "no", "N", "maybe", "yess"])
@@ -1010,7 +1012,7 @@ def test_review_default_is_no_change(tmp_path: Path, store: FactStore, reply: st
     assert path.read_bytes() == before
     row = store.get("2026-12-02")
     assert row is not None and row.status == "draft"
-    assert store.approved("2026-12-02") is None  # later stages see nothing
+    assert store.approved("2026-12-02", tmp_path / "content") is None  # later stages see nothing
 
 
 def test_review_accepts_yes_variants(tmp_path: Path, store: FactStore) -> None:
@@ -1072,7 +1074,7 @@ def test_cli_approve_and_reject(
     assert "only drafts can be reviewed" in capsys.readouterr().err
     assert cli.calls == []  # reviewing never calls Gemini
     with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
-        approved = db.approved("2026-12-02")
+        approved = db.approved("2026-12-02", tmp_path / "data" / "store" / "content")
     assert approved is not None and approved.approved_at
     # An approved fact is protected: making a new draft for that date is refused.
     assert main(["--date", "2026-12-02"]) == 1
@@ -1106,7 +1108,7 @@ def test_cli_review_refuses_an_invalid_fact_file(
     assert main(["--approve", "2026-12-02"]) == 1
     assert "ContractError" in capsys.readouterr().err
     with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
-        assert db.approved("2026-12-02") is None
+        assert db.approved("2026-12-02", tmp_path / "data" / "store" / "content") is None
 
 
 def test_cli_regenerates_rejected_fact_and_keeps_history(

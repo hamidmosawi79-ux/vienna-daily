@@ -11,7 +11,16 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
-from vienna_daily.contracts import ContractError, StoredFact, validate
+from vienna_daily.contracts import (
+    ROW_CONTENT_FIELDS,
+    ContractError,
+    FactFile,
+    StoredFact,
+    content_sha256,
+    fact_file_path,
+    read_fact_file,
+    validate,
+)
 from vienna_daily.core.migrations import (
     Database,
     MigrationError,
@@ -73,12 +82,19 @@ DATABASE = Database(
 # Every column of a fact row except its id, in table order.
 _FACT_COLUMNS = (
     "date, topic, english, persian, sources, status, created_at, "
-    "research_answer, verification, approved_at, rejected_at"
+    "research_answer, verification, approved_at, rejected_at, approved_sha256"
 )
 
 
 class StoreError(Exception):
     """Raised when a fact cannot be stored or read."""
+
+
+class ApprovalError(StoreError):
+    """An approved fact may not be used: its content changed after the approval."""
+
+
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 def word_set(text: str) -> frozenset[str]:
@@ -118,6 +134,7 @@ def _to_fact(row: sqlite3.Row) -> StoredFact:
                 "verification": json.loads(row["verification"]),
                 "approved_at": row["approved_at"],
                 "rejected_at": row["rejected_at"],
+                "approved_sha256": row["approved_sha256"],
             },
             f"content.db fact {row['date']}",
         )
@@ -196,15 +213,17 @@ class FactStore:
             self._conn.execute(
                 """
                 INSERT INTO facts (date, topic, english, persian, sources, status, created_at,
-                                   research_answer, verification, approved_at, rejected_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   research_answer, verification, approved_at, rejected_at,
+                                   approved_sha256)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(date) DO UPDATE SET
                     topic = excluded.topic, english = excluded.english,
                     persian = excluded.persian, sources = excluded.sources,
                     status = excluded.status, created_at = excluded.created_at,
                     research_answer = excluded.research_answer,
                     verification = excluded.verification,
-                    approved_at = excluded.approved_at, rejected_at = excluded.rejected_at
+                    approved_at = excluded.approved_at, rejected_at = excluded.rejected_at,
+                    approved_sha256 = excluded.approved_sha256
                 """,
                 (
                     fact.date,
@@ -226,6 +245,7 @@ class FactStore:
                     ),
                     fact.approved_at,
                     fact.rejected_at,
+                    fact.approved_sha256,
                 ),
             )
 
@@ -236,10 +256,14 @@ class FactStore:
         ).fetchall()
         return [(_to_fact(row), row["replaced_at"]) for row in rows]
 
-    def set_status(self, day: str, status: str, at: str) -> StoredFact:
-        """Human review: move the draft for `day` to approved or rejected, stamped `at`."""
+    def set_status(self, day: str, status: str, at: str, approved_sha256: str = "") -> StoredFact:
+        """Human review: move the draft for `day` to approved or rejected, stamped `at`.
+        Approving needs the content_sha256 of the fact file the human saw: the approval is
+        bound to that content (docs/adr/0004)."""
         if status not in (STATUS_APPROVED, STATUS_REJECTED):
             raise StoreError(f"A review can only set approved or rejected, not {status!r}")
+        if (status == STATUS_APPROVED) != bool(_SHA256.match(approved_sha256)):
+            raise StoreError("Approving needs the content SHA-256 (and only approving takes one)")
         existing = self.get(day)
         if existing is None:
             raise StoreError(f"No fact stored for {day}")
@@ -250,17 +274,51 @@ class FactStore:
         column = "approved_at" if status == STATUS_APPROVED else "rejected_at"
         with self._conn:
             self._conn.execute(
-                f"UPDATE facts SET status = ?, {column} = ? WHERE date = ? AND status = ?",
-                (status, at, day, STATUS_DRAFT),
+                f"UPDATE facts SET status = ?, {column} = ?, approved_sha256 = ? "
+                "WHERE date = ? AND status = ?",
+                (status, at, approved_sha256, day, STATUS_DRAFT),
             )
         updated = self.get(day)
         assert updated is not None  # the row was just read and updated
         return updated
 
-    def approved(self, day: str) -> StoredFact | None:
-        """The fact for `day` only if a human approved it. Later stages must use only this."""
-        fact = self.get(day)
-        return fact if fact is not None and fact.status == STATUS_APPROVED else None
+    def approved(self, day: str, content_dir: Path) -> FactFile | None:
+        """The approved fact for `day` (its validated fact file), or None if there is no
+        approved fact. Later stages must use only this (docs/adr/0004).
+
+        The approval is bound to the content: ApprovalError if the fact file's content no
+        longer has the SHA-256 recorded at approval, if content.db's row and the file differ,
+        or if the file is not marked approved. Any change after approval invalidates it.
+        """
+        row = self.get(day)
+        if row is None or row.status != STATUS_APPROVED:
+            return None
+        if not row.approved_sha256:
+            raise ApprovalError(
+                f"The fact for {day} is approved but has no content SHA-256 (approved before "
+                "approvals were bound to content); it cannot be used"
+            )
+        try:
+            fact = read_fact_file(fact_file_path(content_dir, day))
+        except ContractError as exc:
+            raise ApprovalError(f"The approved fact for {day} cannot be read: {exc}") from exc
+        actual = content_sha256(fact)
+        if actual != row.approved_sha256:
+            raise ApprovalError(
+                f"The fact for {day} changed after approval: approved content SHA-256 "
+                f"{row.approved_sha256}, now {actual}. The approval is invalid"
+            )
+        if fact.status != STATUS_APPROVED:
+            raise ApprovalError(f"The fact file for {day} is not marked approved ({fact.status})")
+        file_content = fact.model_dump(mode="json", include=set(ROW_CONTENT_FIELDS))
+        row_content = row.model_dump(mode="json", include=set(ROW_CONTENT_FIELDS))
+        if file_content != row_content:
+            changed = sorted(k for k in ROW_CONTENT_FIELDS if file_content[k] != row_content[k])
+            raise ApprovalError(
+                f"content.db and the fact file for {day} differ after approval ({changed}); "
+                "the approval is invalid"
+            )
+        return fact
 
     def _rows(self, query: str, params: Sequence[Any]) -> list[StoredFact]:
         return [_to_fact(row) for row in self._conn.execute(query, params).fetchall()]

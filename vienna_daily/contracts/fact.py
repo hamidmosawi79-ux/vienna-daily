@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -80,7 +81,7 @@ class FactFile(Contract):
 
 class StoredFact(Contract):
     CONTRACT: ClassVar[str] = "stored_fact"
-    VERSION: ClassVar[int] = 1
+    VERSION: ClassVar[int] = 2  # 2: approved_sha256 (content.db migration 0002)
 
     date: IsoDate
     topic: str
@@ -93,6 +94,50 @@ class StoredFact(Contract):
     verification: FactVerification | None = None
     approved_at: str = ""  # ISO 8601, set by a human approval
     rejected_at: str = ""  # ISO 8601, set by a human rejection
+    # SHA-256 of the approved content (content_sha256); "" unless approved through review.
+    approved_sha256: str = Field(default="", pattern=r"^([0-9a-f]{64})?$")
+
+
+# The content a human approves: everything a viewer sees or that backs it up. Status, the
+# approval/rejection times and the run's audit data (created_at, models, token_usage) are
+# not part of it, so recording the decision does not change the hash.
+CONTENT_FIELDS = (
+    "date",
+    "category",
+    "topic",
+    "english",
+    "persian",
+    "research_answer",
+    "sources",
+    "screen_source",
+    "verification",
+)
+# The content fields content.db stores too (the row must match the file).
+ROW_CONTENT_FIELDS = (
+    "date",
+    "topic",
+    "english",
+    "persian",
+    "research_answer",
+    "sources",
+    "verification",
+)
+
+
+def canonical_content(fact: FactFile) -> bytes:
+    """The canonical serialization of the fact's content: compact JSON, keys sorted, UTF-8."""
+    content = fact.model_dump(mode="json", include=set(CONTENT_FIELDS))
+    return json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+        "utf-8"
+    )
+
+
+def content_sha256(fact: FactFile) -> str:
+    return hashlib.sha256(canonical_content(fact)).hexdigest()
+
+
+def fact_file_path(content_dir: Path, day: str) -> Path:
+    return content_dir / f"{day}_daily_fact.json"
 
 
 def read_fact_file(path: Path) -> FactFile:

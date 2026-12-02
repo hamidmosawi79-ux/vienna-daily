@@ -69,9 +69,12 @@ from vienna_daily.content.store import (
     StoreError,
 )
 from vienna_daily.contracts import (
+    ROW_CONTENT_FIELDS,
     ContractError,
     FactFile,
     StoredFact,
+    content_sha256,
+    fact_file_path,
     read_fact_file,
     validate,
     write_fact_file,
@@ -571,7 +574,7 @@ class DailyFactMaker:
 
 
 def fact_path(content_dir: Path, day: str) -> Path:
-    return content_dir / f"{day}_daily_fact.json"
+    return fact_file_path(content_dir, day)
 
 
 _ROW_FIELDS = (
@@ -602,6 +605,21 @@ def save_fact(fact: DailyFact, content_dir: Path, store: FactStore) -> Path:
     path = fact_path(content_dir, fact.date)
     write_fact_file(path, fact_file)
     return path
+
+
+def approved_overlay_spec(day: str, store: FactStore, content_dir: Path) -> OverlaySpec:
+    """The overlay of the APPROVED fact for `day`: the entry point for rendering a video
+    (Stage 7). Refuses (StoreError) if there is no approved fact, and ApprovalError if the
+    fact changed after approval. Drafts are previewed with save_preview, never rendered."""
+    fact = store.approved(day, content_dir)
+    if fact is None:
+        raise StoreError(f"No approved Daily Fact for {day}; only approved facts are rendered")
+    return OverlaySpec(
+        english=fact.english,
+        persian=fact.persian,
+        title=TITLE,
+        source=f"Source: {fact.screen_source}",
+    )
 
 
 def save_preview(fact: DailyFact, video: Path, at: float, out_dir: Path, brand: Brand) -> Path:
@@ -677,7 +695,15 @@ def review(
         print("No change.")
         return False
     at = clock().isoformat(timespec="seconds")
-    store.set_status(day, status, at)
+    fact_content = {key: record[key] for key in ROW_CONTENT_FIELDS}
+    row_content = stored.model_dump(mode="json", include=set(ROW_CONTENT_FIELDS))
+    if fact_content != row_content:
+        raise StoreError(
+            f"content.db and {path.name} differ for {day}; refusing to review (nothing changed)"
+        )
+    # The approval is bound to exactly the content shown above (docs/adr/0004).
+    digest = content_sha256(fact_file) if status == STATUS_APPROVED else ""
+    store.set_status(day, status, at, digest)
     reviewed = {**record, "status": status, f"{status}_at": at}
     write_fact_file(path, validate(FactFile, reviewed, str(path)))
     log.info("Daily Fact %s %s by human review at %s", day, status, at)
