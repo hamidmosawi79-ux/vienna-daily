@@ -8,7 +8,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from vienna_daily.ingest.probe import MediaInfo, parse_probe
+from vienna_daily.contracts import MediaInfo
+from vienna_daily.ingest.probe import parse_probe
 from vienna_daily.ingest.settings import IngestSettings, ProxySettings
 
 GPS = "+48.2082+016.3738"  # must never reach the index

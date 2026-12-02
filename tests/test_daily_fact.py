@@ -23,6 +23,7 @@ from content_fakes import (
     make_settings,
     redirect_opener,
     response,
+    stored_fact,
 )
 from PIL import Image
 
@@ -55,7 +56,8 @@ from vienna_daily.content.settings import (
     load_content_settings,
     load_topics,
 )
-from vienna_daily.content.store import FactStore, StoredFact, StoreError
+from vienna_daily.content.store import FactStore, StoreError
+from vienna_daily.contracts import SourceRef
 from vienna_daily.core.config import Config
 from vienna_daily.overlay import Brand, OverlayError, load_brand, render_overlay
 from vienna_daily.overlay.preview import PreviewError
@@ -157,7 +159,7 @@ def test_pick_topic_needs_categories() -> None:
 
 def test_make_fact(store: FactStore, brand: Brand) -> None:
     store.add(
-        StoredFact("2026-11-30", "x", "Vienna has many trams.", PERSIAN_SHORT, (), "draft", "t")
+        stored_fact("2026-11-30", "x", "Vienna has many trams.", PERSIAN_SHORT, (), "draft", "t")
     )
     fake = FakeGenerate(
         research=[_good_research(ANSWER), _supported()],
@@ -244,8 +246,8 @@ def test_same_topic_facts_in_research_prompt(store: FactStore, brand: Brand) -> 
         ("2026-10-01", "Second newest fact."),
         ("2026-11-01", "Newest fact."),
     ]:
-        store.add(StoredFact(day, topic, text, PERSIAN_SHORT, (), "draft", "t"))
-    store.add(StoredFact("2026-11-15", "other topic", "Other.", PERSIAN_SHORT, (), "draft", "t"))
+        store.add(stored_fact(day, topic, text, PERSIAN_SHORT, (), "draft", "t"))
+    store.add(stored_fact("2026-11-15", "other topic", "Other.", PERSIAN_SHORT, (), "draft", "t"))
     fake = FakeGenerate(
         research=[_good_research(ANSWER), _supported()],
         writing=[json_response(ENGLISH, PERSIAN_RING)],
@@ -258,7 +260,7 @@ def test_same_topic_facts_in_research_prompt(store: FactStore, brand: Brand) -> 
 
 def test_rerun_of_same_date_not_rejected_against_own_draft(store: FactStore, brand: Brand) -> None:
     _, topic = pick_topic(DAY, CATEGORIES)
-    store.add(StoredFact(DAY.isoformat(), topic, ENGLISH, PERSIAN_RING, (), "draft", "t"))
+    store.add(stored_fact(DAY.isoformat(), topic, ENGLISH, PERSIAN_RING, (), "draft", "t"))
     fake = FakeGenerate(
         research=[_good_research(ANSWER), _supported()],
         writing=[json_response(ENGLISH, PERSIAN_RING)],
@@ -385,7 +387,7 @@ def test_shortened_text_with_link_rejected(store: FactStore, brand: Brand) -> No
 
 
 def test_repeat_rejected(store: FactStore, brand: Brand) -> None:
-    store.add(StoredFact("2026-11-01", "ring", ENGLISH, PERSIAN_RING, (), "draft", "t"))
+    store.add(stored_fact("2026-11-01", "ring", ENGLISH, PERSIAN_RING, (), "draft", "t"))
     fake = FakeGenerate(
         research=[_good_research("The Ringstrasse is about 5.3 kilometres long!")],
         writing=[json_response(ENGLISH, PERSIAN_RING)],
@@ -791,7 +793,7 @@ def test_save_fact_refuses_protected_date_and_keeps_json(tmp_path: Path, store: 
     content_dir = tmp_path / "content"
     path = save_fact(_fact(), content_dir, store)
     store.add(
-        StoredFact(_fact().date, "t", ENGLISH, PERSIAN_RING, (), "published", "2026-12-02T08:00")
+        stored_fact(_fact().date, "t", ENGLISH, PERSIAN_RING, (), "published", "2026-12-02T08:00")
     )
     before = path.read_bytes()
     with pytest.raises(StoreError, match="protected"):
@@ -830,7 +832,8 @@ def test_json_output_shape(tmp_path: Path, store: FactStore) -> None:
     path = save_fact(_fact(), tmp_path / "work" / "content", store)
     assert path.name == "2026-12-02_daily_fact.json"
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert list(data) == [
+    assert list(data) == [  # fact_file v1 (docs/contracts/fact_file.v1.schema.json)
+        "schema_version",
         "date",
         "category",
         "topic",
@@ -844,7 +847,10 @@ def test_json_output_shape(tmp_path: Path, store: FactStore) -> None:
         "token_usage",
         "created_at",
         "status",
+        "approved_at",
+        "rejected_at",
     ]
+    assert (data["schema_version"], data["approved_at"], data["rejected_at"]) == (1, "", "")
     assert data["sources"] == [{"title": "wien.gv.at", "url": FINAL_URL, "resolved": True}]
     assert data["verification"] == {
         "verdict": "SUPPORTED",
@@ -858,10 +864,11 @@ def test_json_output_shape(tmp_path: Path, store: FactStore) -> None:
     assert data["status"] == "draft"
     row = store.recent(1)[0]
     assert (row.date, row.status, row.english) == ("2026-12-02", "draft", ENGLISH)
-    assert row.sources == ({"title": "wien.gv.at", "url": FINAL_URL, "resolved": True},)
+    assert row.sources == (SourceRef(title="wien.gv.at", url=FINAL_URL, resolved=True),)
     # The audit trail is in the database too, not only in the JSON file.
     assert row.research_answer == ANSWER
-    assert row.verification == data["verification"]
+    assert row.verification is not None
+    assert row.verification.model_dump(mode="json") == data["verification"]
 
 
 def test_overlay_spec_uses_title_and_domain() -> None:
@@ -945,7 +952,7 @@ def test_cli_refuses_protected_date_before_api_calls(
     cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
-        db.add(StoredFact("2026-12-02", "t", ENGLISH, PERSIAN_RING, (), "published", "t"))
+        db.add(stored_fact("2026-12-02", "t", ENGLISH, PERSIAN_RING, (), "published", "t"))
     assert main(["--date", "2026-12-02"]) == 1
     assert "StoreError" in capsys.readouterr().err
     assert cli.calls == []  # no tokens spent
@@ -1071,6 +1078,26 @@ def test_cli_approve_and_reject(
     assert "protected" in capsys.readouterr().err
 
 
+def test_cli_review_refuses_an_invalid_fact_file(
+    cli: FakeGenerate,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The review reads the fact file through its contract: a broken file is a clear error,
+    and nothing is approved."""
+    content = tmp_path / "data" / "store" / "content"
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
+        path = save_fact(_fact(), content, db)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "schema_version": 9}), encoding="utf-8")
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    assert main(["--approve", "2026-12-02"]) == 1
+    assert "ContractError" in capsys.readouterr().err
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
+        assert db.approved("2026-12-02") is None
+
+
 def test_cli_regenerates_rejected_fact_and_keeps_history(
     cli: FakeGenerate,
     tmp_path: Path,
@@ -1105,7 +1132,7 @@ def test_cli_regenerates_rejected_fact_and_keeps_history(
         )
     )
     assert (data["status"], data["english"]) == ("draft", new_english)
-    assert "rejected_at" not in data
+    assert data["rejected_at"] == ""  # the new draft carries no earlier decision
 
 
 def test_cli_approved_fact_refused_before_api_calls(

@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage contracts (Stage 5.5 item 1, docs/adr/0004): frozen pydantic models in
+  `vienna_daily/contracts/` for the fact file (`schema_version` 1; version-0 files are
+  upgraded in memory), content.db fact rows, clips.db rows and media info, validated at both
+  ends of every boundary. JSON Schema snapshots in `docs/contracts/`, checked by tests
+  (`python -m vienna_daily.devtools.contract_schemas`). pydantic is a direct dependency.
 - Docs (Stage 5.5 item 10): `docs/adr/` (ADR 0001-0003 and a template), `docs/EXTENDING.md`,
   `docs/BACKLOG.md`.
 - Config (Stage 5.5 item 3): every `config/*.yaml` has `config_version` and rejects unknown keys;
@@ -16,7 +21,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   holds rebuildable data only. `vienna_daily.core.safe_files` (backup first, per-file moves,
   SHA-256 verified, never overwrite) and `python -m vienna_daily.devtools.move_store`
   (dry run by default).
-
 - Database migrations (Stage 5.5 item 4): numbered SQL files per database, version in
   `PRAGMA user_version`, a verified backup before migrating an existing database, the schema
   checked after every migration; pre-migration databases are adopted as version 1 only if
@@ -34,6 +38,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `paths.raw_dir` (never used); `Paths.ensure()` now creates output folders only.
 
 ### Changed
+
+- New fact files are written as `fact_file` v1: `schema_version` first, `approved_at` and
+  `rejected_at` always present (empty until a review).
 
 - The content CLI reads and writes facts in `paths.store_dir` and refuses to run while
   `content.db` or `content/` is still in `paths.work_dir`.

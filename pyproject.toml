@@ -16,6 +16,7 @@ dependencies = [
     "arabic-reshaper>=3.0",  # Persian letter joining (presentation forms)
     "python-bidi>=0.6",  # right-to-left display order per line
     "google-genai>=3.6",  # official Gemini SDK (Daily Fact research + writing)
+    "pydantic>=2.14,<3",  # stage contracts (docs/adr/0004); exact pin in requirements.lock
 ]
 
 [project.optional-dependencies]

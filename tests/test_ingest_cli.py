@@ -14,10 +14,10 @@ from typing import Any
 import pytest
 from ingest_fakes import fake_probe, make_settings, write_sources
 
+from vienna_daily.contracts import MediaInfo
 from vienna_daily.core.config import Config
 from vienna_daily.ingest import cli
 from vienna_daily.ingest.errors import IngestError
-from vienna_daily.ingest.probe import MediaInfo
 from vienna_daily.ingest.settings import IngestSettings
 
 

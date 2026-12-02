@@ -20,9 +20,9 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
+from vienna_daily.contracts import ClipRecord, ContractError, MediaInfo, validate
 from vienna_daily.core.migrations import Database, MigrationError, load_migrations, migrate
 from vienna_daily.ingest.errors import IngestError, ProbeError
-from vienna_daily.ingest.probe import MediaInfo
 
 CHUNK = 1024 * 1024  # fingerprint reads the first and the last MiB
 STATUS_OK = "ok"
@@ -61,23 +61,6 @@ def fingerprint(path: Path, size: int) -> str:
     return digest.hexdigest()
 
 
-@dataclass(frozen=True)
-class ClipRecord:
-    path: str
-    name: str
-    size: int
-    mtime_ns: int
-    fingerprint: str
-    status: str
-    indexed_at: str
-    error: str = ""
-    info: MediaInfo | None = None  # None when status is "error"
-    proxy_path: str = ""
-    proxy_bytes: int = 0
-    proxy_status: str = ""  # "", "ok", "failed" or "skipped"
-    proxy_reason: str = ""  # why it failed or was skipped
-
-
 @dataclass
 class ScanResult:
     indexed: list[str] = field(default_factory=list)
@@ -86,10 +69,18 @@ class ScanResult:
     missing: list[str] = field(default_factory=list)  # newly marked: no longer in the source
 
 
+def _record(data: dict[str, Any], where: str = "new clip record") -> ClipRecord:
+    """A ClipRecord from loose values, validated (ContractError -> IngestError)."""
+    try:
+        return validate(ClipRecord, data, where)
+    except ContractError as exc:
+        raise IngestError(str(exc)) from exc
+
+
 def _to_record(row: sqlite3.Row) -> ClipRecord:
     info = None
     if row["status"] in (STATUS_OK, STATUS_MISSING) and row["duration"] is not None:
-        info = MediaInfo(
+        info = dict(
             duration=row["duration"],
             width=row["width"],
             height=row["height"],
@@ -103,20 +94,23 @@ def _to_record(row: sqlite3.Row) -> ClipRecord:
             has_audio=bool(row["has_audio"]),
             creation_time=row["creation_time"],
         )
-    return ClipRecord(
-        path=row["path"],
-        name=row["name"],
-        size=row["size"],
-        mtime_ns=row["mtime_ns"],
-        fingerprint=row["fingerprint"],
-        status=row["status"],
-        indexed_at=row["indexed_at"],
-        error=row["error"],
-        info=info,
-        proxy_path=row["proxy_path"],
-        proxy_bytes=row["proxy_bytes"],
-        proxy_status=row["proxy_status"],
-        proxy_reason=row["proxy_reason"],
+    return _record(
+        dict(
+            path=row["path"],
+            name=row["name"],
+            size=row["size"],
+            mtime_ns=row["mtime_ns"],
+            fingerprint=row["fingerprint"],
+            status=row["status"],
+            indexed_at=row["indexed_at"],
+            error=row["error"],
+            info=info,
+            proxy_path=row["proxy_path"],
+            proxy_bytes=row["proxy_bytes"],
+            proxy_status=row["proxy_status"],
+            proxy_reason=row["proxy_reason"],
+        ),
+        f"clips.db row {row['name']}",
     )
 
 
@@ -297,14 +291,14 @@ def scan(
             info = probe(path)
         except ProbeError as exc:
             log.warning("Could not probe %s: %s", path, exc)
-            index.put(ClipRecord(status=STATUS_ERROR, error=str(exc), **common))
+            index.put(_record({**common, "status": STATUS_ERROR, "error": str(exc)}))
             result.errors.append((str(path), str(exc)))
             continue
         except (KeyboardInterrupt, SystemExit):
             # Record the clip in progress (it will be probed again next run), then stop.
-            index.put(ClipRecord(status=STATUS_ERROR, error=INTERRUPTED_PROBE, **common))
+            index.put(_record({**common, "status": STATUS_ERROR, "error": INTERRUPTED_PROBE}))
             raise
-        index.put(ClipRecord(status=STATUS_OK, info=info, **common))
+        index.put(_record({**common, "status": STATUS_OK, "info": info}))
         result.indexed.append(str(path))
     result.missing = index.mark_missing(files)
     for name in result.missing:

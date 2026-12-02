@@ -60,6 +60,23 @@ error. All paths come from `config/settings.yaml` (`paths.*`); code never builds
 from a hard-coded folder name. Input folders (source footage) are set per stage and are never
 created by the code.
 
+## Change a stage contract
+
+Data that crosses a stage boundary is a contract model in `vienna_daily/contracts/`
+(docs/adr/0004). These models are frozen pydantic models, and unknown fields are errors. The
+writer validates before writing; the reader validates on reading (`validate`,
+`read_fact_file`). The JSON Schema of every model is committed in `docs/contracts/`.
+
+1. Change the model, bump its `VERSION`, and for a file contract also its `schema_version`
+   (`Literal[N]`). Add an upgrade step N-1 -> N to `UPGRADES`; older files are upgraded in
+   memory when read and are never rewritten for it.
+2. `python -m vienna_daily.devtools.contract_schemas --write` adds the new snapshot. It never
+   overwrites one, and old snapshots stay.
+3. Add a sample file of the new version to `tests/contracts/fixtures/`. Existing fixtures are
+   permanent: never edit or delete one.
+4. CHANGELOG line. A model that changes without a version bump fails `test_contracts.py`
+   (and CI).
+
 ## Change a database schema
 
 Schemas are numbered SQL files (docs/adr/0003, amended by 0006): `vienna_daily/content/migrations/` for

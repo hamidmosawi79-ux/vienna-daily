@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 from ingest_fakes import PROBE_1080P, PROBE_HLG_4K, PROBE_NO_AUDIO, completed, proxy_info
 
+from vienna_daily.contracts import MediaInfo
 from vienna_daily.ingest.errors import ProbeError, ProxyError, UnsafeOutputError
-from vienna_daily.ingest.probe import MediaInfo, parse_probe
+from vienna_daily.ingest.probe import parse_probe
 from vienna_daily.ingest.proxy import (
     build_proxy,
     is_valid_proxy,
@@ -186,7 +186,7 @@ def test_ten_bit_proxy_is_not_valid(tmp_path: Path) -> None:
     out = tmp_path / "x.mp4"
     out.write_bytes(b"x")
     hlg = parse_probe(PROBE_HLG_4K)
-    ten_bit = replace(proxy_info(hlg), bit_depth=10)
+    ten_bit = proxy_info(hlg).model_copy(update={"bit_depth": 10})
     assert not is_valid_proxy(out, hlg, SETTINGS, lambda p: ten_bit)
     assert not is_valid_proxy(tmp_path / "missing.mp4", hlg, SETTINGS, lambda p: ten_bit)
 

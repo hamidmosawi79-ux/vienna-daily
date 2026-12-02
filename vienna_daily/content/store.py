@@ -7,11 +7,11 @@ import re
 import sqlite3
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Any
 
+from vienna_daily.contracts import ContractError, StoredFact, validate
 from vienna_daily.core.migrations import (
     Database,
     MigrationError,
@@ -81,21 +81,6 @@ class StoreError(Exception):
     """Raised when a fact cannot be stored or read."""
 
 
-@dataclass(frozen=True)
-class StoredFact:
-    date: str  # YYYY-MM-DD
-    topic: str
-    english: str
-    persian: str
-    sources: tuple[dict[str, Any], ...]
-    status: str
-    created_at: str  # ISO 8601
-    research_answer: str = ""  # grounded answer the fact was written from (audit trail)
-    verification: dict[str, Any] | None = None  # {"verdict", "answer", "sources", ...}
-    approved_at: str = ""  # ISO 8601, set by a human approval
-    rejected_at: str = ""  # ISO 8601, set by a human rejection
-
-
 def word_set(text: str) -> frozenset[str]:
     """Lower-case words of `text` (Unicode-normalised, punctuation and stopwords removed)."""
     normalised = unicodedata.normalize("NFKC", text).casefold()
@@ -116,19 +101,28 @@ _REPLACEABLE = (STATUS_DRAFT, STATUS_REJECTED)  # a new draft may overwrite thes
 
 
 def _to_fact(row: sqlite3.Row) -> StoredFact:
-    return StoredFact(
-        date=row["date"],
-        topic=row["topic"],
-        english=row["english"],
-        persian=row["persian"],
-        sources=tuple(json.loads(row["sources"])),
-        status=row["status"],
-        created_at=row["created_at"],
-        research_answer=row["research_answer"],
-        verification=json.loads(row["verification"]),
-        approved_at=row["approved_at"],
-        rejected_at=row["rejected_at"],
-    )
+    """A facts / facts_history row as the StoredFact contract (validated: a row that does not
+    match is a StoreError naming the date and field, not a wrong fact downstream)."""
+    try:
+        return validate(
+            StoredFact,
+            {
+                "date": row["date"],
+                "topic": row["topic"],
+                "english": row["english"],
+                "persian": row["persian"],
+                "sources": json.loads(row["sources"]),
+                "status": row["status"],
+                "created_at": row["created_at"],
+                "research_answer": row["research_answer"],
+                "verification": json.loads(row["verification"]),
+                "approved_at": row["approved_at"],
+                "rejected_at": row["rejected_at"],
+            },
+            f"content.db fact {row['date']}",
+        )
+    except (ContractError, ValueError) as exc:
+        raise StoreError(str(exc)) from exc
 
 
 class FactStore:
@@ -217,11 +211,19 @@ class FactStore:
                     fact.topic,
                     fact.english,
                     fact.persian,
-                    json.dumps(list(fact.sources), ensure_ascii=False),
+                    json.dumps(
+                        [source.model_dump() for source in fact.sources],
+                        ensure_ascii=False,
+                    ),
                     fact.status,
                     fact.created_at,
                     fact.research_answer,
-                    json.dumps(fact.verification, ensure_ascii=False),
+                    json.dumps(
+                        fact.verification.model_dump(mode="json")
+                        if fact.verification is not None
+                        else None,
+                        ensure_ascii=False,
+                    ),
                     fact.approved_at,
                     fact.rejected_at,
                 ),

@@ -6,22 +6,22 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from content_fakes import PERSIAN_SHORT
+from content_fakes import PERSIAN_SHORT, stored_fact
 
 from vienna_daily.content.store import (
     DATABASE,
     FactStore,
-    StoredFact,
     StoreError,
     similarity,
     word_set,
 )
+from vienna_daily.contracts import StoredFact
 from vienna_daily.core.migrations import migrate
 from vienna_daily.core.safe_files import sha256
 
 
 def _fact(day: str, english: str, topic: str = "topic") -> StoredFact:
-    return StoredFact(
+    return stored_fact(
         date=day,
         topic=topic,
         english=english,
@@ -52,7 +52,7 @@ def test_add_and_recent(tmp_path: Path) -> None:
         store.add(_fact("2026-12-02", "Second fact about parks."))
         recent = store.recent(2)
         assert [f.date for f in recent] == ["2026-12-03", "2026-12-02"]
-        assert recent[0].sources[0]["url"] == "https://www.wien.gv.at/x"
+        assert recent[0].sources[0].url == "https://www.wien.gv.at/x"
         assert recent[0].persian == PERSIAN_SHORT
         assert [f.date for f in store.recent(5, exclude_date="2026-12-03")] == [
             "2026-12-02",
@@ -87,7 +87,7 @@ def test_only_drafts_are_replaced(tmp_path: Path) -> None:
         store.check_replaceable("2026-12-01")  # nothing stored yet: fine
         store.add(_fact("2026-12-01", "Draft text."))
         store.check_replaceable("2026-12-01")  # a draft: fine
-        published = StoredFact(
+        published = stored_fact(
             "2026-12-01", "topic", "Published text.", PERSIAN_SHORT, (), "published", "t"
         )
         store.add(published)  # replaces the draft
@@ -99,8 +99,13 @@ def test_only_drafts_are_replaced(tmp_path: Path) -> None:
 
 
 def test_audit_trail_round_trip(tmp_path: Path) -> None:
-    verification = {"verdict": "SUPPORTED", "answer": "SUPPORTED\nWhy.", "sources": []}
-    fact = StoredFact(
+    verification = {
+        "verdict": "SUPPORTED",
+        "answer": "SUPPORTED\nWhy.",
+        "sources": [],
+        "official_source": False,
+    }
+    fact = stored_fact(
         "2026-12-01",
         "topic",
         "English.",
@@ -195,14 +200,14 @@ def test_rejected_fact_is_replaced_and_kept_in_history(tmp_path: Path) -> None:
         store.add(_fact("2026-12-01", "First try."))
         store.set_status("2026-12-01", "rejected", "2026-12-01T10:00:00+01:00")
         store.check_replaceable("2026-12-01")  # rejected: may be remade
-        new = StoredFact(
+        new = stored_fact(
             "2026-12-01", "topic", "Second try.", PERSIAN_SHORT, (), "draft", "2026-12-01T11:00"
         )
         store.add(new)
         assert store.get("2026-12-01") == new  # rejected_at cleared on the new draft
         assert store.history("2026-12-01") == [
             (
-                StoredFact(
+                stored_fact(
                     "2026-12-01",
                     "topic",
                     "First try.",
