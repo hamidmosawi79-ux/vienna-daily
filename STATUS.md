@@ -1,6 +1,11 @@
 # STATUS
-Plan: see the project plan doc (maintained by Claude in chat).
-Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD).
+Plan: see docs/PLAN.md.
+Project path: D:\ViennaDaily (SSD). Ingest (Stage 5) reads the one source folder in
+config/ingest.yaml, read only: D:\DShorts_Core\assets\dji_raw. settings.yaml raw_dir
+(E:\ViennaDaily-raw) is unused; the folder exists only because core paths.ensure() created it
+(empty, 2026-12-01 21:50, from the Stage 4 content CLI). Removal planned in Stage 5.5 item 3.
+Workflow: feature branch + PR, merge on green CI (CONTRIBUTING.md). Long-running jobs run in
+their own git worktree and log the commit SHA.
 
 ## Done
 - Stage 0: plan approved
@@ -35,6 +40,65 @@ Project path: D:\ViennaDaily (SSD). Raw footage: E:\ViennaDaily-raw (HDD).
   - Known limit: verify can answer SUPPORTED to false claims (seen 3 times); human approval
     is required before any use.
 - Stage 4.5: line names not counted as numbers; 'most'/'least' allowed
+- Stage 5: ingest + clip index (vienna_daily/ingest; PR #1). Read-only scan of the one source
+  folder into data/work/clips.db (media info, 10-bit/HDR/4K flags, no GPS) and 540p proxies
+  in data/work/proxies. Per-clip proxy status ok / failed / skipped + reason; summary; exit 1
+  on any failure unless --allow-partial. Clips no longer in the source are marked "missing"
+  (row kept; --prune deletes); an empty or missing source folder aborts and changes nothing.
+  - Proxy ROOT CAUSE (first real run, 2026-12-01 23:51): 0 of 3 proxies were made, not 1.
+    The run was stopped from outside about 150 s into the first encode (no proxy step logged;
+    the last write to 9e90…partial.mp4 was at 23:53:59; that file had no moov atom). Each
+    encode takes 12–60 min (4K 120 fps HEVC: ~2.2 s per source second), so clips 0010 and
+    0011 were never started. The code made this invisible: the stop left the .partial.mp4
+    behind and wrote nothing to clips.db, and the CLI printed no per-clip status.
+  - Fix: an interrupted encode deletes its partial file and records the clip as failed
+    ("interrupted"); stale partials are removed at the next run; every clip stores its proxy
+    status + reason; the CLI prints a summary and exits non-zero on any failure. Regression
+    tests failed before the fix. Review fixes (Qodo): OSError fails one clip only, proxy
+    reused only if clips.db confirms it for the same size + mtime + fingerprint, odd ffprobe
+    values are a per-file error, ingest no longer creates raw_dir.
+  - WHO stopped the first run: the Claude Code session that started it. The run was that
+    session's background task (started 23:51:29); the session ended at 23:54:00 (its last
+    transcript event) and its background tasks were killed with it: the run log has only
+    its "started" line (no exit/finished line) and the partial was last written 23:53:59.
+    A second outside stop seen on 2026-12-02: the PC slept 07:59–09:58 during the next run
+    (encode paused 2 h, then went on). Rule from now on: long jobs run detached from the
+    session (own process started outside the session's process tree, sleep blocked while
+    it runs, own log file that records the commit SHA), from their own git worktree.
+    A third: the 2nd run's 0010 encode was failed as "timed out after 6144 s" although it was
+    progressing: the wall-clock timeout counted the 2 h of sleep. (Its "exit code 0" was the
+    outer wrapper's echo; ingest itself ended with exit=1 when its tree was killed.)
+  - Final real run (detached, own worktree, log D:\ViennaDaily-wt\stage5-f9a6925.log):
+    commit f9a69258b34cc6cb5199076b57d22ab6ad84c22f (dirty=False), 11:34–13:41 on
+    2026-12-02. Stale 0011 partial removed; 0009 reused (present, valid); 0010 and 0011
+    built from scratch and validated. Proxies: 3 ok, 0 failed, 0 skipped; no partials left;
+    source check passed (and an independent size + mtime comparison); exit=0.
+  - Sizes: "~45 GB" is the SOURCE footage (10.1 + 17.2 + 17.2 GB). Proxies (540p H.264
+    CRF 28, total 423.7 MiB):
+    | clip | source | proxy | encode time | speed |
+    |---|---|---|---|---|
+    | 0009 (33.5 min, 1080p 59.94 fps) | 9.4 GiB | 188.0 MiB | 697 s | 2.9x realtime |
+    | 0010 (25.6 min, 4K 119.88 fps) | 16.0 GiB | 152.4 MiB | 3,720 s | 0.41x realtime |
+    | 0011 (27.7 min, 4K 119.88 fps) | 16.0 GiB | 83.3 MiB | 3,857 s | 0.43x realtime |
+  - CANONICAL DATA: D:\ViennaDaily\data\work\clips.db (+ data\work\proxies) is the one live
+    clip index: the final run's validated copy, moved into place 2026-12-02 13:41; proxy paths
+    refreshed by a short scan from the main checkout at f9a6925 (3 present, valid). The
+    previous data/work is kept at D:\ViennaDaily-backups\work-before-v0.1.0-20261202-134146
+    (old clips.db + the 0009 proxy + a stale partial). content.db and data\work\content (the
+    Stage 4 fact store) stay live in data\work (moved back unchanged, same SHA-256).
+  - Known limits: 4K 120 fps proxies are slow (~0.42x realtime, decode-bound); a same-size
+    edit in the middle of a file with its mtime restored is not detected (head + tail
+    fingerprint).
 
 ## Next
-- Stage 5: see the project plan doc
+- Merge PR #1 (Stage 5), then PR #2 (5.5 item 9a), tag v0.1.0.
+- Stage 5.5: foundation hardening (docs/PLAN.md), waits for the lead's go.
+- Own item, merged BEFORE Stage 6: replace the proxy's wall-clock ffmpeg timeout with a stall
+  timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in config), with
+  tests. Why: Windows counted 2 h of sleep and failed a healthy 0010 encode.
+- Recorded for later: (a) proxy performance PR after v0.1.0: measure x realtime per clip,
+  try hardware decode (d3d11va / qsv / cuda, auto-detected, CPU fallback) and 30 fps proxies
+  (fps filter; shot selection does not need 120 fps), encode time before/after for each.
+  (b) Stage 5.5 item 3: paths.ensure() must never create input folders; remove the unused
+  raw_dir setting. (c) Stage 5.5 item 10, docs/BACKLOG.md: "slow motion from 120 fps
+  sources, behind a feature flag, default off".
