@@ -1,0 +1,239 @@
+"""Ingest CLI.
+
+    .venv\\Scripts\\python.exe -m vienna_daily.ingest --scan [--proxies] [--allow-partial]
+    .venv\\Scripts\\python.exe -m vienna_daily.ingest --list
+
+--scan indexes every source file (data/work/clips.db); --proxies also makes proxies
+(data/work/proxies/). Sources are read only: the size + mtime of every source file is
+checked before and after, and any change is a loud error (exit code 2).
+
+Each clip's proxy status (ok / failed / skipped + reason) is stored in clips.db. Any probe or
+proxy failure gives exit code 1 unless --allow-partial is given; Ctrl+C gives 130.
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
+from vienna_daily.ingest.errors import IngestError, SourceChangedError
+from vienna_daily.ingest.index import (
+    PROXY_FAILED,
+    PROXY_SKIPPED,
+    STATUS_OK,
+    ClipIndex,
+    ClipRecord,
+    scan,
+)
+from vienna_daily.ingest.probe import probe_file
+from vienna_daily.ingest.proxy import build_proxy, proxy_path, remove_stale_partials
+from vienna_daily.ingest.safety import (
+    ensure_outside,
+    list_source_files,
+    snapshot,
+    verify_unchanged,
+)
+from vienna_daily.ingest.settings import IngestSettings, load_ingest_settings
+
+log = logging.getLogger("vienna_daily.ingest.cli")
+
+
+def _mib(size: int) -> str:
+    return f"{size / 1024 / 1024:,.1f} MiB"
+
+
+def _yes(flag: bool) -> str:
+    return "yes" if flag else "no"
+
+
+def format_table(records: Sequence[ClipRecord]) -> str:
+    header = (
+        f"{'name':<32} {'status':<6} {'duration':>9} {'resolution':>11} {'fps':>7} {'codec':<6} "
+        f"{'bits':>4} {'hdr':<3} {'4k':<3} {'audio':<5} {'proxy':>11}"
+    )
+    lines = [header, "-" * len(header)]
+    for record in records:
+        info = record.info
+        if info is None:
+            lines.append(f"{record.name:<32} {record.status:<6} {record.error}")
+            continue
+        proxy = _mib(record.proxy_bytes) if record.proxy_bytes else record.proxy_status or "-"
+        lines.append(
+            f"{record.name:<32} {record.status:<6} {info.duration:>8.1f}s "
+            f"{f'{info.width}x{info.height}':>11} {info.fps or 0:>7.3f} {info.codec:<6} "
+            f"{info.bit_depth:>4} {_yes(info.is_hdr):<3} {_yes(info.is_4k):<3} "
+            f"{_yes(info.has_audio):<5} {proxy:>11}"
+        )
+    return "\n".join(lines)
+
+
+@dataclass
+class ProxyCounts:
+    ok: int = 0
+    failed: int = 0
+    skipped: int = 0
+
+
+def run_scan(
+    settings: IngestSettings,
+    db_path: Path,
+    proxies_dir: Path,
+    proxies: bool,
+    zone: ZoneInfo,
+    allow_partial: bool = False,
+) -> int:
+    """Index (and optionally proxy) every source file. Returns the exit code.
+
+    Any probe or proxy failure gives exit code 1, unless allow_partial is set.
+    """
+    sources = settings.sources
+    ensure_outside(db_path, sources)
+    ensure_outside(proxies_dir, sources)
+    files = list_source_files(sources, settings.extensions)
+    before = snapshot(files)
+    print(f"Sources: {', '.join(str(s) for s in sources)} ({len(files)} files, read only)")
+    failures = 0
+    try:
+        with ClipIndex(db_path) as index:
+            result = scan(
+                index,
+                files,
+                probe=lambda path: probe_file(path, settings.probe_timeout),
+                clock=lambda: datetime.now(zone),
+            )
+            for path in result.indexed:
+                print(f"indexed  {Path(path).name}")
+            for path in result.skipped:
+                print(f"skipped  {Path(path).name} (unchanged)")
+            for path, message in result.errors:
+                print(f"ERROR    {Path(path).name}: {message}")
+            failures = len(result.errors)
+            if proxies:
+                counts = _make_proxies(index, files, settings, proxies_dir)
+                failures += counts.failed
+                print(f"Proxies: {counts.ok} ok, {counts.failed} failed, {counts.skipped} skipped")
+                for record in index.all():
+                    if record.proxy_status in (PROXY_FAILED, PROXY_SKIPPED):
+                        print(f"  {record.proxy_status:<7} {record.name}: {record.proxy_reason}")
+            print()
+            print(format_table(index.all()))
+    finally:
+        # Runs even if the scan failed or was interrupted: a changed source must never go
+        # unnoticed (a SourceChangedError raised here replaces any other error).
+        checked = verify_unchanged(before)
+        print(f"\nSource check: {checked} files unchanged (size + mtime before and after)")
+    if failures and allow_partial:
+        print(f"--allow-partial: {failures} failure(s) allowed, exit code 0")
+        return 0
+    return 1 if failures else 0
+
+
+def _make_proxies(
+    index: ClipIndex, files: Sequence[Path], settings: IngestSettings, proxies_dir: Path
+) -> ProxyCounts:
+    """Make a proxy per indexed clip and record ok / failed / skipped (+ reason) for each."""
+    for stale in remove_stale_partials(proxies_dir):
+        print(f"removed  {stale.name} (half-written proxy left by an earlier run)")
+        log.warning("Removed stale partial proxy %s", stale)
+    counts = ProxyCounts()
+    total = 0
+    for path in files:
+        record = index.get(path)
+        if record is None or record.status != STATUS_OK or record.info is None:
+            reason = f"not indexed: {record.error if record else 'missing from the index'}"
+            index.set_proxy_status(path, PROXY_SKIPPED, reason)
+            print(f"skipped  proxy {path.name}: {reason}")
+            counts.skipped += 1
+            continue
+        output = proxy_path(proxies_dir, record.fingerprint)
+        started = time.monotonic()
+        try:
+            made = build_proxy(
+                path,
+                record.info,
+                output,
+                settings.proxy,
+                settings.sources,
+                probe=lambda p: probe_file(p, settings.probe_timeout),
+            )
+        except IngestError as exc:
+            index.set_proxy_status(path, PROXY_FAILED, str(exc))
+            log.error("Proxy failed for %s: %s", path, exc)
+            print(f"ERROR    proxy {path.name}: {exc}")
+            counts.failed += 1
+            continue
+        except KeyboardInterrupt:
+            index.set_proxy_status(path, PROXY_FAILED, "interrupted before the proxy was finished")
+            log.error("Proxy interrupted for %s", path)
+            raise
+        size = output.stat().st_size
+        total += size
+        index.set_proxy(path, output, size)
+        state = f"made in {time.monotonic() - started:,.0f} s" if made else "present, valid"
+        log.info("Proxy ok for %s: %s (%s)", path, output.name, state)
+        print(f"proxy    {path.name}: {_mib(size)} ({state})")
+        counts.ok += 1
+    print(f"Proxies total: {_mib(total)} in {proxies_dir}")
+    return counts
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m vienna_daily.ingest",
+        description="Index read-only source footage and make small proxies.",
+    )
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--scan", action="store_true", help="index every source file")
+    action.add_argument("--list", action="store_true", help="show the indexed clips")
+    parser.add_argument("--proxies", action="store_true", help="with --scan: make proxies")
+    parser.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="with --scan: exit 0 even if some files could not be probed or proxied",
+    )
+    args = parser.parse_args(argv)
+    if args.proxies and not args.scan:
+        parser.error("--proxies is only used with --scan")
+    if args.allow_partial and not args.scan:
+        parser.error("--allow-partial is only used with --scan")
+
+    try:
+        config = load_config()
+        settings = load_ingest_settings()
+        # Check every output location BEFORE anything is created (folders, log, database).
+        paths = build_paths(config, create=False)
+        db_path = paths.work_dir / "clips.db"
+        proxies_dir = paths.work_dir / "proxies"
+        for output in (paths.data_dir, paths.work_dir, paths.logs_dir, db_path, proxies_dir):
+            ensure_outside(output, settings.sources)
+        paths.ensure()
+        setup_logging(paths.log_file)
+        if args.list:
+            with ClipIndex(db_path) as index:
+                print(format_table(index.all()))
+            return 0
+        return run_scan(
+            settings,
+            db_path,
+            proxies_dir,
+            args.proxies,
+            ZoneInfo(config.timezone),
+            allow_partial=args.allow_partial,
+        )
+    except KeyboardInterrupt:
+        print("error: interrupted; the clip in progress is recorded as failed", file=sys.stderr)
+        return 130
+    except SourceChangedError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except (IngestError, ConfigError) as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1

@@ -1,0 +1,19 @@
+# Ingest settings. Loaded and validated by vienna_daily/ingest/settings.py.
+#
+# SOURCES ARE READ ONLY. Ingest never writes, renames, moves or deletes anything under them:
+# every output path is checked to be outside the source, files are opened read-only, and the
+# size + mtime of every source file is re-checked after each scan.
+#
+# Ingest reads exactly this one folder (and its subfolders), not settings.yaml's
+# paths.raw_dir (left unchanged). This file is the only place the source path is set.
+source: 'D:\DShorts_Core\assets\dji_raw'   # old project's raw DJI clips (read only)
+
+extensions: [.mp4, .mov]               # matched case-insensitively (.MP4 counts)
+
+probe_timeout_seconds: 60              # one ffprobe call
+
+proxy:                                 # small 8-bit copies for shot selection only
+  height: 540                          # px; width follows the aspect ratio (even)
+  crf: 28                              # libx264 quality (0-51, higher = smaller)
+  preset: veryfast
+  audio_bitrate: 96k

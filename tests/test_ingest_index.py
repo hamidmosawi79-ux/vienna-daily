@@ -1,0 +1,191 @@
+"""Tests for vienna_daily.ingest.index (SQLite clip index). ffprobe is mocked."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from dataclasses import replace
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+from ingest_fakes import GPS, fake_probe, write_sources
+
+from vienna_daily.ingest.errors import IngestError
+from vienna_daily.ingest.index import CHUNK, ClipIndex, fingerprint, scan
+
+NOW = datetime(2026, 12, 2, 9, 0, tzinfo=ZoneInfo("Europe/Vienna"))
+
+
+def _clock() -> datetime:
+    return NOW
+
+
+def test_fingerprint_reads_head_tail_and_size(tmp_path: Path) -> None:
+    small = tmp_path / "small.bin"
+    small.write_bytes(b"abc")
+    assert fingerprint(small, 3) == fingerprint(small, 3)
+    big = tmp_path / "big.bin"
+    data = bytearray(b"a" * (3 * CHUNK))
+    big.write_bytes(data)
+    first = fingerprint(big, len(data))
+    data[CHUNK + 10] = ord("b")  # the middle is not read: same fingerprint (by design)
+    big.write_bytes(data)
+    assert fingerprint(big, len(data)) == first
+    data[-1] = ord("b")  # the last MiB is read
+    big.write_bytes(data)
+    assert fingerprint(big, len(data)) != first
+    assert fingerprint(small, 3) != fingerprint(small, 4)  # the size is part of it
+
+
+def test_scan_indexes_and_records_errors(tmp_path: Path) -> None:
+    files = write_sources(tmp_path / "src")
+    with ClipIndex(tmp_path / "work" / "clips.db") as index:
+        result = scan(index, files, fake_probe(), _clock)
+        assert [Path(p).name for p in result.indexed] == [
+            "a_1080p.MP4",
+            "b_hlg4k.mov",
+            "c_noaudio.mp4",
+        ]
+        assert [(Path(p).name, m) for p, m in result.errors] == [
+            ("d_corrupt.mp4", "ffprobe failed: Invalid data found when processing input")
+        ]
+        hlg = index.get(files[1])
+        assert hlg is not None and hlg.info is not None
+        assert (hlg.status, hlg.info.is_10bit, hlg.info.is_hdr, hlg.info.is_4k) == (
+            "ok",
+            True,
+            True,
+            True,
+        )
+        assert hlg.indexed_at == "2026-12-02T09:00:00+01:00"
+        assert hlg.size == files[1].stat().st_size
+        assert hlg.fingerprint == fingerprint(files[1], hlg.size)
+        corrupt = index.get(files[3])
+        assert corrupt is not None
+        assert (corrupt.status, corrupt.info) == ("error", None)
+        assert "Invalid data" in corrupt.error
+        assert [r.name for r in index.all()] == [f.name for f in files]
+
+
+def test_flags_are_stored_as_columns(tmp_path: Path) -> None:
+    files = write_sources(tmp_path / "src")
+    db = tmp_path / "clips.db"
+    with ClipIndex(db) as index:
+        scan(index, files, fake_probe(), _clock)
+    conn = sqlite3.connect(db)
+    rows = conn.execute(
+        "SELECT name, fps, bit_depth, is_10bit, is_hdr, is_4k, has_audio FROM clips "
+        "WHERE status = 'ok' ORDER BY name"
+    ).fetchall()
+    conn.close()
+    assert rows == [
+        ("a_1080p.MP4", 59.94, 8, 0, 0, 0, 1),
+        ("b_hlg4k.mov", 50.0, 10, 1, 1, 1, 1),
+        ("c_noaudio.mp4", 30.0, 8, 0, 0, 0, 0),
+    ]
+
+
+def test_no_gps_or_location_is_stored(tmp_path: Path) -> None:
+    files = write_sources(tmp_path / "src")
+    db = tmp_path / "clips.db"
+    with ClipIndex(db) as index:
+        scan(index, files, fake_probe(), _clock)
+    conn = sqlite3.connect(db)
+    columns = [row[1].lower() for row in conn.execute("PRAGMA table_info(clips)")]
+    everything = " ".join(str(v) for row in conn.execute("SELECT * FROM clips") for v in row)
+    conn.close()
+    assert not [c for c in columns if "gps" in c or "location" in c or "iso6709" in c]
+    assert GPS not in everything
+    assert "48.2082" not in everything
+
+
+def test_unchanged_files_are_skipped(tmp_path: Path) -> None:
+    files = write_sources(tmp_path / "src")
+    calls: list[Path] = []
+    with ClipIndex(tmp_path / "clips.db") as index:
+        scan(index, files, fake_probe(calls), _clock)
+        calls.clear()
+        result = scan(index, files, fake_probe(calls), _clock)
+    assert [Path(p).name for p in result.skipped] == ["a_1080p.MP4", "b_hlg4k.mov", "c_noaudio.mp4"]
+    assert result.indexed == []
+    assert calls == [files[3]]  # only the error row is probed again
+
+
+def test_changed_file_is_reindexed_and_loses_its_proxy(tmp_path: Path) -> None:
+    files = write_sources(tmp_path / "src")
+    with ClipIndex(tmp_path / "clips.db") as index:
+        scan(index, files, fake_probe(), _clock)
+        index.set_proxy(files[0], tmp_path / "p.mp4", 1234)
+        old = index.get(files[0])
+        assert old is not None
+        with files[0].open("ab") as handle:  # (test only) the source really changes
+            handle.write(b"more")
+        result = scan(index, files, fake_probe(), _clock)
+        new = index.get(files[0])
+    assert str(files[0]) in result.indexed
+    assert new is not None
+    assert new.fingerprint != old.fingerprint
+    assert (new.proxy_path, new.proxy_bytes) == ("", 0)
+
+
+def test_touched_but_same_content_keeps_its_proxy(tmp_path: Path) -> None:
+    files = write_sources(tmp_path / "src")
+    with ClipIndex(tmp_path / "clips.db") as index:
+        scan(index, files, fake_probe(), _clock)
+        index.set_proxy(files[0], tmp_path / "p.mp4", 1234)
+        stat = files[0].stat()
+        os.utime(files[0], ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+        result = scan(index, files, fake_probe(), _clock)
+        record = index.get(files[0])
+    assert str(files[0]) in result.indexed  # mtime changed: probed again
+    assert record is not None
+    assert (record.proxy_path, record.proxy_bytes) == (str(tmp_path / "p.mp4"), 1234)
+
+
+def test_set_proxy_needs_an_indexed_clip(tmp_path: Path) -> None:
+    with ClipIndex(tmp_path / "clips.db") as index, pytest.raises(IngestError, match="No indexed"):
+        index.set_proxy(tmp_path / "x.mp4", tmp_path / "p.mp4", 1)
+
+
+def test_old_database_gets_the_proxy_status_columns(tmp_path: Path) -> None:
+    db = tmp_path / "clips.db"
+    with sqlite3.connect(db) as conn:  # the Stage 5 schema before proxy status existed
+        conn.execute(
+            "CREATE TABLE clips (path TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL,"
+            " mtime_ns INTEGER NOT NULL, fingerprint TEXT NOT NULL, duration REAL, width INTEGER,"
+            " height INTEGER, fps REAL, codec TEXT, pix_fmt TEXT, bit_depth INTEGER,"
+            " color_transfer TEXT, color_primaries TEXT, rotation INTEGER, has_audio INTEGER,"
+            " creation_time TEXT, is_10bit INTEGER, is_hdr INTEGER, is_4k INTEGER,"
+            " status TEXT NOT NULL, error TEXT NOT NULL DEFAULT '', indexed_at TEXT NOT NULL,"
+            " proxy_path TEXT NOT NULL DEFAULT '', proxy_bytes INTEGER NOT NULL DEFAULT 0)"
+        )
+        conn.execute(
+            "INSERT INTO clips (path, name, size, mtime_ns, fingerprint, status, error, indexed_at)"
+            " VALUES ('p', 'a.mp4', 1, 2, 'fp', 'error', 'bad', 't')"
+        )
+    conn.close()
+    with ClipIndex(db) as index:
+        record = index.get("p")
+        assert record is not None
+        assert (record.name, record.error, record.proxy_status, record.proxy_reason) == (
+            "a.mp4",
+            "bad",
+            "",
+            "",
+        )
+        index.set_proxy_status("p", "skipped", "not indexed: bad")
+        assert index.get("p") == replace(
+            record, proxy_status="skipped", proxy_reason="not indexed: bad"
+        )
+
+
+def test_set_proxy_status_validates(tmp_path: Path) -> None:
+    with ClipIndex(tmp_path / "clips.db") as index:
+        with pytest.raises(IngestError, match="must be failed or skipped"):
+            index.set_proxy_status("p", "ok", "x")
+        with pytest.raises(IngestError, match="needs a reason"):
+            index.set_proxy_status("p", "failed", "")
+        with pytest.raises(IngestError, match="No indexed clip"):
+            index.set_proxy_status("p", "failed", "boom")
