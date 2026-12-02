@@ -1,4 +1,8 @@
-"""All project paths, derived from Config. Data and log folders are created if missing."""
+"""All project paths, derived from Config.
+
+ensure() creates only OUTPUT folders (data, work, store, output, logs). It never creates an
+input folder: source footage is configured per stage (config/ingest.yaml) and must already
+exist."""
 
 from __future__ import annotations
 
@@ -12,27 +16,29 @@ from vienna_daily.core.config import Config
 class Paths:
     project_root: Path
     data_dir: Path
-    raw_dir: Path
-    work_dir: Path
+    work_dir: Path  # rebuildable: clips.db, proxies
+    store_dir: Path  # precious: content.db, content/ (approved facts)
     output_dir: Path
     logs_dir: Path
     log_file: Path
 
+    def outputs(self) -> tuple[Path, ...]:
+        return (self.data_dir, self.work_dir, self.store_dir, self.output_dir, self.logs_dir)
+
     def ensure(self) -> Paths:
-        for folder in (self.data_dir, self.raw_dir, self.work_dir, self.output_dir, self.logs_dir):
+        for folder in self.outputs():
             folder.mkdir(parents=True, exist_ok=True)
         return self
 
 
 def build_paths(config: Config, create: bool = True) -> Paths:
-    data_dir = config.data_dir
     logs_dir = config.project_root / "logs"
     paths = Paths(
         project_root=config.project_root,
-        data_dir=data_dir,
-        raw_dir=config.raw_dir,
-        work_dir=data_dir / "work",
-        output_dir=data_dir / "output",
+        data_dir=config.data_dir,
+        work_dir=config.work_dir,
+        store_dir=config.store_dir,
+        output_dir=config.output_dir,
         logs_dir=logs_dir,
         log_file=logs_dir / "vienna_daily.log",
     )

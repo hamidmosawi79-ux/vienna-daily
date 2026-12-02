@@ -2,6 +2,8 @@
 # Every size, colour and position used by vienna_daily/overlay lives here; the code holds no numbers.
 # Loaded and validated by vienna_daily/overlay/brand.py (load_brand).
 
+config_version: 1   # see vienna_daily/core/config_schema.py
+
 canvas:            # output frame in px (vertical 9:16)
   width: 1080
   height: 1920

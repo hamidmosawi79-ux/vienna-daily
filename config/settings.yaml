@@ -1,7 +1,13 @@
 # Vienna Daily settings. Secrets never go here; they belong in .env.
-paths:
-  data_dir: data                 # relative -> resolved against the project root (SSD)
-  raw_dir: 'E:\ViennaDaily-raw'  # absolute -> kept as-is (raw footage on the HDD)
+# Versioned and strict (unknown keys are an error): see vienna_daily/core/config_schema.py.
+config_version: 1
+
+paths:                     # relative -> resolved against the project root; absolute kept as-is
+  data_dir: data
+  work_dir: data/work      # REBUILDABLE only (clips.db, proxies): safe to delete and rebuild
+  store_dir: data/store    # PRECIOUS, cannot be rebuilt (content.db, approved facts, content/)
+  output_dir: data/output  # finished outputs (previews, videos)
+  # Source footage is not set here: each stage reads its own input folder (config/ingest.yaml).
 
 # Nothing is published unless this is explicitly set to false.
 dry_run: true

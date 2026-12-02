@@ -1,9 +1,10 @@
 # STATUS
 Plan: see docs/PLAN.md.
 Project path: D:\ViennaDaily (SSD). Ingest (Stage 5) reads the one source folder in
-config/ingest.yaml, read only: D:\DShorts_Core\assets\dji_raw. settings.yaml raw_dir
-(E:\ViennaDaily-raw) is unused; the folder exists only because core paths.ensure() created it
-(empty, 2026-12-01 21:50, from the Stage 4 content CLI). Removal planned in Stage 5.5 item 3.
+config/ingest.yaml, read only: D:\DShorts_Core\assets\dji_raw.
+Data: data\store = PRECIOUS (content.db, content\: facts, cannot be rebuilt); data\work =
+rebuildable only (clips.db, proxies). Rules: docs/EXTENDING.md ("Data folders"). Backups
+outside the repo: D:\ViennaDaily-backups.
 Workflow: feature branch + PR, merge on green CI (CONTRIBUTING.md). Long-running jobs run in
 their own git worktree and log the commit SHA.
 
@@ -85,7 +86,8 @@ their own git worktree and log the commit SHA.
     refreshed by a short scan from the main checkout at f9a6925 (3 present, valid). The
     previous data/work is kept at D:\ViennaDaily-backups\work-before-v0.1.0-20261202-134146
     (old clips.db + the 0009 proxy + a stale partial). content.db and data\work\content (the
-    Stage 4 fact store) stay live in data\work (moved back unchanged, same SHA-256).
+    Stage 4 fact store) stayed live in data\work (moved back unchanged, same SHA-256); since
+    Stage 5.5 item 3 they live in data\store.
   - Known limits: 4K 120 fps proxies are slow (~0.42x realtime, decode-bound); a same-size
     edit in the middle of a file with its mtime restored is not detected (head + tail
     fingerprint).
@@ -99,17 +101,25 @@ their own git worktree and log the commit SHA.
     index and set core.bare=true in .git/config. Found and repaired 13:42 (unstaged; core.bare
     set back to false); refs, reflogs and fsck were clean, no commit was affected. Fixed in
     code: tests and run_detached strip every GIT_* variable (test included).
+- v0.1.0 tagged (f6dd53e), accepted by the lead as the baseline; GO for Stage 5.5 on
+  2026-12-02.
+- Stage 5.5 item 10 (PR #4): docs/adr (0001-0003), docs/EXTENDING.md, docs/BACKLOG.md.
+- Stage 5.5 item 3: every config/*.yaml versioned (`config_version`) and strict (unknown keys
+  are errors), version-0 migration; settings.yaml raw_dir removed and ensure() creates output
+  folders only; precious data in data\store (paths.store_dir).
+  - Real move 2026-12-02 14:44 (`move_store --apply`): content.db + content\ (6 files) from
+    data\work to data\store. Backup first: D:\ViennaDaily-backups\store-move-20261202-144451
+    (SHA256SUMS inside). All 6 SHA-256 equal before and after (independent check);
+    content.db integrity_check ok; facts: 1 row (2026-12-02, draft; none approved yet).
+  - E:\ViennaDaily-raw (empty, made by the old ensure() on 2026-12-01) is no longer used or
+    created; left in place (outside the repo; can be deleted by hand).
 
 ## Next
-- Tag v0.1.0 (main after PR #2), then wait for the lead's go.
-- Stage 5.5: foundation hardening (docs/PLAN.md), waits for the lead's go.
-- Stage 5.6 (own item, docs/PLAN.md), merged BEFORE Stage 6: replace the proxy's wall-clock
-  ffmpeg timeout with a stall timeout from `ffmpeg -progress` (fail only if no progress for
-  N minutes, N in config), with tests. Why: Windows counted 2 h of sleep and failed a
-  healthy 0010 encode.
-- Recorded for later: (a) proxy performance PR after v0.1.0: measure x realtime per clip,
-  try hardware decode (d3d11va / qsv / cuda, auto-detected, CPU fallback) and 30 fps proxies
-  (fps filter; shot selection does not need 120 fps), encode time before/after for each.
-  (b) Stage 5.5 item 3: paths.ensure() must never create input folders; remove the unused
-  raw_dir setting. (c) Stage 5.5 item 10, docs/BACKLOG.md: "slow motion from 120 fps
-  sources, behind a feature flag, default off".
+- Stage 5.5, in order, one PR each: 4 (checkpoint A first) -> 1 and 2 (checkpoint B: ADRs
+  first) -> 5 -> 6 -> 7 -> 8 -> 9b; checkpoint C: report, CHANGELOG, tag v0.2.0.
+- Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
+  a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in
+  config), with tests. Why: Windows counted 2 h of sleep and failed a healthy 0010 encode.
+- Then the proxy performance PR: x realtime per clip, hardware decode (d3d11va / qsv / cuda,
+  auto-detected, CPU fallback) and 30 fps proxies, encode time before/after for each. Then
+  rebuild all proxies once with the final proxy spec. Then Stage 6.

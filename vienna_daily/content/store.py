@@ -1,4 +1,4 @@
-"""SQLite store of daily facts (data/work/content.db) with a word-set repeat check."""
+"""SQLite store of daily facts (data/store/content.db) with a word-set repeat check."""
 
 from __future__ import annotations
 

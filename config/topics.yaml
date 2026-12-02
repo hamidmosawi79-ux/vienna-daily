@@ -3,6 +3,8 @@
 # The category for a date is date.toordinal() % 8 (in this order); the topic rotates each
 # time that category comes round. Keep the order stable: changing it changes past picks.
 
+config_version: 1   # see vienna_daily/core/config_schema.py
+
 transport:
   - How the Vienna U-Bahn lines got their numbers and colours
   - The yearly public transport pass and what it really costs per day

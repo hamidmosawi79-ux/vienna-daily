@@ -8,9 +8,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-import yaml
-
 from vienna_daily.core.config import PROJECT_ROOT
+from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
 
 DEFAULT_CONTENT = PROJECT_ROOT / "config" / "content.yaml"
 DEFAULT_TOPICS = PROJECT_ROOT / "config" / "topics.yaml"
@@ -61,6 +60,28 @@ class Category:
     topics: tuple[str, ...]
 
 
+CONTENT_KEYS = (
+    "models",
+    "temperature",
+    "thinking_levels",
+    "retries",
+    "timeouts",
+    "english_max_chars",
+    "persian_max_chars",
+    "english_max_numbers",
+    "repeat_similarity_threshold",
+    "same_topic_facts_in_prompt",
+    "flow_retries",
+    "ranking_words",
+    "official_domains",
+)
+SECTION_KEYS = {
+    "models": ("research", "writing", "verify"),
+    "retries": ("per_model", "backoff_start_seconds"),
+    "timeouts": ("request_seconds", "url_resolve_seconds"),
+}
+
+
 def _get(node: Mapping[str, Any], key: str, where: str) -> Any:
     if key not in node or node[key] is None:
         raise ContentConfigError(f"Missing required content setting '{where}{key}'")
@@ -71,6 +92,7 @@ def _section(node: Mapping[str, Any], key: str) -> Mapping[str, Any]:
     value = _get(node, key, "")
     if not isinstance(value, Mapping):
         raise ContentConfigError(f"Content setting '{key}' must be a mapping")
+    check_keys(value, SECTION_KEYS[key], f"{key}.", ContentConfigError, "content")
     return value
 
 
@@ -152,19 +174,9 @@ def _words(data: Mapping[str, Any], key: str) -> tuple[str, ...]:
     return cleaned
 
 
-def _read_yaml(path: Path, what: str) -> Mapping[str, Any]:
-    if not path.is_file():
-        raise ContentConfigError(f"{what} file not found: {path}")
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise ContentConfigError(f"Invalid YAML in {path}: {exc}") from exc
-    if not isinstance(data, Mapping):
-        raise ContentConfigError(f"{path} must contain a mapping at the top level")
-    return data
-
-
 def parse_content_settings(data: Mapping[str, Any]) -> ContentSettings:
+    data = upgrade("content", data, ContentConfigError)
+    check_keys(data, CONTENT_KEYS, "", ContentConfigError, "content")
     models = _section(data, "models")
     retries = _section(data, "retries")
     timeouts = _section(data, "timeouts")
@@ -194,10 +206,11 @@ def parse_content_settings(data: Mapping[str, Any]) -> ContentSettings:
 def load_content_settings(path: Path | str | None = None) -> ContentSettings:
     """Read and validate content.yaml."""
     path = Path(path) if path else DEFAULT_CONTENT
-    return parse_content_settings(_read_yaml(path, "Content settings"))
+    return parse_content_settings(read_yaml(path, "Content settings", ContentConfigError))
 
 
 def parse_topics(data: Mapping[str, Any]) -> tuple[Category, ...]:
+    data = upgrade("topics", data, ContentConfigError)
     if not data:
         raise ContentConfigError("Topics must contain at least one category")
     categories = []
@@ -222,4 +235,4 @@ def parse_topics(data: Mapping[str, Any]) -> tuple[Category, ...]:
 def load_topics(path: Path | str | None = None) -> tuple[Category, ...]:
     """Read and validate topics.yaml: category name -> list of topics (order is kept)."""
     path = Path(path) if path else DEFAULT_TOPICS
-    return parse_topics(_read_yaml(path, "Topics"))
+    return parse_topics(read_yaml(path, "Topics", ContentConfigError))

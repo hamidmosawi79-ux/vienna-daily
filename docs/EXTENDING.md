@@ -44,15 +44,42 @@ Planned for Stage 8, as a publisher plugin (item 2). Official platform APIs only
 username and password login. The publisher must do nothing with `dry_run: true` (tested:
 no network call), and needs a separate approval per output and per platform.
 
-## Data folders
+## Configuration
 
-`data/work` currently mixes two kinds of data:
+Every `config/*.yaml` file starts with `config_version` and is strict: an unknown key is an
+error, so a typo never falls back to a default silently. Versions and migrations live in
+`vienna_daily/core/config_schema.py`. To change a file's layout:
 
-- **Rebuildable** (safe to delete, can be made again from the source footage): `clips.db`,
-  `proxies/`.
-- **Precious** (cannot be rebuilt): `content.db` and `content/` (approved facts and their
-  audit trail).
+1. bump that file's `current` version in `SCHEMAS`;
+2. add a migration from the old version (a function: old mapping -> new mapping);
+3. update `config/<file>.yaml` to the new version;
+4. add a test that loads the old layout through the migration.
 
-Until Stage 5.5 item 3 separates them, never move, replace or delete `data/work` as a whole:
-work file by file, and back up precious files first. Clip history is never deleted
-automatically: clips that leave the source are marked `missing`; only `--prune` deletes rows.
+An old file still loads (with a warning naming the file); a file newer than the code is an
+error. All paths come from `config/settings.yaml` (`paths.*`); code never builds a data path
+from a hard-coded folder name. Input folders (source footage) are set per stage and are never
+created by the code.
+
+## Data folders: precious vs rebuildable
+
+| Folder (`config/settings.yaml`) | Holds | Rule |
+|---|---|---|
+| `paths.store_dir` (`data/store`) | **Precious**, cannot be rebuilt: `content.db`, `content/` (approved facts and their audit trail) | Never deleted, moved or replaced without a verified backup outside the project first |
+| `paths.work_dir` (`data/work`) | **Rebuildable** only: `clips.db`, `proxies/` | May be deleted and rebuilt from the source footage |
+| `paths.output_dir` (`data/output`) | Finished outputs (previews, videos) | Rebuildable from store + work |
+
+A new stage puts anything a person approved, wrote or paid for (API calls) in the store, and
+anything it can recompute in work. The two must be separate folders (checked when the config
+loads).
+
+Moving or replacing data:
+
+- never move, replace or delete a whole folder: work file by file;
+- use `vienna_daily.core.safe_files.move_verified`: it backs up every file it touches to a
+  timestamped folder outside the project (with `SHA256SUMS`), refuses to overwrite, verifies
+  every copy by SHA-256, and deletes sources only after all copies match;
+- tools that move data run as a dry run by default and need `--apply`
+  (example: `python -m vienna_daily.devtools.move_store`, which moved the fact data from
+  `data/work` to `data/store` in Stage 5.5);
+- clip history is never deleted automatically: clips that leave the source are marked
+  `missing`; only `--prune` deletes rows.

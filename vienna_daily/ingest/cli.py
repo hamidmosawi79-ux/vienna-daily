@@ -3,9 +3,10 @@
     .venv\\Scripts\\python.exe -m vienna_daily.ingest --scan [--proxies] [--allow-partial] [--prune]
     .venv\\Scripts\\python.exe -m vienna_daily.ingest --list
 
---scan indexes every source file (data/work/clips.db); --proxies also makes proxies
-(data/work/proxies/). Sources are read only: the size + mtime of every source file is
-checked before and after, and any change is a loud error (exit code 2).
+--scan indexes every source file (<work_dir>/clips.db); --proxies also makes proxies
+(<work_dir>/proxies/); work_dir holds rebuildable data only. Sources are read only: the
+size + mtime of every source file is checked before and after, and any change is a loud
+error (exit code 2).
 
 Each clip's proxy status (ok / failed / skipped + reason) is stored in clips.db. Any probe or
 proxy failure gives exit code 1 unless --allow-partial is given; Ctrl+C gives 130.
@@ -273,9 +274,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         paths = build_paths(config, create=False)
         db_path = paths.work_dir / "clips.db"
         proxies_dir = paths.work_dir / "proxies"
-        for output in (paths.data_dir, paths.work_dir, paths.logs_dir, db_path, proxies_dir):
+        for output in (*paths.outputs(), db_path, proxies_dir):
             ensure_outside(output, settings.sources)
-        # Only the folders ingest writes to (not paths.ensure(), which also makes raw_dir).
+        # Only the folders ingest writes to.
         for folder in (paths.work_dir, paths.logs_dir):
             folder.mkdir(parents=True, exist_ok=True)
         setup_logging(paths.log_file)

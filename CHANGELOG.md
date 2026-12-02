@@ -10,6 +10,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Docs (Stage 5.5 item 10): `docs/adr/` (ADR 0001-0003 and a template), `docs/EXTENDING.md`,
   `docs/BACKLOG.md`.
+- Config (Stage 5.5 item 3): every `config/*.yaml` has `config_version` and rejects unknown keys;
+  files without a version (version 0) are migrated in memory with a warning.
+- `paths.store_dir` (`data/store`) for precious data (`content.db`, `content/`); `data/work`
+  holds rebuildable data only. `vienna_daily.core.safe_files` (backup first, per-file moves,
+  SHA-256 verified, never overwrite) and `python -m vienna_daily.devtools.move_store`
+  (dry run by default).
+
+### Removed
+
+- `paths.raw_dir` (never used); `Paths.ensure()` now creates output folders only.
+
+### Changed
+
+- The content CLI reads and writes facts in `paths.store_dir` and refuses to run while
+  `content.db` or `content/` is still in `paths.work_dir`.
 
 ## [0.1.0] - 2026-12-02
 

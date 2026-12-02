@@ -24,8 +24,8 @@ Flow for one date (see make()):
      Whether it had an official source is recorded for the human review.
   On a rejection the flow retries with the next topic of the same category. When every attempt
   is rejected, NoFactToday is raised. There is never a fallback to an unverified fact.
-Output: data/work/content/<date>_daily_fact.json (with the research answer as an audit trail)
-and a "draft" row in data/work/content.db. Nothing is published.
+Output: data/store/content/<date>_daily_fact.json (with the research answer as an audit trail)
+and a "draft" row in data/store/content.db. Nothing is published.
 
 Human review: --approve / --reject show the draft and ask y/N; only drafts can be reviewed.
 Later stages may use a fact only once its status is "approved" (FactStore.approved).
@@ -696,6 +696,20 @@ def _utf8_stdout() -> None:
             reconfigure(encoding="utf-8", errors="replace")
 
 
+def check_old_location(work_dir: Path) -> None:
+    """Refuse to run while precious data is still in work_dir (its place before Stage 5.5):
+    a new, empty content.db in the store would otherwise hide the real one."""
+    stale = [work_dir / "content.db"] if (work_dir / "content.db").exists() else []
+    old_content = work_dir / "content"
+    if old_content.is_dir() and any(p.is_file() for p in old_content.rglob("*")):
+        stale.append(old_content)
+    if stale:
+        raise StoreError(
+            f"Fact data found at its old place ({', '.join(map(str, stale))}); it belongs in "
+            "paths.store_dir. Move it first: python -m vienna_daily.devtools.move_store --apply"
+        )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m vienna_daily.content.daily_fact",
@@ -718,11 +732,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = load_config()
         paths = build_paths(config)
         setup_logging(paths.log_file)
+        check_old_location(paths.work_dir)
         settings = load_content_settings()
         zone = ZoneInfo(config.timezone)
-        content_dir = paths.work_dir / "content"
+        content_dir = paths.store_dir / "content"
         with FactStore(
-            paths.work_dir / "content.db", settings.repeat_similarity_threshold
+            paths.store_dir / "content.db", settings.repeat_similarity_threshold
         ) as store:
             if args.date is None:
                 _utf8_stdout()

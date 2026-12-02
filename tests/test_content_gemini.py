@@ -390,7 +390,9 @@ def test_from_config_reads_secret_and_builds_sdk_client() -> None:
     config = Config(
         project_root=Path(),
         data_dir=Path(),
-        raw_dir=Path(),
+        work_dir=Path(),
+        store_dir=Path(),
+        output_dir=Path(),
         timezone="Europe/Vienna",
         secrets={ENV_NAME: FAKE_CREDENTIAL},
     )
