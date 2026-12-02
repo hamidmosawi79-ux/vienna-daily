@@ -1,4 +1,4 @@
-# Vienna Daily: project plan (Stages 5–8)
+# Vienna Daily: project plan (Stages 5–8, incl. 5.5)
 
 Stages 0–4.5 are done (see `STATUS.md`): repo and core, brand and bilingual overlay, and the
 grounded, verified, human-approved Daily Fact content module.
@@ -36,11 +36,33 @@ Output formats are config-driven, defined in `config/render.yaml`:
 | Stage | Goal | Inputs | Outputs | Done when |
 |---|---|---|---|---|
 | **5. Ingest and clip index** | Catalogue raw footage without touching it | Source folders from `config/ingest.yaml` (Stage 5: **read-only use of `D:\DShorts_Core\assets\dji_raw`**); ffprobe; ffmpeg for proxies | `data/work/clips.db` (path, size, mtime, fingerprint, duration, resolution, fps, codec, bit depth, colour, rotation, audio, creation time, flags `is_10bit`/`is_hdr`/`is_4k`; no GPS/location); low-res proxies in `data/work/proxies/` | All source files indexed and the originals unchanged (size + mtime checked before/after); 10-bit/HDR/4K files flagged; ffprobe/ffmpeg mocked in tests; CI green |
+| **5.5. Foundation hardening** | Make every future change isolated, tested and reversible. No product features | Existing modules (core, content, overlay, ingest), config, DBs, CI | Versioned contracts, plugin registry, validated + migratable config, DB migrations, adapters + `doctor`, feature flags, run manifests, release process, docs (see Stage 5.5 details) | Every item in the Stage 5.5 checklist is done or explicitly waived by Hamid; coverage ≥ 90%; ruff + mypy clean; CI green |
 | **6. Scene detection and selection** | Choose usable shots for one date, shared by all profiles | Clip index and proxies; ffmpeg scene and silence detection; face detection | A per-date shot plan JSON (clip, in/out, score: sharpness, brightness, motion, face penalty; per-shot 9:16 crop window) and a contact-sheet PNG showing 16:9 and 9:16 framing per shot | Same inputs give the same plan; no duplicate shots across recent dates; plan length fits each profile's target duration; CI green |
 | **7. Render the Daily Fact video** | Turn an *approved* fact plus a shot plan into one video per output profile | `FactStore.approved(date)` only (otherwise refuse), shot plan, `config/render.yaml` profiles, brand overlay, LUT, watermark | `data/output/video/daily_fact_<date>_<profile>.mp4` per profile, plus a manifest (fact, shots, sources, checksums, profile) | Refuses unapproved facts; one output per profile at that profile's size (`youtube_long` 1920×1080, `vertical` 1080×1920); never upscales; text only inside each profile's safe zone (tested); faces and plates blurred; loudness normalised; quality checks (duration, audio, no black frames); ffmpeg-based with bounded memory (old project: MoviePy reached 8.2 GB); end-to-end smoke test for both profiles in CI; CI green |
 | **8. Review and publish gate (dry run)** | Prepare uploads per platform; never upload without Hamid's explicit approval | Rendered videos, manifests, captions and sources; official platform APIs only (e.g. YouTube Data API, private upload first) | A review package and a "would upload" plan file per platform and output; a real upload only when `dry_run: false` **and** a confirmation by Hamid for that output on that platform | With the default `dry_run: true`, no network call happens (tested). Each output on each platform needs its own approval. A real upload needs OAuth credentials Hamid sets up. Nothing is ever published automatically |
 
 ## Stage details
+
+### Stage 5.5: foundation hardening
+
+Goal: any future change is isolated, tested and reversible. No product features. Audit of the
+repo on 2026-12-02 (before Stage 5.5 work): **have** = already exists, **partial** = exists in
+part, **missing** = to add.
+
+| # | Item | Audit (2026-12-02) |
+|---|---|---|
+| 1 | **Stage contracts:** every stage input/output (JSON, DB rows) has a versioned schema (pydantic models with `schema_version`); validated at every stage boundary, fail fast with a clear error; contract tests per boundary | **missing.** Dataclasses + hand validation; fact JSON and `clips.db` rows carry no `schema_version`. pydantic is only a transitive dependency (via google-genai) |
+| 2 | **Plugin architecture:** render profiles, publishers (YouTube/Instagram/TikTok), fact sources and overlay templates implement a typed Protocol and are registered via config. New plugin = new module + config entry, no edits to existing modules. Test: a dummy plugin registers without touching core code | **missing.** Only a `GenerateFn` Protocol inside the Gemini wrapper; no registry |
+| 3 | **Config:** one validated schema with `config_version`; unknown keys are an error; migration function for old versions, with tests | **partial.** Each YAML is validated by its own loader (`core/config.py`, `content/settings.py`, `ingest/settings.py`, `overlay/brand.py`); no `config_version`, unknown keys are ignored, no migrations |
+| 4 | **Database:** versioned migrations (numbered SQL), automatic backup before migrating, test migrating a v1 fixture DB to latest without data loss | **partial.** `content.db` adds missing columns with ad-hoc `ALTER TABLE` on open; `clips.db` has no migration path; no version table, no backup |
+| 5 | **External services** (Gemini, platforms, ffmpeg) behind adapters; model names and API versions in config; unit tests never hit the network (recorded responses); `doctor` CLI checks ffmpeg version, paths, disk space, credentials, DB version | **partial.** Gemini wrapper + model names in `config/content.yaml`, but `API_VERSION = "v1beta"` is hard-coded; ffmpeg/ffprobe called via subprocess helpers; tests use hand-written fakes, no recorded responses and no network guard; no `doctor` |
+| 6 | **Feature flags** in config, default off, for every new capability from now on | **missing** (only `dry_run`) |
+| 7 | **Reproducibility:** each run writes a manifest (git commit, config hash, schema versions, ffmpeg version, model name, inputs) next to its outputs; stages are idempotent and resumable | **partial.** Fact JSON + DB audit trail record model/sources; ingest re-runs skip unchanged files. No run manifest |
+| 8 | **Dependencies:** lock file committed; Dependabot/Renovate PRs merge only on green CI. Pre-commit: ruff, mypy, secret scan. No secrets in repo (env/keyring only) | **partial.** `requirements.lock` committed and used by CI; pre-commit has ruff, mypy (strict), pytest, detect-secrets, private-key check; `.env` ignored. No Dependabot/Renovate |
+| 9 | **Release safety:** semantic versioning, `CHANGELOG.md`, git tag per release, documented one-command rollback. Branch protection: `main` only via PR with required CI | **missing.** `version = "0.1.0"` in pyproject but no changelog, no tags, no rollback doc; commits go straight to `main`. Branch protection is refused by GitHub for this private repo on the free plan (HTTP 403) |
+| 10 | **Docs:** `docs/adr/`, `docs/EXTENDING.md` (add a profile, platform or fact source), `docs/BACKLOG.md` (thumbnails, SRT subtitles, music, scheduling, analytics, 4:5 feed format, all NOT implemented) | **missing** (`docs/` has only `PLAN.md` and `old_project_inventory.md`) |
+
+Rules: coverage ≥ 90%, ruff + mypy clean, CI green, small logical commits.
 
 ### Stage 6 additions
 
