@@ -12,6 +12,7 @@ That is fine here: proxies are only used to choose shots, never for the final vi
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -118,27 +119,38 @@ def build_proxy(
     if is_valid_proxy(output, info, settings, probe):
         return False
     partial = ensure_outside(output.with_name(output.stem + PARTIAL_SUFFIX), sources)
-    output.parent.mkdir(parents=True, exist_ok=True)
     command = proxy_command(
         ffmpeg or find_tool("ffmpeg"), source, partial, settings, info.has_audio
     )
     timeout = max(MIN_TIMEOUT, TIMEOUT_PER_SECOND * info.duration)
     try:
+        output.parent.mkdir(parents=True, exist_ok=True)
         result = run(command, capture_output=True, timeout=timeout, check=False)
+        if result.returncode != 0:
+            lines = result.stderr.decode("utf-8", errors="replace").strip().splitlines()
+            raise ProxyError(
+                f"ffmpeg failed for {source.name}: {lines[-1] if lines else 'no output'}"
+            )
+        partial.replace(output)
     except subprocess.TimeoutExpired:
-        partial.unlink(missing_ok=True)
+        _discard(partial)
         raise ProxyError(f"ffmpeg timed out after {timeout:.0f} s for {source.name}") from None
+    except OSError as exc:  # folder, ffmpeg start or rename failed: this clip fails, not the run
+        _discard(partial)
+        raise ProxyError(f"Could not make the proxy for {source.name}: {exc}") from exc
     except BaseException:
-        # Interrupted (Ctrl+C, SystemExit): subprocess.run has already killed ffmpeg. Never
-        # leave a half-written proxy behind, then let the interruption go on.
-        partial.unlink(missing_ok=True)
+        # ffmpeg failed, or the run was interrupted (Ctrl+C, SystemExit; subprocess.run has
+        # already killed ffmpeg). Never leave a half-written proxy behind, then go on raising.
+        _discard(partial)
         raise
-    if result.returncode != 0:
-        partial.unlink(missing_ok=True)
-        lines = result.stderr.decode("utf-8", errors="replace").strip().splitlines()
-        raise ProxyError(f"ffmpeg failed for {source.name}: {lines[-1] if lines else 'no output'}")
-    partial.replace(output)
     if not is_valid_proxy(output, info, settings, probe):
-        output.unlink(missing_ok=True)
+        _discard(output)
         raise ProxyError(f"The proxy for {source.name} failed its check and was removed")
     return True
+
+
+def _discard(path: Path) -> None:
+    """Best-effort delete. A failure here must never replace the error being handled; a
+    partial file that survives is removed by remove_stale_partials() on the next run."""
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)

@@ -13,7 +13,8 @@ import pytest
 from ingest_fakes import GPS, fake_probe, write_sources
 
 from vienna_daily.ingest.errors import IngestError
-from vienna_daily.ingest.index import CHUNK, ClipIndex, fingerprint, scan
+from vienna_daily.ingest.index import CHUNK, ClipIndex, ClipRecord, fingerprint, scan
+from vienna_daily.ingest.probe import MediaInfo
 
 NOW = datetime(2026, 12, 2, 9, 0, tzinfo=ZoneInfo("Europe/Vienna"))
 
@@ -130,7 +131,9 @@ def test_changed_file_is_reindexed_and_loses_its_proxy(tmp_path: Path) -> None:
     assert (new.proxy_path, new.proxy_bytes) == ("", 0)
 
 
-def test_touched_but_same_content_keeps_its_proxy(tmp_path: Path) -> None:
+def test_touched_file_loses_its_proxy(tmp_path: Path) -> None:
+    """Review fix: the fingerprint reads only head + tail, so any mtime change drops the
+    proxy (a same-size edit in the middle would otherwise keep a proxy of old content)."""
     files = write_sources(tmp_path / "src")
     with ClipIndex(tmp_path / "clips.db") as index:
         scan(index, files, fake_probe(), _clock)
@@ -141,7 +144,7 @@ def test_touched_but_same_content_keeps_its_proxy(tmp_path: Path) -> None:
         record = index.get(files[0])
     assert str(files[0]) in result.indexed  # mtime changed: probed again
     assert record is not None
-    assert (record.proxy_path, record.proxy_bytes) == (str(tmp_path / "p.mp4"), 1234)
+    assert (record.proxy_path, record.proxy_bytes, record.proxy_status) == ("", 0, "")
 
 
 def test_set_proxy_needs_an_indexed_clip(tmp_path: Path) -> None:
@@ -189,3 +192,50 @@ def test_set_proxy_status_validates(tmp_path: Path) -> None:
             index.set_proxy_status("p", "failed", "")
         with pytest.raises(IngestError, match="No indexed clip"):
             index.set_proxy_status("p", "failed", "boom")
+
+
+def test_deleted_and_renamed_clips_leave_the_index(tmp_path: Path) -> None:
+    files = write_sources(tmp_path / "src")
+    with ClipIndex(tmp_path / "clips.db") as index:
+        scan(index, files, fake_probe(), _clock)
+        files[3].unlink()  # d_corrupt.mp4 deleted
+        renamed = files[2].with_name("c_renamed.mp4")
+        files[2].rename(renamed)
+        current = [files[0], files[1], renamed]
+        result = scan(index, current, fake_probe(), _clock)
+        names = [record.name for record in index.all()]
+    assert result.removed == sorted([str(files[2]), str(files[3])])
+    assert names == ["a_1080p.MP4", "b_hlg4k.mov", "c_renamed.mp4"]
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+def test_interrupted_probe_is_recorded_and_nothing_is_removed(
+    tmp_path: Path, interrupt: type[BaseException]
+) -> None:
+    files = write_sources(tmp_path / "src")
+    probe = fake_probe()
+
+    def stopping_probe(path: Path) -> MediaInfo:
+        if path.name == "b_hlg4k.mov":
+            raise interrupt()
+        return probe(path)
+
+    with ClipIndex(tmp_path / "clips.db") as index:
+        index.put(
+            ClipRecord(
+                path="gone.mp4",
+                name="gone.mp4",
+                size=1,
+                mtime_ns=1,
+                fingerprint="f",
+                status="ok",
+                indexed_at="t",
+            )
+        )
+        with pytest.raises(interrupt):
+            scan(index, files, stopping_probe, _clock)
+        record = index.get(files[1])
+        assert record is not None
+        assert (record.status, record.error) == ("error", "interrupted while probing")
+        assert index.get("gone.mp4") is not None  # an interrupted scan removes nothing
+        assert index.get(files[2]) is None  # not reached

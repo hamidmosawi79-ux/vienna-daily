@@ -106,6 +106,37 @@ def test_hdr_pq_counts() -> None:
             "duration",
         ),
         ({"streams": [{"codec_type": "video", "duration": "1"}], "format": {}}, "width"),
+        # Review fix: odd values are a per-file ProbeError, never a crashed scan.
+        (
+            {
+                "streams": [{**PROBE_1080P["streams"][0], "width": "inf"}],
+                "format": {"duration": "1"},
+            },
+            "no usable width",
+        ),
+        (
+            {"streams": [{**PROBE_1080P["streams"][0]}], "format": {"duration": "nan"}},
+            "no usable duration",
+        ),
+        (
+            {
+                "streams": [{**PROBE_1080P["streams"][0], "tags": {"rotate": "sideways"}}],
+                "format": {"duration": "1"},
+            },
+            "unusable metadata",
+        ),
+        (
+            {
+                "streams": [
+                    {
+                        **PROBE_1080P["streams"][0],
+                        "side_data_list": [{"rotation": "1e999"}],
+                    }
+                ],
+                "format": {"duration": "1"},
+            },
+            "unusable metadata",
+        ),
     ],
 )
 def test_unusable_probe_data(data: dict[str, Any], message: str) -> None:

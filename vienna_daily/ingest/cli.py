@@ -26,7 +26,9 @@ from zoneinfo import ZoneInfo
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
 from vienna_daily.ingest.errors import IngestError, SourceChangedError
 from vienna_daily.ingest.index import (
+    INTERRUPTED_PROBE,
     PROXY_FAILED,
+    PROXY_OK,
     PROXY_SKIPPED,
     STATUS_OK,
     ClipIndex,
@@ -44,6 +46,7 @@ from vienna_daily.ingest.safety import (
 from vienna_daily.ingest.settings import IngestSettings, load_ingest_settings
 
 log = logging.getLogger("vienna_daily.ingest.cli")
+INTERRUPTED_PROXY = "interrupted before the proxy was finished"
 
 
 def _mib(size: int) -> str:
@@ -115,6 +118,8 @@ def run_scan(
                 print(f"skipped  {Path(path).name} (unchanged)")
             for path, message in result.errors:
                 print(f"ERROR    {Path(path).name}: {message}")
+            for path in result.removed:
+                print(f"removed  {Path(path).name} (no longer in the source)")
             failures = len(result.errors)
             if proxies:
                 counts = _make_proxies(index, files, settings, proxies_dir)
@@ -156,6 +161,10 @@ def _make_proxies(
         output = proxy_path(proxies_dir, record.fingerprint)
         started = time.monotonic()
         try:
+            if record.proxy_status != PROXY_OK and output.exists():
+                # Not confirmed for this exact source (new, changed or touched): rebuild it.
+                output.unlink()
+                log.info("Removed unconfirmed proxy %s for %s", output.name, path)
             made = build_proxy(
                 path,
                 record.info,
@@ -164,14 +173,14 @@ def _make_proxies(
                 settings.sources,
                 probe=lambda p: probe_file(p, settings.probe_timeout),
             )
-        except IngestError as exc:
+        except (IngestError, OSError) as exc:
             index.set_proxy_status(path, PROXY_FAILED, str(exc))
             log.error("Proxy failed for %s: %s", path, exc)
             print(f"ERROR    proxy {path.name}: {exc}")
             counts.failed += 1
             continue
-        except KeyboardInterrupt:
-            index.set_proxy_status(path, PROXY_FAILED, "interrupted before the proxy was finished")
+        except (KeyboardInterrupt, SystemExit):
+            index.set_proxy_status(path, PROXY_FAILED, INTERRUPTED_PROXY)
             log.error("Proxy interrupted for %s", path)
             raise
         size = output.stat().st_size
@@ -214,7 +223,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         proxies_dir = paths.work_dir / "proxies"
         for output in (paths.data_dir, paths.work_dir, paths.logs_dir, db_path, proxies_dir):
             ensure_outside(output, settings.sources)
-        paths.ensure()
+        # Only the folders ingest writes to (not paths.ensure(), which also makes raw_dir).
+        for folder in (paths.work_dir, paths.logs_dir):
+            folder.mkdir(parents=True, exist_ok=True)
         setup_logging(paths.log_file)
         if args.list:
             with ClipIndex(db_path) as index:
@@ -229,7 +240,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             allow_partial=args.allow_partial,
         )
     except KeyboardInterrupt:
-        print("error: interrupted; the clip in progress is recorded as failed", file=sys.stderr)
+        print(
+            "error: interrupted; the clip in progress is recorded in clips.db "
+            f"('{INTERRUPTED_PROBE}' or proxy '{INTERRUPTED_PROXY}')",
+            file=sys.stderr,
+        )
         return 130
     except SourceChangedError as exc:
         print(f"error: {exc}", file=sys.stderr)

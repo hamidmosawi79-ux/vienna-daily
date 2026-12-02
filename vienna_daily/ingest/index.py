@@ -29,6 +29,7 @@ STATUS_ERROR = "error"
 PROXY_OK = "ok"
 PROXY_FAILED = "failed"
 PROXY_SKIPPED = "skipped"
+INTERRUPTED_PROBE = "interrupted while probing"
 
 log = logging.getLogger("vienna_daily.ingest.index")
 
@@ -106,6 +107,7 @@ class ScanResult:
     indexed: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)  # (path, message)
+    removed: list[str] = field(default_factory=list)  # paths no longer in the source
 
 
 def _to_record(row: sqlite3.Row) -> ClipRecord:
@@ -228,6 +230,15 @@ class ClipIndex:
             raise IngestError(f"A {status} proxy needs a reason")
         self._update_proxy(path, "", 0, status, reason)
 
+    def remove_missing(self, present: Iterable[Path | str]) -> list[str]:
+        """Delete rows whose path is not in `present`. Returns the removed paths, sorted."""
+        keep = {str(path) for path in present}
+        gone = sorted(row["path"] for row in self._conn.execute("SELECT path FROM clips"))
+        gone = [path for path in gone if path not in keep]
+        with self._conn:
+            self._conn.executemany("DELETE FROM clips WHERE path = ?", [(p,) for p in gone])
+        return gone
+
     def _update_proxy(
         self, path: Path | str, proxy_path: str, proxy_bytes: int, status: str, reason: str
     ) -> None:
@@ -247,8 +258,18 @@ def scan(
     probe: Callable[[Path], MediaInfo],
     clock: Callable[[], datetime],
 ) -> ScanResult:
-    """Index every file; skip unchanged ones (size + mtime + fingerprint, last probe ok)."""
+    """Index every file; skip unchanged ones (size + mtime + fingerprint, last probe ok).
+
+    The fingerprint reads only the head and tail of a file, so the proxy state is kept only
+    when size, mtime AND fingerprint are all unchanged: any change (even a touch) means the
+    proxy must be rebuilt. Known limit: a same-size edit in the middle of a file whose mtime
+    is also restored is not detected (sources are read-only camera originals).
+
+    After every file was handled, rows for files no longer listed are removed (a deleted or
+    renamed clip). An interrupted scan removes nothing.
+    """
     result = ScanResult()
+    files = list(files)
     for path in files:
         stat = path.stat()
         existing = index.get(path)
@@ -261,8 +282,12 @@ def scan(
             result.skipped.append(str(path))
             continue
         digest = fingerprint(path, stat.st_size)
-        # A changed file gets a new fingerprint, so its old proxy no longer applies.
-        keep_proxy = existing is not None and existing.fingerprint == digest
+        # Any change (size, mtime or fingerprint) means the old proxy no longer applies.
+        keep_proxy = (
+            existing is not None
+            and existing.fingerprint == digest
+            and (existing.size, existing.mtime_ns) == (stat.st_size, stat.st_mtime_ns)
+        )
         common: dict[str, Any] = {
             "path": str(path),
             "name": path.name,
@@ -282,6 +307,13 @@ def scan(
             index.put(ClipRecord(status=STATUS_ERROR, error=str(exc), **common))
             result.errors.append((str(path), str(exc)))
             continue
+        except (KeyboardInterrupt, SystemExit):
+            # Record the clip in progress (it will be probed again next run), then stop.
+            index.put(ClipRecord(status=STATUS_ERROR, error=INTERRUPTED_PROBE, **common))
+            raise
         index.put(ClipRecord(status=STATUS_OK, info=info, **common))
         result.indexed.append(str(path))
+    result.removed = index.remove_missing(files)
+    for name in result.removed:
+        log.info("Removed from the index (no longer in the source): %s", name)
     return result

@@ -61,3 +61,63 @@ def test_real_probe_and_proxy(tmp_path: Path) -> None:
     proxy = probe_file(output, 30)
     assert (proxy.width, proxy.height, proxy.bit_depth) == (320, 180, 8)
     assert verify_unchanged(before) == 1
+
+
+def test_real_proxy_drops_global_and_stream_metadata(tmp_path: Path) -> None:
+    """Review check: no source metadata (e.g. location) reaches a proxy, global or per stream."""
+    source_dir = tmp_path / "src"
+    source_dir.mkdir()
+    clip = source_dir / "tagged.mov"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1:size=320x240:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=1",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-shortest",
+            "-metadata",
+            "location=+48.2082+016.3738/",
+            "-metadata:s:v:0",
+            "handler_name=SECRET_VIDEO_TAG",
+            "-metadata:s:a:0",
+            "handler_name=SECRET_AUDIO_TAG",
+            str(clip),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    info = probe_file(clip, 30)
+    settings = ProxySettings(height=120, crf=28, preset="veryfast", audio_bitrate="96k")
+    output = tmp_path / "proxies" / "p.mp4"
+    build_proxy(clip, info, output, settings, [source_dir], lambda p: probe_file(p, 30))
+    tags = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format_tags:stream_tags",
+            "-of",
+            "json",
+            str(output),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    ).stdout.decode()
+    assert "48.2082" not in tags and "location" not in tags
+    assert "SECRET_VIDEO_TAG" not in tags and "SECRET_AUDIO_TAG" not in tags

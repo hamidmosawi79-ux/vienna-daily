@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import runpy
 import sqlite3
 import sys
@@ -274,7 +275,7 @@ def test_interrupted_run_records_failure_and_still_checks_sources(
     monkeypatch.setattr(cli, "build_proxy", interrupted)
     assert cli.main(["--scan", "--proxies", "--allow-partial"]) == 130  # never allowed
     captured = capsys.readouterr()
-    assert "interrupted; the clip in progress is recorded as failed" in captured.err
+    assert "the clip in progress is recorded in clips.db" in captured.err
     assert "Source check: 4 files unchanged" in captured.out
     rows = _proxy_rows(tmp_path)
     assert rows["a_1080p.MP4"] == ("ok", "")
@@ -299,3 +300,64 @@ def test_allow_partial_needs_scan() -> None:
     with pytest.raises(SystemExit) as caught:
         cli.main(["--list", "--allow-partial"])
     assert caught.value.code == 2
+
+
+def test_system_exit_during_a_proxy_is_recorded(
+    project: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stopped(*args: Any, **kwargs: Any) -> bool:
+        raise SystemExit(3)
+
+    monkeypatch.setattr(cli, "build_proxy", stopped)
+    with pytest.raises(SystemExit):
+        cli.main(["--scan", "--proxies"])
+    assert _proxy_rows(tmp_path)["a_1080p.MP4"] == (
+        "failed",
+        "interrupted before the proxy was finished",
+    )
+
+
+def test_file_system_error_is_recorded_and_the_run_goes_on(
+    project: dict[str, Any],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def failing(*args: Any, **kwargs: Any) -> bool:
+        raise PermissionError("disk full")
+
+    monkeypatch.setattr(cli, "build_proxy", failing)
+    assert cli.main(["--scan", "--proxies"]) == 1
+    assert "Proxies: 0 ok, 3 failed, 1 skipped" in capsys.readouterr().out
+    assert _proxy_rows(tmp_path)["a_1080p.MP4"] == ("failed", "disk full")
+
+
+def test_unconfirmed_proxy_file_is_rebuilt(
+    project: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review fix: a proxy file is reused only if clips.db confirms it for this exact source."""
+    assert cli.main(["--scan", "--proxies", "--allow-partial"]) == 0
+    first = project["files"][0]
+    os.utime(first, ns=(first.stat().st_atime_ns, first.stat().st_mtime_ns + 5_000_000_000))
+    capsys.readouterr()
+    assert cli.main(["--scan", "--proxies", "--allow-partial"]) == 0
+    out = capsys.readouterr().out
+    assert "proxy    a_1080p.MP4: 0.0 MiB (made in" in out  # rebuilt, not "present, valid"
+    assert out.count("(present, valid)") == 2
+
+
+def test_deleted_clip_is_removed_from_the_index(
+    project: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli.main(["--scan"])
+    project["files"][3].unlink()
+    capsys.readouterr()
+    assert cli.main(["--scan"]) == 0
+    assert "removed  d_corrupt.mp4 (no longer in the source)" in capsys.readouterr().out
+
+
+def test_ingest_does_not_create_the_raw_folder(project: dict[str, Any], tmp_path: Path) -> None:
+    """Review fix: ingest makes only its own folders (not settings.yaml's raw_dir)."""
+    cli.main(["--list"])
+    assert (tmp_path / "data" / "work").is_dir()
+    assert not (tmp_path / "raw").exists()

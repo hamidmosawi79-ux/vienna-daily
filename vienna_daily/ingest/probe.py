@@ -8,6 +8,7 @@ the index.
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -98,13 +99,24 @@ def _rotation(stream: Mapping[str, Any]) -> int:
 
 def _number(value: Any, what: str) -> float:
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         raise ProbeError(f"ffprobe reported no usable {what}") from None
+    if not math.isfinite(number):
+        raise ProbeError(f"ffprobe reported no usable {what}")
+    return number
 
 
 def parse_probe(data: Mapping[str, Any]) -> MediaInfo:
-    """MediaInfo from ffprobe JSON. Raises ProbeError if there is no real video stream."""
+    """MediaInfo from ffprobe JSON. Raises ProbeError if there is no real video stream or
+    a value cannot be read (so one odd file is recorded as an error, not a crashed scan)."""
+    try:
+        return _parse_probe(data)
+    except (TypeError, ValueError, OverflowError, AttributeError) as exc:
+        raise ProbeError(f"ffprobe reported unusable metadata: {exc}") from None
+
+
+def _parse_probe(data: Mapping[str, Any]) -> MediaInfo:
     streams = [s for s in data.get("streams") or [] if isinstance(s, Mapping)]
     video = next(
         (

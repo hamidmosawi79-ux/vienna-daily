@@ -302,3 +302,66 @@ def test_remove_stale_partials(tmp_path: Path) -> None:
     (tmp_path / "b.mp4").write_bytes(b"good")
     assert remove_stale_partials(tmp_path) == [tmp_path / "a.partial.mp4"]
     assert sorted(p.name for p in tmp_path.iterdir()) == ["b.mp4"]
+
+
+@pytest.mark.parametrize("where", ["mkdir", "start", "rename"])
+def test_file_system_error_fails_only_this_clip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """Review fix: an OSError becomes a ProxyError (the CLI records it and goes on)."""
+    out = tmp_path / "work" / "x.mp4"
+    ffmpeg = FakeFfmpeg()
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if where == "start":
+            raise FileNotFoundError("ffmpeg vanished")
+        return ffmpeg(command, **kwargs)
+
+    if where == "mkdir":
+        monkeypatch.setattr(Path, "mkdir", _raise(PermissionError("no access")))
+    if where == "rename":
+        monkeypatch.setattr(Path, "replace", _raise(PermissionError("locked")))
+    with pytest.raises(ProxyError, match=r"Could not make the proxy for s\.mp4"):
+        build_proxy(
+            tmp_path / "s.mp4",
+            SOURCE_1080P,
+            out,
+            SETTINGS,
+            [],
+            probe=_probe_for(None),
+            run=run,
+            ffmpeg="f",
+        )
+    assert not (tmp_path / "work" / "x.partial.mp4").exists()
+
+
+def test_cleanup_error_never_hides_the_interruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review fix: if the partial cannot be deleted (file still locked), Ctrl+C still wins."""
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        Path(command[-1]).write_bytes(b"half")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Path, "unlink", _raise(PermissionError("sharing violation")))
+    with pytest.raises(KeyboardInterrupt):
+        build_proxy(
+            tmp_path / "s.mp4",
+            SOURCE_1080P,
+            tmp_path / "x.mp4",
+            SETTINGS,
+            [],
+            probe=_probe_for(None),
+            run=run,
+            ffmpeg="f",
+        )
+    # The partial survives here; the next run's remove_stale_partials() clears it.
+    assert (tmp_path / "x.partial.mp4").exists()
+
+
+def _raise(error: Exception) -> Callable[..., Any]:
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise error
+
+    return fail
