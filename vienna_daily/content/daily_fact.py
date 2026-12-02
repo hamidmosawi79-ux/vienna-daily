@@ -699,7 +699,10 @@ def _utf8_stdout() -> None:
 def check_old_location(work_dir: Path) -> None:
     """Refuse to run while precious data is still in work_dir (its place before Stage 5.5):
     a new, empty content.db in the store would otherwise hide the real one."""
-    stale = [work_dir / name for name in ("content.db", "content") if (work_dir / name).exists()]
+    stale = [work_dir / "content.db"] if (work_dir / "content.db").exists() else []
+    old_content = work_dir / "content"
+    if old_content.is_dir() and any(p.is_file() for p in old_content.rglob("*")):
+        stale.append(old_content)
     if stale:
         raise StoreError(
             f"Fact data found at its old place ({', '.join(map(str, stale))}); it belongs in "

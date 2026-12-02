@@ -52,13 +52,21 @@ TOP_KEYS = ("paths", "dry_run", "timezone")
 PATH_KEYS = ("data_dir", "work_dir", "store_dir", "output_dir")
 
 
-def _check_separate(work_dir: Path, store_dir: Path) -> None:
-    """Rebuildable work data and precious store data never share a folder."""
-    if work_dir == store_dir or work_dir in store_dir.parents or store_dir in work_dir.parents:
-        raise ConfigError(
-            f"'paths.store_dir' ({store_dir}) and 'paths.work_dir' ({work_dir}) must be separate "
-            "folders: the store holds data that cannot be rebuilt"
-        )
+SEPARATE_KEYS = ("work_dir", "store_dir", "output_dir")
+
+
+def _check_separate(folders: Mapping[str, Path]) -> None:
+    """work_dir (rebuildable), store_dir (precious) and output_dir never share or nest in
+    each other. Compared by their real location: `..`, symlinks and junctions are resolved."""
+    real = {key: folders[key].resolve() for key in SEPARATE_KEYS}
+    for index, first in enumerate(SEPARATE_KEYS):
+        for second in SEPARATE_KEYS[index + 1 :]:
+            a, b = real[first], real[second]
+            if a == b or a in b.parents or b in a.parents:
+                raise ConfigError(
+                    f"'paths.{first}' ({a}) and 'paths.{second}' ({b}) must be separate folders "
+                    "(neither inside the other): the store holds data that cannot be rebuilt"
+                )
 
 
 def _require(settings: Mapping[str, Any], dotted_key: str) -> Any:
@@ -114,10 +122,15 @@ def load_config(
     check_keys(paths, PATH_KEYS, "paths.", ConfigError, "settings.yaml")
 
     project_root = settings_path.parent.parent.resolve()
-    folders = {
-        key: _resolve_path(project_root, _require(settings, f"paths.{key}")) for key in PATH_KEYS
-    }
-    _check_separate(folders["work_dir"], folders["store_dir"])
+    folders = {}
+    for key in PATH_KEYS:
+        value = _require(settings, f"paths.{key}")
+        if not isinstance(value, str):
+            raise ConfigError(
+                f"Setting 'paths.{key}' in settings.yaml must be a path, got {value!r}"
+            )
+        folders[key] = _resolve_path(project_root, value)
+    _check_separate(folders)
     timezone = _validate_timezone(_require(settings, "timezone"))
 
     dry_run = settings.get("dry_run", True)

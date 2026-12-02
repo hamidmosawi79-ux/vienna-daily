@@ -1,4 +1,6 @@
 import logging
+import subprocess
+import sys
 from collections.abc import MutableMapping
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -149,16 +151,66 @@ def test_raw_dir_is_now_an_unknown_key(project: Path) -> None:
         load_config(settings)
 
 
+def paths_body(work: str, store: str, output: str = "data/output") -> str:
+    return (
+        f"{V1}paths:\n  data_dir: data\n  work_dir: '{work}'\n  store_dir: '{store}'\n"
+        f"  output_dir: '{output}'\ntimezone: UTC\n"
+    )
+
+
 @pytest.mark.parametrize(
-    ("work", "store"),
-    [("data/w", "data/w"), ("data", "data/store"), ("data/work/store", "data/work")],
+    ("work", "store", "output"),
+    [
+        ("data/w", "data/w", "data/output"),
+        ("data", "data/store", "data/output"),
+        ("data/work/store", "data/work", "data/output"),
+        # Qodo #8: output_dir must not share or nest in the store or work either.
+        ("data/work", "data/store", "data/store"),
+        ("data/work", "data/store", "data/store/preview"),
+        ("data/work", "data/store", "data/work/out"),
+    ],
 )
-def test_store_and_work_must_be_separate(tmp_path: Path, work: str, store: str) -> None:
+def test_work_store_and_output_must_be_separate(
+    tmp_path: Path, work: str, store: str, output: str
+) -> None:
+    with pytest.raises(ConfigError, match="must be separate folders"):
+        load_config(write_settings(tmp_path, paths_body(work, store, output)))
+
+
+def test_separation_compares_real_locations(tmp_path: Path) -> None:
+    """Qodo #3: an absolute path with '..' (or a link) that reaches the store is refused."""
+    alias = (tmp_path / "data" / "other" / ".." / "store").as_posix()
+    with pytest.raises(ConfigError, match="must be separate folders"):
+        load_config(write_settings(tmp_path, paths_body(alias, "data/store")))
+
+
+def test_separation_sees_through_a_junction(tmp_path: Path) -> None:
+    """Qodo #3: work_dir as a link (junction on Windows) to the store is refused."""
+    store = tmp_path / "data" / "store"
+    store.mkdir(parents=True)
+    link = tmp_path / "data" / "work"
+    try:
+        link.symlink_to(store, target_is_directory=True)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        made = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(store)], capture_output=True, check=False
+        )
+        if made.returncode:
+            pytest.skip("cannot make a junction here")
+    with pytest.raises(ConfigError, match="must be separate folders"):
+        load_config(write_settings(tmp_path, paths_body("data/work", "data/store")))
+
+
+@pytest.mark.parametrize("value", ["123", "true", "[a, b]", "{a: b}"])
+def test_path_settings_must_be_text(tmp_path: Path, value: str) -> None:
+    """Qodo #5: a number or list is not silently turned into a folder name."""
     body = (
-        f"{V1}paths:\n  data_dir: data\n  work_dir: {work}\n  store_dir: {store}\n"
+        f"{V1}paths:\n  data_dir: data\n  work_dir: data/work\n  store_dir: {value}\n"
         "  output_dir: data/output\ntimezone: UTC\n"
     )
-    with pytest.raises(ConfigError, match="must be separate folders"):
+    with pytest.raises(ConfigError, match=r"'paths\.store_dir' in settings\.yaml must be a path"):
         load_config(write_settings(tmp_path, body))
 
 

@@ -4,9 +4,13 @@ The rule for every operation that moves or replaces data (docs/EXTENDING.md, "Da
 
 - never move or replace a whole folder; work per file;
 - back up every file that is touched to a timestamped folder OUTSIDE the project first, and
-  verify the backup (a SHA256SUMS file is written next to it);
-- never overwrite: a destination that already exists stops everything before any change;
-- a source is deleted only after its new copy is verified, and only once ALL copies are.
+  verify the backup (a SHA256SUMS file is written next to it); the backup folder appears
+  under its final name only when it is complete;
+- never overwrite: each destination is created exclusively (an existing file or symlink at
+  that path stops the move), and a destination this move created is removed again if any
+  step fails;
+- a source is deleted only after ALL copies are verified and the source still has the
+  checksum it had when it was copied.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from pathlib import Path
 
 CHUNK = 1024 * 1024
 SUMS_FILE = "SHA256SUMS"
+STAGING_SUFFIX = ".incomplete"
 
 
 class SafeFilesError(Exception):
@@ -39,12 +44,24 @@ def _inside(path: Path, folder: Path) -> bool:
     return path == folder or folder in path.parents
 
 
-def _copy_verified(source: Path, target: Path, expected: str) -> None:
+def _copy_exclusive(source: Path, target: Path, expected: str) -> None:
+    """Create `target` exclusively (fails if anything, even a dangling symlink, is there),
+    copy `source` into it and verify the checksum. On any failure after the target was
+    created, the target is removed (it belongs to this operation)."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, target)
-    if sha256(target) != expected:
+    try:
+        handle = target.open("xb")
+    except FileExistsError as exc:
+        raise SafeFilesError(f"{target} already exists; it was not touched") from exc
+    try:
+        with handle, source.open("rb") as reader:
+            shutil.copyfileobj(reader, handle, CHUNK)
+        shutil.copystat(source, target)
+        if sha256(target) != expected:
+            raise SafeFilesError(f"Copy of {source} to {target} does not match")
+    except BaseException:
         target.unlink(missing_ok=True)
-        raise SafeFilesError(f"Copy of {source} to {target} does not match; copy removed")
+        raise
 
 
 @dataclass(frozen=True)
@@ -62,23 +79,33 @@ def backup_files(
 ) -> Backup:
     """Copy `files` (all under `root`) to <backup_root>/<label>-<timestamp>/, keeping their
     paths relative to root, verify each copy and write SHA256SUMS. backup_root must be
-    outside root."""
+    outside root. The folder is built as <name>.incomplete and renamed when complete; on any
+    failure the incomplete folder is removed."""
     if _inside(backup_root, root):
         raise SafeFilesError(f"Backup folder {backup_root} must be outside {root}")
     folder = backup_root / f"{label}-{clock().strftime('%Y%m%d-%H%M%S')}"
-    if folder.exists():
+    staging = folder.with_name(folder.name + STAGING_SUFFIX)
+    if folder.exists() or staging.exists():
         raise SafeFilesError(f"Backup folder {folder} already exists")
-    sums: dict[str, str] = {}
     for path in files:
         if not _inside(path, root):
             raise SafeFilesError(f"{path} is not under {root}")
-        relative = path.resolve().relative_to(root.resolve()).as_posix()
-        digest = sha256(path)
-        _copy_verified(path, folder / relative, digest)
-        sums[relative] = digest
-    (folder / SUMS_FILE).write_text(
-        "".join(f"{digest}  {name}\n" for name, digest in sorted(sums.items())), encoding="utf-8"
-    )
+    sums: dict[str, str] = {}
+    try:
+        staging.mkdir(parents=True)
+        for path in files:
+            relative = path.resolve().relative_to(root.resolve()).as_posix()
+            digest = sha256(path)
+            _copy_exclusive(path, staging / relative, digest)
+            sums[relative] = digest
+        (staging / SUMS_FILE).write_text(
+            "".join(f"{digest}  {name}\n" for name, digest in sorted(sums.items())),
+            encoding="utf-8",
+        )
+        staging.rename(folder)
+    except (OSError, SafeFilesError) as exc:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise SafeFilesError(f"Backup failed ({exc}); nothing was changed") from exc
     return Backup(folder=folder, sums=sums)
 
 
@@ -102,21 +129,32 @@ def move_verified(
     for source, target in moves:
         if not source.is_file():
             raise SafeFilesError(f"Not a file: {source}; nothing was changed")
-        if target.exists():
+        if target.exists() or target.is_symlink():
             raise SafeFilesError(f"{target} already exists; nothing was changed")
     backup = backup_files([source for source, _ in moves], root, backup_root, label, clock)
     copied: list[tuple[Path, Path, str]] = []
-    try:
-        for source, target in moves:
-            digest = sha256(source)
-            _copy_verified(source, target, digest)
-            copied.append((source, target, digest))
-    except (OSError, SafeFilesError) as exc:
+
+    def undo(reason: str, cause: BaseException | None = None) -> SafeFilesError:
         for _, target, _ in copied:
             target.unlink(missing_ok=True)
-        raise SafeFilesError(
-            f"Move stopped, sources untouched, new copies removed ({exc}); backup: {backup.folder}"
-        ) from exc
+        error = SafeFilesError(
+            f"Move stopped, sources untouched, new copies removed ({reason}); "
+            f"backup: {backup.folder}"
+        )
+        error.__cause__ = cause
+        return error
+
+    try:
+        for source, target in moves:
+            digest = backup.sums[source.resolve().relative_to(root.resolve()).as_posix()]
+            _copy_exclusive(source, target, digest)
+            copied.append((source, target, digest))
+    except (OSError, SafeFilesError) as exc:
+        raise undo(str(exc), exc) from exc
+    # A source written to while it was copied must not be deleted.
+    for source, _, digest in copied:
+        if sha256(source) != digest:
+            raise undo(f"{source} changed during the move")
     for source, _, _ in copied:
         try:
             source.unlink()
