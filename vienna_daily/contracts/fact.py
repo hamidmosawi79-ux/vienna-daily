@@ -8,16 +8,27 @@
 
 from __future__ import annotations
 
+import datetime
 import json
+import os
 from pathlib import Path
-from typing import Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import Field
+from pydantic import AfterValidator, Field
 
 from vienna_daily.contracts.base import Contract, ContractError, validate
 
 FactStatus = Literal["draft", "approved", "rejected", "published"]
 DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
+
+
+def _real_date(value: str) -> str:
+    datetime.date.fromisoformat(value)  # ValueError for e.g. 2026-02-31
+    return value
+
+
+# YYYY-MM-DD and a real calendar day; kept as text (it is the key in files and content.db).
+IsoDate = Annotated[str, Field(pattern=DATE_PATTERN), AfterValidator(_real_date)]
 
 
 class SourceRef(Contract):
@@ -41,7 +52,7 @@ class FactVerification(Contract):
 
 def _fact_file_0_to_1(data: dict[str, Any]) -> dict[str, Any]:
     """Version 0 (before contracts): the same fields without schema_version."""
-    return {"schema_version": 1, **data}
+    return {**data, "schema_version": 1}
 
 
 class FactFile(Contract):
@@ -50,7 +61,7 @@ class FactFile(Contract):
     UPGRADES = (_fact_file_0_to_1,)
 
     schema_version: Literal[1] = 1
-    date: str = Field(pattern=DATE_PATTERN)
+    date: IsoDate
     category: str = Field(min_length=1)
     topic: str = Field(min_length=1)
     english: str = Field(min_length=1)
@@ -71,7 +82,7 @@ class StoredFact(Contract):
     CONTRACT: ClassVar[str] = "stored_fact"
     VERSION: ClassVar[int] = 1
 
-    date: str = Field(pattern=DATE_PATTERN)
+    date: IsoDate
     topic: str
     english: str
     persian: str
@@ -94,7 +105,18 @@ def read_fact_file(path: Path) -> FactFile:
 
 
 def write_fact_file(path: Path, fact: FactFile) -> None:
-    """Write a validated fact (always the current version)."""
+    """Write a validated fact (always the current version), atomically: the text goes to a
+    new temporary file next to it, is flushed to disk, then replaces the old file in one
+    step. A crash leaves the old file or the new one, never a half-written fact."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(fact.model_dump(mode="json"), ensure_ascii=False, indent=2)
-    path.write_text(text + "\n", encoding="utf-8")
+    text = json.dumps(fact.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n"
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise

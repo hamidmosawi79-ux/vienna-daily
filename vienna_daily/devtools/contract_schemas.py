@@ -56,7 +56,9 @@ def problems(models: Iterable[type[Contract]], folder: Path) -> list[str]:
             found.append(
                 f"{path.name}: {model.__name__} changed but its VERSION is still "
                 f"{model.VERSION}. Bump VERSION (and schema_version, with an upgrade step), "
-                "then run contract_schemas --write"
+                "then run contract_schemas --write. (If only pydantic was updated, the schema "
+                "output itself may have changed: regenerate the snapshots in that update PR, "
+                "without a version bump.)"
             )
     return found
 

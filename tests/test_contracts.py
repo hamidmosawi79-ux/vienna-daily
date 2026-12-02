@@ -234,3 +234,53 @@ def test_an_invalid_clip_row_is_an_ingest_error(tmp_path: Path) -> None:
 def test_row_contracts_have_no_version_field() -> None:
     assert "schema_version" not in StoredFact.model_fields
     assert "schema_version" not in ClipRecord.model_fields
+
+
+# ------------------------------------------------------- review fixes (PR #9 findings)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"sources": [{"title": "t", "url": "u", "resolved": "yes"}]}, "sources.0.resolved"),
+        ({"token_usage": {"total": "10"}}, "token_usage.total"),
+        ({"token_usage": {"total": 5.0}}, "token_usage.total"),
+        ({"date": "2026-02-31"}, "field 'date'"),
+        ({"english": 7}, "field 'english'"),
+    ],
+)
+def test_wrong_types_are_refused_not_converted(change: dict[str, Any], message: str) -> None:
+    """Finding 4: strict validation; no silent conversion of what a file or row says."""
+    data = {**fixture("fact_file_v1.json"), **change}
+    with pytest.raises(ContractError, match=message):
+        validate(FactFile, data, "sample.json")
+
+
+def test_an_explicit_version_0_is_upgraded() -> None:
+    """Finding 3: the upgrade sets schema_version 1 even if the file says 0."""
+    data = {**fixture("fact_file_v0.json"), "schema_version": 0}
+    assert validate(FactFile, data, "sample.json").schema_version == 1
+
+
+def test_values_that_are_not_json_are_refused() -> None:
+    with pytest.raises(ContractError, match="not representable as JSON"):
+        validate(FactFile, {**fixture("fact_file_v1.json"), "models": {"a": object()}}, "x")
+
+
+def test_a_failed_write_keeps_the_old_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 1: the file is replaced in one step; a failure leaves the old one intact and
+    no temporary file behind."""
+    fact = read_fact_file(FIXTURES / "fact_file_v1.json")
+    path = tmp_path / "fact.json"
+    write_fact_file(path, fact)
+    before = path.read_bytes()
+
+    def fail(self: Path, target: Path) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "replace", fail)
+    changed = fact.model_copy(update={"english": "Changed."})
+    with pytest.raises(OSError, match="disk full"):
+        write_fact_file(path, changed)
+    assert path.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fact.json"]

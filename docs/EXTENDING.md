@@ -77,6 +77,9 @@ writer validates before writing; the reader validates on reading (`validate`,
 4. CHANGELOG line. A model that changes without a version bump fails `test_contracts.py`
    (and CI).
 
+Updating pydantic (pinned to its minor version) can change the generated schemas without any
+contract change: regenerate the snapshots in that update PR, with no version bump.
+
 ## Change a database schema
 
 Schemas are numbered SQL files (docs/adr/0003, amended by 0006): `vienna_daily/content/migrations/` for

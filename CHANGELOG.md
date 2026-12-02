@@ -12,7 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `vienna_daily/contracts/` for the fact file (`schema_version` 1; version-0 files are
   upgraded in memory), content.db fact rows, clips.db rows and media info, validated at both
   ends of every boundary. JSON Schema snapshots in `docs/contracts/`, checked by tests
-  (`python -m vienna_daily.devtools.contract_schemas`). pydantic is a direct dependency.
+  (`python -m vienna_daily.devtools.contract_schemas`). pydantic is a direct dependency
+  (pinned to 2.14.x). Binding approval to a content hash (ADR 0004) follows in item 1b.
 - Docs (Stage 5.5 item 10): `docs/adr/` (ADR 0001-0003 and a template), `docs/EXTENDING.md`,
   `docs/BACKLOG.md`.
 - Config (Stage 5.5 item 3): every `config/*.yaml` has `config_version` and rejects unknown keys;

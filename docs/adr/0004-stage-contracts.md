@@ -32,13 +32,15 @@ the next stage only at run time, often far from the cause. pydantic 2 is in
   - This follows the pattern of `core/config_schema.py`: one function per step, v0 -> v1,
     v1 -> v2. A file without `schema_version` is version 0.
   - A version newer than the code is refused ("update the code").
-  - Approved facts on disk are never rewritten to upgrade them.
+  - Approved facts on disk are never rewritten to upgrade them. A file is rewritten only when
+    a human decision changes it (review sets the status), and it is then written in the
+    current version.
 - **Fail fast with a clear error.** `ContractError` names the file or row, the field and the
   problem, and the stage stops before doing any work.
-- **Contract tests per boundary** under `tests/contracts/`:
+- **Contract tests per boundary** (`tests/test_contracts.py`, fixtures in `tests/contracts/fixtures/`):
   - The producer's output validates.
   - The consumer accepts a fixture file of every supported version
-    (`fixtures/fact_v0.json`, `fact_v1.json`).
+    (`fact_file_v0.json`, `fact_file_v1.json`).
   - An unknown field, a wrong type and a newer version are each refused.
 - **Schema snapshots.** The JSON Schema of every contract model is generated
   (`model_json_schema()`) and committed as `docs/contracts/<name>.v<N>.schema.json`.
@@ -48,7 +50,7 @@ the next stage only at run time, often far from the cause. pydantic 2 is in
   - A deliberate change bumps `schema_version`, adds the new snapshot and keeps the old one.
   - `python -m vienna_daily.devtools.contract_schemas --write` writes a missing snapshot. It
     never overwrites an existing one.
-  - Sample files of old versions (`tests/contracts/fixtures/fact_v0.json`, ...) are permanent
+  - Sample files of old versions (`tests/contracts/fixtures/fact_file_v0.json`, ...) are permanent
     fixtures. They are never edited or deleted, so every supported old version stays readable.
 - **Approval is bound to the content.** Approving a fact stores the SHA-256 of its canonical
   serialization.

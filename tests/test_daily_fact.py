@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from collections.abc import Iterator
@@ -57,7 +58,7 @@ from vienna_daily.content.settings import (
     load_topics,
 )
 from vienna_daily.content.store import FactStore, StoreError
-from vienna_daily.contracts import SourceRef
+from vienna_daily.contracts import ContractError, SourceRef
 from vienna_daily.core.config import Config
 from vienna_daily.overlay import Brand, OverlayError, load_brand, render_overlay
 from vienna_daily.overlay.preview import PreviewError
@@ -1076,6 +1077,16 @@ def test_cli_approve_and_reject(
     # An approved fact is protected: making a new draft for that date is refused.
     assert main(["--date", "2026-12-02"]) == 1
     assert "protected" in capsys.readouterr().err
+
+
+def test_an_invalid_fact_changes_nothing(store: FactStore, tmp_path: Path) -> None:
+    """Review finding 2 (PR #9): both contracts are checked before the row is stored, so a
+    fact that fails the file contract leaves the store and the content folder untouched."""
+    bad = dataclasses.replace(_fact(), screen_source="")  # valid row, invalid file
+    with pytest.raises(ContractError, match="screen_source"):
+        save_fact(bad, tmp_path / "content", store)
+    assert store.all() == []
+    assert not (tmp_path / "content").exists()
 
 
 def test_cli_review_refuses_an_invalid_fact_file(

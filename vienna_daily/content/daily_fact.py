@@ -590,14 +590,17 @@ _ROW_FIELDS = (
 def save_fact(fact: DailyFact, content_dir: Path, store: FactStore) -> Path:
     """Store the fact as a draft row, then write <content_dir>/<date>_daily_fact.json.
 
-    The store goes first: if it refuses (the date's fact is protected), the JSON file of that
-    fact is left untouched.
+    Both contracts are checked first, so an invalid fact changes nothing. Then the store goes
+    first: if it refuses (the date's fact is protected), the JSON file of that fact is left
+    untouched.
     """
     record = fact.to_dict()
-    row = {key: record[key] for key in _ROW_FIELDS}
-    store.add(validate(StoredFact, row, f"new fact {fact.date}"))
+    where = f"new fact {fact.date}"
+    fact_file = validate(FactFile, record, where)
+    row = validate(StoredFact, {key: record[key] for key in _ROW_FIELDS}, where)
+    store.add(row)
     path = fact_path(content_dir, fact.date)
-    write_fact_file(path, validate(FactFile, fact.to_dict(), f"new fact {fact.date}"))
+    write_fact_file(path, fact_file)
     return path
 
 

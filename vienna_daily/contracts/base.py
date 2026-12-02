@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic_core import PydanticSerializationError, to_json
 
 
 class ContractError(Exception):
@@ -40,7 +41,8 @@ def describe_errors(error: ValidationError) -> str:
 
 
 def validate[C: Contract](model: type[C], data: Any, where: str) -> C:
-    """`data` as a `model`, upgraded first if it is an older file version."""
+    """`data` as a `model`, upgraded first if it is an older file version. Every value
+    that crosses a boundary goes through here (not through the model's constructor)."""
     if "schema_version" in model.model_fields:
         if not isinstance(data, Mapping):
             raise ContractError(f"{where}: expected an object, got {type(data).__name__}")
@@ -55,8 +57,14 @@ def validate[C: Contract](model: type[C], data: Any, where: str) -> C:
             )
         for step in model.UPGRADES[version:]:
             data = step(data)
+    # Strict, in JSON mode: a wrong type is refused, never converted ("yes" is not true,
+    # "10" is not 10), while JSON arrays still fill tuple fields.
     try:
-        return model.model_validate(data)
+        payload = to_json(data)
+    except PydanticSerializationError as exc:
+        raise ContractError(f"{where}: not representable as JSON ({exc})") from exc
+    try:
+        return model.model_validate_json(payload, strict=True)
     except ValidationError as exc:
         raise ContractError(
             f"{where}: not a valid {model.CONTRACT} v{model.VERSION}: {describe_errors(exc)}"
