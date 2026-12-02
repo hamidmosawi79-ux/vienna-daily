@@ -60,6 +60,22 @@ error. All paths come from `config/settings.yaml` (`paths.*`); code never builds
 from a hard-coded folder name. Input folders (source footage) are set per stage and are never
 created by the code.
 
+## Change a database schema
+
+Schemas are numbered SQL files (docs/adr/0003): `vienna_daily/content/migrations/` for
+`content.db`, `vienna_daily/ingest/migrations/` for `clips.db`. Never edit an existing file.
+
+1. Add the next file, e.g. `0002_add_scene_count.sql` (plain SQL; no BEGIN/COMMIT, the runner
+   wraps each file in a transaction and sets `PRAGMA user_version`).
+2. Add a test that migrates a database at the previous version, with rows, to the new version
+   and checks every old row is unchanged (`table_checksums` before and after).
+3. Before merging, run `python -m vienna_daily.devtools.migrate_db` (a dry run on copies of
+   the real databases: versions, row counts, checksums) and put its output in the PR.
+4. After merging, `python -m vienna_daily.devtools.migrate_db --apply` (or the next normal run)
+   migrates the real files; every migration of an existing database first writes a verified
+   backup to `paths.backup_dir`. A database newer than the code, or with a schema that differs
+   from what its migrations build, is refused.
+
 ## Data folders: precious vs rebuildable
 
 | Folder (`config/settings.yaml`) | Holds | Rule |

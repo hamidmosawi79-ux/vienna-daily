@@ -130,6 +130,7 @@ def run_scan(
     zone: ZoneInfo,
     allow_partial: bool = False,
     prune: bool = False,
+    backup_dir: Path | None = None,
 ) -> int:
     """Index (and optionally proxy) every source file. Returns the exit code.
 
@@ -150,7 +151,7 @@ def run_scan(
     print(f"Sources: {', '.join(str(s) for s in sources)} ({len(files)} files, read only)")
     failures = 0
     try:
-        with ClipIndex(db_path) as index:
+        with ClipIndex(db_path, backup_dir) as index:
             result = scan(
                 index,
                 files,
@@ -284,7 +285,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Code: {code}")
         log.info("ingest %s started, code %s", " ".join(argv or sys.argv[1:]), code)
         if args.list:
-            with ClipIndex(db_path) as index:
+            with ClipIndex(db_path, config.backup_dir) as index:
                 print(format_table(index.all()))
             return 0
         return run_scan(
@@ -295,6 +296,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ZoneInfo(config.timezone),
             allow_partial=args.allow_partial,
             prune=args.prune,
+            backup_dir=config.backup_dir,
         )
     except KeyboardInterrupt:
         print(

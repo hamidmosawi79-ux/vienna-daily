@@ -83,16 +83,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--backup-root",
         type=Path,
-        help="folder for the backup (default: <project>-backups next to the project)",
+        help="folder for the backup (default: paths.backup_dir in settings.yaml)",
     )
     args = parser.parse_args(argv)
     try:
-        paths = build_paths(load_config(), create=False)
+        config = load_config()
+        paths = build_paths(config, create=False)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     root = paths.project_root
-    backup_root = args.backup_root or root.parent / f"{root.name}-backups"
+    backup_root = args.backup_root or config.backup_dir or root.parent / f"{root.name}-backups"
     moves = plan_moves(paths)
     for source, target in moves:
         print(f"{'move' if args.apply else 'would move'}  {source}  ->  {target}")

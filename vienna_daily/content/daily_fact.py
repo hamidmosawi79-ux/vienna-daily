@@ -737,7 +737,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         zone = ZoneInfo(config.timezone)
         content_dir = paths.store_dir / "content"
         with FactStore(
-            paths.store_dir / "content.db", settings.repeat_similarity_threshold
+            paths.store_dir / "content.db",
+            settings.repeat_similarity_threshold,
+            backup_dir=config.backup_dir,
         ) as store:
             if args.date is None:
                 _utf8_stdout()

@@ -123,7 +123,9 @@ def test_old_database_is_migrated(tmp_path: Path) -> None:
             " VALUES ('2026-12-01', 't', 'Old fact.', 'x', '[]', 'draft', 't')"
         )
     old.close()
-    with FactStore(db, 0.6) as store:
+    with pytest.raises(StoreError, match="no backup folder was given; nothing was changed"):
+        FactStore(db, 0.6)
+    with FactStore(db, 0.6, backup_dir=tmp_path / "backups") as store:
         legacy = store.get("2026-12-01")
         assert legacy is not None
         assert (legacy.english, legacy.research_answer, legacy.verification) == (
@@ -133,8 +135,9 @@ def test_old_database_is_migrated(tmp_path: Path) -> None:
         )
         store.add(_fact("2026-12-02", "New fact."))  # new columns are writable
         assert [f.date for f in store.all()] == ["2026-12-01", "2026-12-02"]
-    with FactStore(db, 0.6):  # opening a migrated database again is a no-op
+    with FactStore(db, 0.6):  # version 1 now: opening it again needs no backup
         pass
+    assert len(list((tmp_path / "backups").iterdir())) == 1
 
 
 def test_set_status_only_from_draft(tmp_path: Path) -> None:

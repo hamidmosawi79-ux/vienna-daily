@@ -17,8 +17,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   SHA-256 verified, never overwrite) and `python -m vienna_daily.devtools.move_store`
   (dry run by default).
 
+- Database migrations (Stage 5.5 item 4): numbered SQL files per database, version in
+  `PRAGMA user_version`, a verified backup before migrating an existing database, the schema
+  checked after every migration; pre-migration databases are adopted as version 1 only if
+  they match the baseline exactly. `python -m vienna_daily.devtools.migrate_db` (dry run on
+  copies by default). Optional `paths.backup_dir` (default `<project>-backups`).
+
 ### Removed
 
+- The ad-hoc `ALTER TABLE` code in `FactStore` and `ClipIndex` (replaced by migrations).
 - `paths.raw_dir` (never used); `Paths.ensure()` now creates output folders only.
 
 ### Changed
