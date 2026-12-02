@@ -113,10 +113,24 @@ their own git worktree and log the commit SHA.
     content.db integrity_check ok; facts: 1 row (2026-12-02, draft; none approved yet).
   - E:\ViennaDaily-raw (empty, made by the old ensure() on 2026-12-01) is no longer used or
     created; left in place (outside the repo; can be deleted by hand).
+- Stage 5.5 item 4 (PR #6, merged 5c9e001): numbered SQL migrations for content.db and
+  clips.db (`PRAGMA user_version`, baseline 0001 = the real schema), a verified backup before
+  migrating, one transaction with schema checks, `migrate_db` (dry run on copies / --apply),
+  `restore_db`. Precious content.db never migrates on open (a normal run stops: "run
+  migrate_db --apply first"); clips.db migrates on open.
+  - Checkpoint A (approved by the lead): backup D:\ViennaDaily-backups\checkpoint-A-20261202-151737
+    (content.db 1cfd497b…633cfc, clips.db 1ffcce9e…8a4781); dry run on copies unchanged.
+  - Real migration 2026-12-02 16:53 from 5c9e001 (`migrate_db --apply`): both v0 -> v1, data
+    unchanged (facts 1 row 87dcd16b…8969, facts_history 0, sqlite_sequence 1 row, clips 3 rows
+    010e313f…08fc), integrity ok. Backups: D:\ViennaDaily-backups\content-v0-20261202-165358
+    and clips-v0-20261202-165358 (SHA256SUMS inside). Independent check: old columns identical
+    to checkpoint A. A second --apply changed nothing.
+  - Restore drill with the real backups: restored to D:\ViennaDaily-restore-drill-20261202-165411
+    (a copy location), both identical to checkpoint A. Procedure: docs/EXTENDING.md.
 
 ## Next
-- Stage 5.5, in order, one PR each: 4 (checkpoint A first) -> 1 and 2 (checkpoint B: ADRs
-  first) -> 5 -> 6 -> 7 -> 8 -> 9b; checkpoint C: report, CHANGELOG, tag v0.2.0.
+- Stage 5.5, in order, one PR each: 1 and 2 (checkpoint B: ADRs first, waiting for the
+  lead's approval) -> 5 -> 6 -> 7 -> 8 -> 9b; checkpoint C: report, CHANGELOG, tag v0.2.0.
 - Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
   a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in
   config), with tests. Why: Windows counted 2 h of sleep and failed a healthy 0010 encode.

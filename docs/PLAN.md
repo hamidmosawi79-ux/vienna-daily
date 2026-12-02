@@ -55,7 +55,7 @@ part, **missing** = to add.
 | 1 | **Stage contracts:** every stage input/output (JSON, DB rows) has a versioned schema (pydantic models with `schema_version`); validated at every stage boundary, fail fast with a clear error; contract tests per boundary | **missing.** Dataclasses + hand validation; fact JSON and `clips.db` rows carry no `schema_version`. pydantic is only a transitive dependency (via google-genai) |
 | 2 | **Plugin architecture:** render profiles, publishers (YouTube/Instagram/TikTok), fact sources and overlay templates implement a typed Protocol and are registered via config. New plugin = new module + config entry, no edits to existing modules. Test: a dummy plugin registers without touching core code | **missing.** Only a `GenerateFn` Protocol inside the Gemini wrapper; no registry |
 | 3 | **Config:** one validated schema with `config_version`; unknown keys are an error; migration function for old versions, with tests | **partial.** Each YAML is validated by its own loader (`core/config.py`, `content/settings.py`, `ingest/settings.py`, `overlay/brand.py`); no `config_version`, unknown keys are ignored, no migrations  **Done 2026-12-02:** every file versioned and strict (`core/config_schema.py`), version-0 migration, `raw_dir` removed, `ensure()` creates outputs only, precious data in `paths.store_dir` |
-| 4 | **Database:** versioned migrations (numbered SQL), automatic backup before migrating, test migrating a v1 fixture DB to latest without data loss | **partial.** `content.db` adds missing columns with ad-hoc `ALTER TABLE` on open; `clips.db` has no migration path; no version table, no backup |
+| 4 | **Database:** versioned migrations (numbered SQL), automatic backup before migrating, test migrating a v1 fixture DB to latest without data loss | **partial.** `content.db` adds missing columns with ad-hoc `ALTER TABLE` on open; `clips.db` has no migration path; no version table, no backup  **Done 2026-12-02 (PR #6):** numbered SQL per database (`core/migrations.py`), verified backup before migrating, all steps in one transaction with schema checks, precious `content.db` migrates only via `migrate_db --apply`, `restore_db` + restore drill; real databases migrated to version 1 with data unchanged |
 | 5 | **External services** (Gemini, platforms, ffmpeg) behind adapters; model names and API versions in config; unit tests never hit the network (recorded responses); `doctor` CLI checks ffmpeg version, paths, disk space, credentials, DB version | **partial.** Gemini wrapper + model names in `config/content.yaml`, but `API_VERSION = "v1beta"` is hard-coded; ffmpeg/ffprobe called via subprocess helpers; tests use hand-written fakes, no recorded responses and no network guard; no `doctor` |
 | 6 | **Feature flags** in config, default off, for every new capability from now on | **missing** (only `dry_run`) |
 | 7 | **Reproducibility:** each run writes a manifest (git commit, config hash, schema versions, ffmpeg version, model name, inputs) next to its outputs; stages are idempotent and resumable | **partial.** Fact JSON + DB audit trail record model/sources; ingest re-runs skip unchanged files. No run manifest |
@@ -93,9 +93,8 @@ Rules: coverage ≥ 90%, ruff + mypy clean, CI green, small logical commits.
 - **Privacy in street footage (decided):** people's faces and vehicle number plates appear in
   the DJI street clips. Stage 6 penalises shots with close-up faces; Stage 7 blurs faces and
   plates at render.
-- **Raw footage location:** `paths.raw_dir` in `config/settings.yaml` points to
-  `E:\ViennaDaily-raw`, which does not exist yet. Stage 5 ingest reads the folders in
-  `config/ingest.yaml` instead (read only).
+- **Raw footage location:** ingest reads the folders in `config/ingest.yaml` (read only).
+  `paths.raw_dir` was removed in Stage 5.5 item 3.
 - **Platform credentials:** none survived from the old project
   (`docs/old_project_inventory.md`, section 4). Each platform needs new credentials from
   Hamid before Stage 8 can do anything beyond a dry run.
