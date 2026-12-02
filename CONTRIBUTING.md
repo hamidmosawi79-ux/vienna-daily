@@ -40,3 +40,26 @@ gh pr merge --merge --delete-branch  # only when CI is green
 ```
 
 After a merge that changes behaviour, add an entry to `CHANGELOG.md` and update `STATUS.md`.
+
+## Long-running jobs
+
+Jobs that run for more than a few minutes (e.g. `ingest --scan --proxies` on real footage):
+
+- **Own worktree at the exact commit**, never the checkout you are working in, and never switch
+  branches under a running job or with uncommitted changes:
+  `git worktree add --detach D:\ViennaDaily-wt\<name> <sha>`.
+- **Detached from the session**, with `vienna_daily.devtools.run_detached` (it starts the job
+  through WMI, outside the caller's process tree):
+
+  ```powershell
+  .\.venv\Scripts\python.exe -m vienna_daily.devtools.run_detached `
+      --worktree D:\ViennaDaily-wt\<name> --log D:\ViennaDaily-wt\<name>.log `
+      -- vienna_daily.ingest --scan --proxies
+  ```
+
+  A session or terminal that ends cannot kill it, and the PC does not sleep while it runs.
+  (Why: the first real ingest run was killed when the session that started it ended, and the
+  next one paused for 2 h while the PC slept.)
+- **Own log with the commit SHA**: the log (UTF-8) starts with `sha=...` and ends with
+  `exit=...`; quote both when reporting the run.
+- Remove the worktree when done: `git worktree remove D:\ViennaDaily-wt\<name>`.

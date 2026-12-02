@@ -34,6 +34,8 @@ Baseline release and first rollback point: Stages 0–5. Nothing is published (`
   with per-clip proxy status (ok / failed / skipped + reason) and a single source path in
   `config/ingest.yaml`.
 - Pull requests only: `CONTRIBUTING.md` and a local pre-push hook that refuses pushes to `main`.
+- `vienna_daily.devtools.run_detached`: long jobs run in their own git worktree, detached from
+  the session (WMI), with sleep blocked and a UTF-8 log that records the commit SHA.
 
 ### Fixed
 
