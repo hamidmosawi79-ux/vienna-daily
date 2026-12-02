@@ -1,4 +1,7 @@
-"""Load config/settings.yaml and .env into one typed, read-only Config object."""
+"""Load config/settings.yaml and .env into one typed, read-only Config object.
+
+settings.yaml is versioned (`config_version`) and strict: unknown keys are an error. See
+vienna_daily/core/config_schema.py for versions and migrations."""
 
 from __future__ import annotations
 
@@ -9,8 +12,9 @@ from types import MappingProxyType
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-import yaml
 from dotenv import dotenv_values
+
+from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SETTINGS = PROJECT_ROOT / "config" / "settings.yaml"
@@ -28,7 +32,9 @@ def _empty_secrets() -> Mapping[str, str]:
 class Config:
     project_root: Path
     data_dir: Path
-    raw_dir: Path
+    work_dir: Path  # rebuildable outputs only (clips.db, proxies): safe to delete and rebuild
+    store_dir: Path  # precious data that cannot be rebuilt (content.db, approved facts)
+    output_dir: Path  # finished outputs (previews, videos)
     timezone: str
     dry_run: bool = True
     # Secrets from .env: read-only, and excluded from repr so they never reach logs or tracebacks.
@@ -40,6 +46,19 @@ class Config:
         if not value:
             raise ConfigError(f"Required secret '{name}' is not set in .env")
         return value
+
+
+TOP_KEYS = ("paths", "dry_run", "timezone")
+PATH_KEYS = ("data_dir", "work_dir", "store_dir", "output_dir")
+
+
+def _check_separate(work_dir: Path, store_dir: Path) -> None:
+    """Rebuildable work data and precious store data never share a folder."""
+    if work_dir == store_dir or work_dir in store_dir.parents or store_dir in work_dir.parents:
+        raise ConfigError(
+            f"'paths.store_dir' ({store_dir}) and 'paths.work_dir' ({work_dir}) must be separate "
+            "folders: the store holds data that cannot be rebuilt"
+        )
 
 
 def _require(settings: Mapping[str, Any], dotted_key: str) -> Any:
@@ -82,18 +101,23 @@ def load_config(
     settings_path = Path(settings_path) if settings_path else DEFAULT_SETTINGS
     env_path = Path(env_path) if env_path else settings_path.parent.parent / ".env"
 
-    if not settings_path.is_file():
-        raise ConfigError(f"Settings file not found: {settings_path}")
-    try:
-        settings = yaml.safe_load(settings_path.read_text(encoding="utf-8")) or {}
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"Invalid YAML in {settings_path}: {exc}") from exc
-    if not isinstance(settings, Mapping):
-        raise ConfigError(f"{settings_path} must contain a mapping at the top level")
+    settings = upgrade(
+        "settings",
+        read_yaml(settings_path, "Settings", ConfigError),
+        ConfigError,
+        str(settings_path),
+    )
+    check_keys(settings, TOP_KEYS, "", ConfigError, "settings.yaml")
+    paths = _require(settings, "paths")
+    if not isinstance(paths, Mapping):
+        raise ConfigError("Setting 'paths' in settings.yaml must be a mapping")
+    check_keys(paths, PATH_KEYS, "paths.", ConfigError, "settings.yaml")
 
     project_root = settings_path.parent.parent.resolve()
-    data_dir = _resolve_path(project_root, _require(settings, "paths.data_dir"))
-    raw_dir = _resolve_path(project_root, _require(settings, "paths.raw_dir"))
+    folders = {
+        key: _resolve_path(project_root, _require(settings, f"paths.{key}")) for key in PATH_KEYS
+    }
+    _check_separate(folders["work_dir"], folders["store_dir"])
     timezone = _validate_timezone(_require(settings, "timezone"))
 
     dry_run = settings.get("dry_run", True)
@@ -104,8 +128,10 @@ def load_config(
 
     return Config(
         project_root=project_root,
-        data_dir=data_dir,
-        raw_dir=raw_dir,
+        data_dir=folders["data_dir"],
+        work_dir=folders["work_dir"],
+        store_dir=folders["store_dir"],
+        output_dir=folders["output_dir"],
         timezone=timezone,
         dry_run=dry_run,
         secrets=_load_secrets(env_path),

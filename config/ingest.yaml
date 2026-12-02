@@ -4,8 +4,10 @@
 # every output path is checked to be outside the source, files are opened read-only, and the
 # size + mtime of every source file is re-checked after each scan.
 #
-# Ingest reads exactly this one folder (and its subfolders), not settings.yaml's
-# paths.raw_dir (left unchanged). This file is the only place the source path is set.
+# Ingest reads exactly this one folder (and its subfolders). This file is the only place
+# the source path is set; nothing ever creates it.
+config_version: 1   # see vienna_daily/core/config_schema.py
+
 source: 'D:\DShorts_Core\assets\dji_raw'   # old project's raw DJI clips (read only)
 
 extensions: [.mp4, .mov]               # matched case-insensitively (.MP4 counts)

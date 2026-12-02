@@ -8,9 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from vienna_daily.core.config import PROJECT_ROOT
+from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
 from vienna_daily.ingest.errors import IngestConfigError
 
 DEFAULT_INGEST = PROJECT_ROOT / "config" / "ingest.yaml"
@@ -25,6 +24,8 @@ X264_PRESETS = (
     "slower",
     "veryslow",
 )
+TOP_KEYS = ("source", "extensions", "probe_timeout_seconds", "proxy")
+PROXY_KEYS = ("height", "crf", "preset", "audio_bitrate")
 _BITRATE = re.compile(r"^[1-9][0-9]*k$")
 
 
@@ -65,11 +66,13 @@ def _int(node: Mapping[str, Any], key: str, where: str, low: int, high: int) -> 
 
 
 def parse_ingest_settings(data: Mapping[str, Any]) -> IngestSettings:
+    data = upgrade("ingest", data, IngestConfigError)
     if "sources" in data:
         raise IngestConfigError(
             "Ingest setting 'sources' is no longer used: set one folder as 'source' "
             "in config/ingest.yaml"
         )
+    check_keys(data, TOP_KEYS, "", IngestConfigError, "ingest")
     entry = _get(data, "source")
     if not isinstance(entry, str) or not entry.strip():
         raise IngestConfigError(f"Ingest setting 'source' must be a folder path, got {entry!r}")
@@ -96,6 +99,7 @@ def parse_ingest_settings(data: Mapping[str, Any]) -> IngestSettings:
     node = _get(data, "proxy")
     if not isinstance(node, Mapping):
         raise IngestConfigError("Ingest setting 'proxy' must be a mapping")
+    check_keys(node, PROXY_KEYS, "proxy.", IngestConfigError, "ingest")
     height = _int(node, "height", "proxy.", 2, 4320)
     if height % 2:
         raise IngestConfigError(f"Ingest setting 'proxy.height' must be even, got {height}")
@@ -126,12 +130,4 @@ def parse_ingest_settings(data: Mapping[str, Any]) -> IngestSettings:
 def load_ingest_settings(path: Path | str | None = None) -> IngestSettings:
     """Read and validate ingest.yaml."""
     path = Path(path) if path else DEFAULT_INGEST
-    if not path.is_file():
-        raise IngestConfigError(f"Ingest settings file not found: {path}")
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise IngestConfigError(f"Invalid YAML in {path}: {exc}") from exc
-    if not isinstance(data, Mapping):
-        raise IngestConfigError(f"{path} must contain a mapping at the top level")
-    return parse_ingest_settings(data)
+    return parse_ingest_settings(read_yaml(path, "Ingest settings", IngestConfigError))

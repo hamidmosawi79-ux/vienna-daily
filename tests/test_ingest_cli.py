@@ -29,7 +29,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     config = Config(
         project_root=tmp_path,
         data_dir=tmp_path / "data",
-        raw_dir=tmp_path / "raw",
+        work_dir=tmp_path / "data" / "work",
+        store_dir=tmp_path / "data" / "store",
+        output_dir=tmp_path / "data" / "output",
         timezone="Europe/Vienna",
     )
     state: dict[str, Any] = {

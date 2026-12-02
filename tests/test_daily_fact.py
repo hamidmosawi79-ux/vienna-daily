@@ -897,7 +897,9 @@ def cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeGenerate:
     config = Config(
         project_root=tmp_path,
         data_dir=tmp_path / "data",
-        raw_dir=tmp_path / "raw",
+        work_dir=tmp_path / "data" / "work",
+        store_dir=tmp_path / "data" / "store",
+        output_dir=tmp_path / "data" / "output",
         timezone="Europe/Vienna",
         secrets={ENV_NAME: FAKE_CREDENTIAL},
     )
@@ -924,7 +926,7 @@ def test_cli_writes_json_store_and_preview(
 
     assert main(["--date", "2026-12-02", "--preview", str(video), "--at", "30"]) == 0
 
-    json_path = tmp_path / "data" / "work" / "content" / "2026-12-02_daily_fact.json"
+    json_path = tmp_path / "data" / "store" / "content" / "2026-12-02_daily_fact.json"
     png_path = tmp_path / "data" / "output" / "preview" / "daily_fact_2026-12-02.png"
     assert json_path.is_file()
     assert png_path.is_file()
@@ -935,14 +937,14 @@ def test_cli_writes_json_store_and_preview(
     assert data["status"] == "draft"
     assert data["research_answer"] == ENGLISH  # the grounded answer, kept as an audit trail
     datetime.fromisoformat(data["created_at"])
-    with FactStore(tmp_path / "data" / "work" / "content.db", 0.6) as db:
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
         assert [f.date for f in db.all()] == ["2026-12-02"]
 
 
 def test_cli_refuses_protected_date_before_api_calls(
     cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    with FactStore(tmp_path / "data" / "work" / "content.db", 0.6) as db:
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
         db.add(StoredFact("2026-12-02", "t", ENGLISH, PERSIAN_RING, (), "published", "t"))
     assert main(["--date", "2026-12-02"]) == 1
     assert "StoreError" in capsys.readouterr().err
@@ -1049,8 +1051,8 @@ def test_cli_approve_and_reject(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    content = tmp_path / "data" / "work" / "content"
-    with FactStore(tmp_path / "data" / "work" / "content.db", 0.6) as db:
+    content = tmp_path / "data" / "store" / "content"
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
         save_fact(_fact(), content, db)
     replies = iter(["n", "y"])
     monkeypatch.setattr("builtins.input", lambda _prompt: next(replies))
@@ -1061,7 +1063,7 @@ def test_cli_approve_and_reject(
     assert main(["--reject", "2026-12-02"]) == 1  # no longer a draft
     assert "only drafts can be reviewed" in capsys.readouterr().err
     assert cli.calls == []  # reviewing never calls Gemini
-    with FactStore(tmp_path / "data" / "work" / "content.db", 0.6) as db:
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
         approved = db.approved("2026-12-02")
     assert approved is not None and approved.approved_at
     # An approved fact is protected: making a new draft for that date is refused.
@@ -1075,9 +1077,9 @@ def test_cli_regenerates_rejected_fact_and_keeps_history(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    db_path = tmp_path / "data" / "work" / "content.db"
+    db_path = tmp_path / "data" / "store" / "content.db"
     with FactStore(db_path, 0.6) as db:
-        save_fact(_fact(), tmp_path / "data" / "work" / "content", db)
+        save_fact(_fact(), tmp_path / "data" / "store" / "content", db)
     monkeypatch.setattr("builtins.input", lambda _prompt: "y")
     assert main(["--reject", "2026-12-02"]) == 0
     capsys.readouterr()
@@ -1098,7 +1100,7 @@ def test_cli_regenerates_rejected_fact_and_keeps_history(
     assert old.rejected_at  # the human decision is kept
     assert replaced_at == current.created_at
     data = json.loads(
-        (tmp_path / "data" / "work" / "content" / "2026-12-02_daily_fact.json").read_text(
+        (tmp_path / "data" / "store" / "content" / "2026-12-02_daily_fact.json").read_text(
             encoding="utf-8"
         )
     )
@@ -1112,8 +1114,8 @@ def test_cli_approved_fact_refused_before_api_calls(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    with FactStore(tmp_path / "data" / "work" / "content.db", 0.6) as db:
-        save_fact(_fact(), tmp_path / "data" / "work" / "content", db)
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
+        save_fact(_fact(), tmp_path / "data" / "store" / "content", db)
     monkeypatch.setattr("builtins.input", lambda _prompt: "y")
     assert main(["--approve", "2026-12-02"]) == 0
     capsys.readouterr()

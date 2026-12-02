@@ -1,6 +1,8 @@
 # Daily Fact content settings. Loaded and validated by vienna_daily/content/settings.py.
 # The API key is never here: it is GEMINI_API_KEY in .env.
 
+config_version: 1   # see vienna_daily/core/config_schema.py
+
 models:            # tried in order; the next model is used when one fails
   research: ["gemini-3.5-flash", "gemini-2.5-flash"]   # grounded (Google Search tool)
   writing: ["gemini-3.5-flash", "gemini-2.5-flash"]    # JSON output, no search

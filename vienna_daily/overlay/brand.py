@@ -8,9 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from vienna_daily.core.config import PROJECT_ROOT
+from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
 
 DEFAULT_BRAND = PROJECT_ROOT / "config" / "brand.yaml"
 
@@ -100,10 +99,40 @@ def _get(node: Mapping[str, Any], key: str, where: str) -> Any:
     return node[key]
 
 
+BRAND_KEYS: Mapping[str, tuple[str, ...]] = {
+    "": (
+        "canvas",
+        "safe_zone",
+        "handle",
+        "tagline_fa",
+        "fonts",
+        "colors",
+        "body_font_size",
+        "layout",
+    ),
+    "canvas.": ("width", "height"),
+    "safe_zone.": ("top", "bottom", "left", "right"),
+    "fonts.": ("latin", "persian"),
+    "colors.": ("gold", "white", "handle", "source", "text_box"),
+    "colors.text_box.": ("color", "alpha"),
+    "body_font_size.": ("start", "step", "minimum", "persian_scale"),
+    "layout.": (
+        "title_size",
+        "source_size",
+        "handle_size",
+        "line_spacing",
+        "box_padding",
+        "box_radius",
+        "block_gap",
+    ),
+}
+
+
 def _section(node: Mapping[str, Any], key: str, where: str = "") -> Mapping[str, Any]:
     value = _get(node, key, where)
     if not isinstance(value, Mapping):
         raise BrandError(f"Brand setting '{where}{key}' must be a mapping")
+    check_keys(value, BRAND_KEYS[f"{where}{key}."], f"{where}{key}.", BrandError, "brand")
     return value
 
 
@@ -147,6 +176,8 @@ def _font(node: Mapping[str, Any], key: str, project_root: Path) -> Path:
 
 
 def _parse(data: Mapping[str, Any], project_root: Path) -> Brand:
+    data = upgrade("brand", data, BrandError)
+    check_keys(data, BRAND_KEYS[""], "", BrandError, "brand")
     canvas = _section(data, "canvas")
     width = _int(canvas, "width", "canvas.", 1)
     height = _int(canvas, "height", "canvas.", 1)
@@ -225,12 +256,4 @@ def load_brand(brand_path: Path | str | None = None, project_root: Path | None =
     """Read and validate brand.yaml. Relative font paths resolve against the project root."""
     brand_path = Path(brand_path) if brand_path else DEFAULT_BRAND
     project_root = project_root if project_root is not None else PROJECT_ROOT
-    if not brand_path.is_file():
-        raise BrandError(f"Brand file not found: {brand_path}")
-    try:
-        data = yaml.safe_load(brand_path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
-        raise BrandError(f"Invalid YAML in {brand_path}: {exc}") from exc
-    if not isinstance(data, Mapping):
-        raise BrandError(f"{brand_path} must contain a mapping at the top level")
-    return _parse(data, project_root)
+    return _parse(read_yaml(brand_path, "Brand", BrandError), project_root)
