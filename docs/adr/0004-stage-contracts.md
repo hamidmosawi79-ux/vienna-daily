@@ -61,7 +61,15 @@ the next stage only at run time, often far from the cause. pydantic 2 is in
     migration of precious data: `0002`, applied only by `migrate_db --apply` (ADR 0006).
   - Every reader of an approved fact recomputes the hash: `FactStore.approved()` now, and the
     render stage later. A mismatch means the fact changed after approval. The approval is
-    then invalid and the reader refuses with `ContractError`, naming the date and both hashes.
+    then invalid and the reader refuses with `ContractError`, naming the date and both hashes
+    (`ApprovalError`, a `ContractError` and a `StoreError`). The same refusal applies when
+    the database row and the fact file disagree, or the file is not marked approved.
+  - Only human review records a decision: `FactStore.add()` stores new drafts only.
+  - Re-approving (implemented in item 1b): `daily_fact --approve/--reject` accepts an
+    approved fact whose approval is no longer valid, says why, and asks y/N again. Approving
+    binds a new hash to the file under review; rejecting frees the date. A valid approval
+    stays protected. This also repairs a crash between the database update and the file
+    write (the row is approved, the file is not: invalid until reviewed again).
   - Tests:
     - changing any content field after approval makes `approved()` refuse;
     - render refuses such a fact;

@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from content_fakes import PERSIAN_SHORT, stored_fact
+from content_fakes import PERSIAN_SHORT, force_status, stored_fact
 
 from vienna_daily.content.store import (
     DATABASE,
@@ -88,15 +88,14 @@ def test_only_drafts_are_replaced(tmp_path: Path) -> None:
         store.check_replaceable("2026-12-01")  # nothing stored yet: fine
         store.add(_fact("2026-12-01", "Draft text."))
         store.check_replaceable("2026-12-01")  # a draft: fine
-        published = stored_fact(
-            "2026-12-01", "topic", "Published text.", PERSIAN_SHORT, (), "published", "t"
-        )
-        store.add(published)  # replaces the draft
+        store.add(_fact("2026-12-01", "Published text."))  # replaces the draft
+        force_status(tmp_path / "content.db", "2026-12-01", "published")
         with pytest.raises(StoreError, match="status 'published' and is protected"):
             store.check_replaceable("2026-12-01")
         with pytest.raises(StoreError, match="protected"):
             store.add(_fact("2026-12-01", "New draft."))
-        assert store.get("2026-12-01") == published  # unchanged
+        kept = store.get("2026-12-01")  # unchanged
+        assert kept is not None and (kept.english, kept.status) == ("Published text.", "published")
 
 
 def test_audit_trail_round_trip(tmp_path: Path) -> None:

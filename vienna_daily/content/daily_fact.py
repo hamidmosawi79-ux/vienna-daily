@@ -65,6 +65,7 @@ from vienna_daily.content.store import (
     STATUS_APPROVED,
     STATUS_DRAFT,
     STATUS_REJECTED,
+    ApprovalError,
     FactStore,
     StoreError,
 )
@@ -653,6 +654,7 @@ def review_text(record: Mapping[str, Any]) -> str:
             f"Date:     {record.get('date')}  ({record.get('category')} / {record.get('topic')})",
             f"English:  {record.get('english')}",
             f"Persian:  {record.get('persian')}",
+            f"Research answer: {_clean(str(record.get('research_answer', '')))}",
             f"Verify verdict:  {verification.get('verdict')}",
             f"Verify answer:   {_clean(str(verification.get('answer', '')))}",
             f"official_source: {official}"
@@ -674,9 +676,13 @@ def review(
     clock: Callable[[], datetime],
     ask: Callable[[str], str] | None = None,
 ) -> bool:
-    """Human approval gate: show the draft for `day`, ask y/N, then set approved or rejected.
+    """Human approval gate: show the fact for `day`, ask y/N, then set approved or rejected.
 
-    Returns True if the status changed. Only drafts can be reviewed (StoreError otherwise).
+    Reviewable: a draft, or an approved fact whose approval is no longer valid (its content
+    changed after approval, it has no content hash, or its file is not marked approved, e.g.
+    after a crash between the database update and the file write). Re-approving binds a new
+    approval to the content shown; rejecting frees the date for a new fact. A valid approval
+    is protected. Returns True if the status changed.
     """
     status = _REVIEW_STATUS[decision]
     path = fact_path(content_dir, day)
@@ -685,27 +691,41 @@ def review(
         raise StoreError(f"No Daily Fact for {day} (database row and {path.name} are needed)")
     fact_file = read_fact_file(path)  # validated; an older version is upgraded in memory
     record = fact_file.model_dump(mode="json")
-    if stored.status != STATUS_DRAFT or fact_file.status != STATUS_DRAFT:
+    invalid = ""
+    if stored.status == STATUS_APPROVED:
+        try:
+            store.approved(day, content_dir)
+        except ApprovalError as exc:
+            invalid = str(exc)
+        else:
+            raise StoreError(
+                f"The fact for {day} is approved and its approval is valid; it is protected"
+            )
+    elif stored.status != STATUS_DRAFT or fact_file.status != STATUS_DRAFT:
         raise StoreError(
             f"The fact for {day} has status '{stored.status}'; only drafts can be reviewed"
         )
+    fact_content = {key: record[key] for key in ROW_CONTENT_FIELDS}
+    row_content = stored.model_dump(mode="json", include=set(ROW_CONTENT_FIELDS))
+    if fact_content != row_content:  # checked before anyone is asked
+        raise StoreError(
+            f"content.db and {path.name} differ for {day}; refusing to review (nothing changed)"
+        )
     print(review_text(record))
+    if invalid:
+        print(f"NOTE: this fact was approved, but the approval is no longer valid: {invalid}")
     reply = (ask or input)(f"{decision.capitalize()} the Daily Fact for {day}? [y/N]: ")
     if reply.strip().lower() not in ("y", "yes"):
         print("No change.")
         return False
     at = clock().isoformat(timespec="seconds")
-    fact_content = {key: record[key] for key in ROW_CONTENT_FIELDS}
-    row_content = stored.model_dump(mode="json", include=set(ROW_CONTENT_FIELDS))
-    if fact_content != row_content:
-        raise StoreError(
-            f"content.db and {path.name} differ for {day}; refusing to review (nothing changed)"
-        )
-    # The approval is bound to exactly the content shown above (docs/adr/0004).
+    # The approval is bound to the content of the file under review (docs/adr/0004).
     digest = content_sha256(fact_file) if status == STATUS_APPROVED else ""
-    store.set_status(day, status, at, digest)
-    reviewed = {**record, "status": status, f"{status}_at": at}
-    write_fact_file(path, validate(FactFile, reviewed, str(path)))
+    reviewed = validate(FactFile, {**record, "status": status, f"{status}_at": at}, str(path))
+    store.set_status(day, status, at, digest, from_status=stored.status)
+    # Database first: if this write fails, the row is approved but the file is not, so the
+    # approval counts as invalid (FactStore.approved) and a new review repairs it.
+    write_fact_file(path, reviewed)
     log.info("Daily Fact %s %s by human review at %s", day, status, at)
     print(f"{day}: {status} at {at}")
     return True

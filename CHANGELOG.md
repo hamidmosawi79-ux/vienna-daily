@@ -20,6 +20,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   file and refuses it (`ApprovalError`) if the file or the database row changed after
   approval; `approved_overlay_spec` (the render entry point) uses only that. Review refuses
   when content.db and the fact file differ.
+  Review can approve or reject again an approved fact whose approval is no longer valid;
+  `FactStore.add()` stores drafts only; the review screen also shows the research answer.
 - Docs (Stage 5.5 item 10): `docs/adr/` (ADR 0001-0003 and a template), `docs/EXTENDING.md`,
   `docs/BACKLOG.md`.
 - Config (Stage 5.5 item 3): every `config/*.yaml` has `config_version` and rejects unknown keys;

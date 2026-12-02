@@ -169,6 +169,16 @@ def make_client(
     )
 
 
+def force_status(db_path: Path, day: str, status: str) -> None:
+    """Test only: put a stored fact into a status that only later stages or old code set."""
+    import sqlite3
+
+    conn = sqlite3.connect(db_path)
+    with conn:
+        conn.execute("UPDATE facts SET status = ? WHERE date = ?", (status, day))
+    conn.close()
+
+
 def stored_fact(
     date: str,
     topic: str,

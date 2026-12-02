@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from content_fakes import force_status
 
 from vienna_daily.content.daily_fact import approved_overlay_spec, review
 from vienna_daily.content.store import DATABASE, ApprovalError, FactStore, StoreError
@@ -175,7 +176,9 @@ def test_an_approval_without_a_hash_is_refused(tmp_path: Path, content: Path) ->
     with FactStore(tmp_path / "content.db", 0.6) as fact_store:
         fact = draft()
         row = fact.model_dump(mode="json", include={*ROW_CONTENT_FIELDS, "created_at"})
-        fact_store.add(validate(StoredFact, {**row, "status": "approved"}, "row"))
+        fact_store.add(validate(StoredFact, {**row, "status": "draft"}, "row"))
+        force_status(tmp_path / "content.db", DAY, "approved")  # as an old approval left it
+        write_fact_file(fact_file_path(content, DAY), fact)
         with pytest.raises(ApprovalError, match="no content SHA-256"):
             fact_store.approved(DAY, content)
 
@@ -238,3 +241,148 @@ def test_an_outdated_content_db_is_refused_on_open(tmp_path: Path) -> None:
     conn.close()
     with pytest.raises(StoreError, match=r"run .*migrate_db --apply first"):
         FactStore(tmp_path / "content.db", 0.6)
+
+
+# ------------------------------------------------- re-deciding an invalid approval
+
+
+def test_a_valid_approval_is_protected(store: FactStore, content: Path) -> None:
+    with pytest.raises(StoreError, match="approval is valid; it is protected"):
+        review(DAY, "reject", store, content, _now, lambda _: "y")
+
+
+def test_a_changed_approved_fact_can_be_approved_again(
+    store: FactStore, content: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    edit_file(content, category="food")  # a file-only content field: the row still matches
+    with pytest.raises(ApprovalError):
+        store.approved(DAY, content)
+    asked: list[str] = []
+
+    def ask(question: str) -> str:
+        asked.append(question)
+        return "y"
+
+    assert review(DAY, "approve", store, content, _now, ask)
+    assert "approval is no longer valid" in capsys.readouterr().out and asked
+    fact = store.approved(DAY, content)
+    assert fact is not None and fact.category == "food"
+
+
+def test_answering_no_leaves_an_invalid_approval_unusable(store: FactStore, content: Path) -> None:
+    edit_file(content, category="food")
+    assert not review(DAY, "approve", store, content, _now, lambda _: "n")
+    with pytest.raises(ApprovalError):
+        store.approved(DAY, content)
+
+
+def test_an_invalid_approval_can_be_rejected(store: FactStore, content: Path) -> None:
+    edit_file(content, category="food")
+    assert review(DAY, "reject", store, content, _now, lambda _: "y")
+    row = store.get(DAY)
+    assert row is not None and (row.status, row.approved_sha256) == ("rejected", "")
+    assert read_fact_file(fact_file_path(content, DAY)).status == "rejected"
+
+
+def test_a_crash_before_the_file_write_is_repaired_by_review(
+    tmp_path: Path, content: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with FactStore(tmp_path / "content.db", 0.6) as fact_store:
+        fact = draft()
+        row = fact.model_dump(mode="json", include={*ROW_CONTENT_FIELDS, "status", "created_at"})
+        fact_store.add(validate(StoredFact, row, "row"))
+        write_fact_file(fact_file_path(content, DAY), fact)
+
+        def fail(*_: Any) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr("vienna_daily.content.daily_fact.write_fact_file", fail)
+        with pytest.raises(OSError, match="disk full"):
+            review(DAY, "approve", fact_store, content, _now, lambda _: "y")
+        with pytest.raises(ApprovalError, match="not marked approved"):  # never usable
+            fact_store.approved(DAY, content)
+        monkeypatch.undo()
+        assert review(DAY, "approve", fact_store, content, _now, lambda _: "y")
+        assert fact_store.approved(DAY, content) is not None
+
+
+def test_a_row_file_mismatch_is_refused_before_asking(tmp_path: Path, content: Path) -> None:
+    with FactStore(tmp_path / "content.db", 0.6) as fact_store:
+        fact = draft()
+        row = fact.model_dump(mode="json", include={*ROW_CONTENT_FIELDS, "status", "created_at"})
+        fact_store.add(validate(StoredFact, {**row, "english": "Row text."}, "row"))
+        write_fact_file(fact_file_path(content, DAY), fact)
+
+        def never(_: str) -> str:
+            raise AssertionError("asked")
+
+        with pytest.raises(StoreError, match="differ"):
+            review(DAY, "approve", fact_store, content, _now, never)
+
+
+def test_the_review_shows_the_research_answer(
+    tmp_path: Path, content: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with FactStore(tmp_path / "content.db", 0.6) as fact_store:
+        fact = draft()
+        row = fact.model_dump(mode="json", include={*ROW_CONTENT_FIELDS, "status", "created_at"})
+        fact_store.add(validate(StoredFact, row, "row"))
+        write_fact_file(fact_file_path(content, DAY), fact)
+        review(DAY, "approve", fact_store, content, _now, lambda _: "n")
+    assert f"Research answer: {' '.join(fact.research_answer.split())}" in capsys.readouterr().out
+
+
+# ------------------------------------------------------- only review makes decisions
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"status": "approved"}, {"approved_sha256": "a" * 64}, {"approved_at": "t"}],
+)
+def test_add_stores_drafts_only(tmp_path: Path, changes: dict[str, Any]) -> None:
+    fact = draft()
+    row = fact.model_dump(mode="json", include={*ROW_CONTENT_FIELDS, "status", "created_at"})
+    with FactStore(tmp_path / "content.db", 0.6) as fact_store:
+        with pytest.raises(StoreError, match="new drafts only"):
+            fact_store.add(validate(StoredFact, {**row, **changes}, "row"))
+        assert fact_store.get(DAY) is None
+
+
+def test_a_hash_with_a_trailing_newline_is_refused(tmp_path: Path) -> None:
+    fact = draft()
+    row = fact.model_dump(mode="json", include={*ROW_CONTENT_FIELDS, "status", "created_at"})
+    with FactStore(tmp_path / "content.db", 0.6) as fact_store:
+        fact_store.add(validate(StoredFact, row, "row"))
+        with pytest.raises(StoreError, match="needs the content SHA-256"):
+            fact_store.set_status(DAY, "approved", AT, "a" * 64 + "\n")
+        with pytest.raises(StoreError, match="starts from a draft or an approved fact"):
+            fact_store.set_status(DAY, "approved", AT, "a" * 64, from_status="rejected")
+
+
+def test_set_status_refuses_when_the_row_changed_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fact = draft()
+    row = fact.model_dump(mode="json", include={*ROW_CONTENT_FIELDS, "status", "created_at"})
+    with FactStore(tmp_path / "content.db", 0.6) as fact_store:
+        fact_store.add(validate(StoredFact, row, "row"))
+        read = fact_store.get
+
+        def stale(day: str) -> StoredFact | None:  # another writer decided in between
+            current = read(day)
+            force_status(tmp_path / "content.db", DAY, "rejected")
+            return current
+
+        monkeypatch.setattr(fact_store, "get", stale)
+        with pytest.raises(StoreError, match="changed during the review"):
+            fact_store.set_status(DAY, "approved", AT, "a" * 64)
+        monkeypatch.undo()
+        stored = fact_store.get(DAY)
+        assert stored is not None and (stored.status, stored.approved_sha256) == ("rejected", "")
+
+
+def test_an_approval_error_is_a_contract_error() -> None:
+    """ADR 0004: a later stage that catches ContractError also catches the refusal."""
+    from vienna_daily.contracts import ContractError
+
+    assert issubclass(ApprovalError, ContractError) and issubclass(ApprovalError, StoreError)

@@ -90,8 +90,9 @@ class StoreError(Exception):
     """Raised when a fact cannot be stored or read."""
 
 
-class ApprovalError(StoreError):
-    """An approved fact may not be used: its content changed after the approval."""
+class ApprovalError(StoreError, ContractError):
+    """An approved fact may not be used: its content changed after the approval (a
+    ContractError per docs/adr/0004, and a StoreError for the CLI)."""
 
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -201,6 +202,10 @@ class FactStore:
         A replaced rejected fact is copied to facts_history first (replaced_at = the new
         fact's created_at), in the same transaction as the replacement.
         """
+        if fact.status != STATUS_DRAFT or fact.approved_sha256 or fact.approved_at:
+            raise StoreError(
+                "add() stores new drafts only; a decision is made by human review (set_status)"
+            )
         self.check_replaceable(fact.date)  # single-writer CLI: no concurrent writers expected
         existing = self.get(fact.date)
         with self._conn:
@@ -256,28 +261,43 @@ class FactStore:
         ).fetchall()
         return [(_to_fact(row), row["replaced_at"]) for row in rows]
 
-    def set_status(self, day: str, status: str, at: str, approved_sha256: str = "") -> StoredFact:
-        """Human review: move the draft for `day` to approved or rejected, stamped `at`.
-        Approving needs the content_sha256 of the fact file the human saw: the approval is
-        bound to that content (docs/adr/0004)."""
+    def set_status(
+        self,
+        day: str,
+        status: str,
+        at: str,
+        approved_sha256: str = "",
+        *,
+        from_status: str = STATUS_DRAFT,
+    ) -> StoredFact:
+        """Human review: move the fact for `day` from `from_status` to approved or rejected,
+        stamped `at`. Approving needs the content_sha256 of the fact file the human saw: the
+        approval is bound to that content (docs/adr/0004). from_status "approved" is only for
+        re-deciding an approval that is no longer valid (review checks that first)."""
+        if from_status not in (STATUS_DRAFT, STATUS_APPROVED):
+            raise StoreError(
+                f"A review starts from a draft or an approved fact, not {from_status!r}"
+            )
         if status not in (STATUS_APPROVED, STATUS_REJECTED):
             raise StoreError(f"A review can only set approved or rejected, not {status!r}")
-        if (status == STATUS_APPROVED) != bool(_SHA256.match(approved_sha256)):
+        if (status == STATUS_APPROVED) != bool(_SHA256.fullmatch(approved_sha256)):
             raise StoreError("Approving needs the content SHA-256 (and only approving takes one)")
         existing = self.get(day)
         if existing is None:
             raise StoreError(f"No fact stored for {day}")
-        if existing.status != STATUS_DRAFT:
+        if existing.status != from_status:
             raise StoreError(
                 f"The fact for {day} has status '{existing.status}'; only drafts can be reviewed"
             )
         column = "approved_at" if status == STATUS_APPROVED else "rejected_at"
         with self._conn:
-            self._conn.execute(
+            changed = self._conn.execute(
                 f"UPDATE facts SET status = ?, {column} = ?, approved_sha256 = ? "
                 "WHERE date = ? AND status = ?",
-                (status, at, approved_sha256, day, STATUS_DRAFT),
-            )
+                (status, at, approved_sha256, day, from_status),
+            ).rowcount
+            if changed != 1:  # raising inside `with` rolls the update back
+                raise StoreError(f"The fact for {day} changed during the review; nothing changed")
         updated = self.get(day)
         assert updated is not None  # the row was just read and updated
         return updated
