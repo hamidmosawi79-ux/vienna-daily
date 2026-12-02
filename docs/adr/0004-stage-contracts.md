@@ -1,6 +1,6 @@
 # 0004. Stage contracts: versioned pydantic models, validated at both ends of a boundary
 
-- Status: Proposed (checkpoint B, 2026-12-02), waiting for the lead's approval
+- Status: Accepted (checkpoint B, 2026-12-02, with the lead's amendments)
 - Date: 2026-12-02
 
 ## Context
@@ -17,6 +17,9 @@ the next stage only at run time, often far from the cause. pydantic 2 is in
 - **One model per boundary.** Each model lives in `vienna_daily/contracts/` (`fact.py`,
   `clip.py`, and later `shot.py`, `render_job.py`, `publish_job.py`). Each is a pydantic v2
   model with `extra="forbid"` and `frozen=True`. pydantic becomes a direct, pinned dependency.
+- **Models are frozen (immutable).** A changed record is a new object (`model_copy(update=...)`),
+  never a mutation. A test checks that every contract model is frozen and forbids extra
+  fields.
 - **`schema_version` on every record that leaves a stage as a file**, as
   `schema_version: Literal[N]`. Each contract has its own number, starting at 1.
   - Database rows carry no per-row version. The database version is `PRAGMA user_version`
@@ -37,6 +40,30 @@ the next stage only at run time, often far from the cause. pydantic 2 is in
   - The consumer accepts a fixture file of every supported version
     (`fixtures/fact_v0.json`, `fact_v1.json`).
   - An unknown field, a wrong type and a newer version are each refused.
+- **Schema snapshots.** The JSON Schema of every contract model is generated
+  (`model_json_schema()`) and committed as `docs/contracts/<name>.v<N>.schema.json`.
+  - A test regenerates each schema and compares it with the snapshot of the model's current
+    `schema_version`.
+  - If a model changes but its `schema_version` does not, the test fails. CI fails with it.
+  - A deliberate change bumps `schema_version`, adds the new snapshot and keeps the old one.
+  - `python -m vienna_daily.devtools.contract_schemas --write` writes a missing snapshot. It
+    never overwrites an existing one.
+  - Sample files of old versions (`tests/contracts/fixtures/fact_v0.json`, ...) are permanent
+    fixtures. They are never edited or deleted, so every supported old version stays readable.
+- **Approval is bound to the content.** Approving a fact stores the SHA-256 of its canonical
+  serialization.
+  - The canonical serialization is the content fields of the `Fact` model as compact JSON:
+    keys sorted, UTF-8, no whitespace. The status, approval and audit fields are not part of
+    it.
+  - The hash is stored as `approved_sha256` in `content.db`. Adding that column is a
+    migration of precious data: `0002`, applied only by `migrate_db --apply` (ADR 0006).
+  - Every reader of an approved fact recomputes the hash: `FactStore.approved()` now, and the
+    render stage later. A mismatch means the fact changed after approval. The approval is
+    then invalid and the reader refuses with `ContractError`, naming the date and both hashes.
+  - Tests:
+    - changing any content field after approval makes `approved()` refuse;
+    - render refuses such a fact;
+    - changing the status or audit fields alone does not invalidate the approval.
 
 ## Example
 
@@ -73,5 +100,9 @@ knows up to 1 (update the code)`.
   - a CHANGELOG line.
 - The models replace the hand-written dataclass checks and get no second layer of checks
   inside stages.
+- A schema change cannot slip through unnoticed: CI compares every model with its committed
+  snapshot.
+- An approved fact cannot be edited quietly, by hand or by code. Re-approving is the only way
+  to make a changed fact usable again.
 - pydantic is pinned in `pyproject.toml` and `requirements.lock`. Dependabot proposes
   updates; they merge only on green CI (item 8).

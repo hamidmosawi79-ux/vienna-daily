@@ -1,6 +1,6 @@
-# 0005. Plugins: typed Protocols, registered explicitly in config/plugins.yaml
+# 0005. Plugins: data first; code plugins as typed Protocols registered in config
 
-- Status: Proposed (checkpoint B, 2026-12-02), waiting for the lead's approval
+- Status: Accepted (checkpoint B, 2026-12-02, with the lead's amendments)
 - Date: 2026-12-02
 
 ## Context
@@ -11,47 +11,85 @@ Four parts will vary over time:
 - fact sources;
 - overlay templates.
 
-Adding one should not mean editing the pipeline. Today only `GenerateFn` (the Gemini call)
-is a Protocol, and there is no registry. Two other approaches were rejected:
+Adding one should not mean editing the pipeline. Most variation in render profiles is
+numbers, not behaviour: size, crop, safe zones, bitrate. Code for each profile would repeat
+the same steps. Today only `GenerateFn` (the Gemini call) is a Protocol, and there is no
+registry. Two other approaches were rejected:
 - Discovery by scanning folders or by package entry points: what runs would depend on what
   happens to be installed, and nothing reviewable says so.
 - Arbitrary import paths in config: any module could be loaded.
 
 ## Decision
 
-- **One Protocol per plugin kind** in `vienna_daily/plugins/protocols.py`: `RenderProfile`,
-  `Publisher`, `FactSource`, `OverlayTemplate`. Each has:
-  - `name`;
-  - `plugin_api: int`, the version of its Protocol;
-  - `settings_model`, a pydantic model of the plugin's own settings;
-  - the kind's methods, which take and return contract models only (ADR 0004).
-- **Registration via config only.** `config/plugins.yaml` follows the same rules as every
-  config file: it is versioned and strict. It lists, per kind, each plugin's name, its
-  `module:attribute`, `enabled`, and its settings. Only modules under `vienna_daily.plugins.`
-  may be named. There is no auto-discovery.
-- **`load_plugins(config) -> Registry` runs once at start-up and fails fast.** It checks
-  every enabled entry and stops with a clear error naming the entry if any check fails:
+- **Render profiles are data.**
+  - Profiles are defined in `config/render.yaml`, which is versioned and strict.
+  - Each profile is validated by a `RenderProfile` model (frozen, ADR 0004).
+  - One generic built-in renderer executes every profile.
+  - A code plugin is used only where a profile needs behaviour the generic renderer does not
+    have. It is named in the profile (`renderer: <plugin name>`) and is otherwise registered
+    like any plugin.
+- **Code plugins: one Protocol per kind** in `vienna_daily/plugins/protocols.py`: `Renderer`
+  (custom render behaviour only), `Publisher`, `FactSource`, `OverlayTemplate`.
+  - Each plugin has `name`, `interface_version`, and `settings_model` (a pydantic model of its
+    own settings).
+  - Its methods take and return contract models only (ADR 0004).
+- **Interface versions.** Each kind has one current interface version in core, e.g.
+  `PUBLISHER_INTERFACE = 1`.
+  - Each plugin declares the version it supports in `interface_version`.
+  - At start-up a mismatch is refused, e.g. `plugin 'youtube' (publishers) supports interface
+    1, this code needs 2: update the plugin`.
+  - A breaking Protocol change bumps the version, and every plugin is updated in the same PR.
+- **Registration via config only.**
+  - `config/plugins.yaml` (versioned, strict) lists, per kind, each plugin's name, its
+    `module:attribute`, `enabled`, and its settings.
+  - Only modules under `vienna_daily.plugins.` may be named. There is no auto-discovery.
+  - New plugins default to `enabled: false` (item 6, feature flags).
+- **`load_plugins(config) -> Registry` runs once at start-up and fails fast.** For every
+  enabled entry it checks:
   - the module imports;
   - the object has every Protocol member;
-  - `plugin_api` matches;
-  - the settings validate against `settings_model`.
+  - the interface version matches;
+  - the settings validate.
 
   The pipeline asks the registry by kind and name (`registry.publisher("youtube")`) and never
   imports a plugin module itself.
-- **New plugins default to `enabled: false`** (item 6, feature flags).
+- **Shared conformance tests per kind** (`tests/plugins/test_conformance_<kind>.py`):
+  - They are parametrized automatically over every plugin registered in
+    `config/plugins.yaml`, plus the test dummy.
+  - A new plugin is tested without writing new conformance tests.
+  - A dummy plugin under `tests/` registers through a test `plugins.yaml` with no change to
+    core code.
+- **Publisher contract: publishing is idempotent.**
+  - Core, not the plugin, records every upload as (SHA-256 of the output file, platform,
+    upload id, time).
+  - The record is kept in a publish log in `data/store`, because it cannot be rebuilt.
+  - Before calling a publisher, core looks up (checksum, platform). If it is already
+    recorded, core does not upload again and reports the existing upload id.
+  - `dry_run` uploads are never recorded.
+  - Tests: a second publish of the same output to the same platform does not call the plugin;
+    the same output to another platform does.
 - **Core rules stay in core, not in plugins:**
   - The core passes `dry_run` to every publisher, and a plugin cannot turn it off.
   - Credentials come from `.env` through core.
   - Official platform APIs only.
-- **Tests:**
-  - A dummy plugin under `tests/` registers through a test `plugins.yaml` with no change to
-    core code.
-  - One shared test per Protocol runs over every plugin in the real `config/plugins.yaml`.
 
 ## Example
 
 ```yaml
-# config/plugins.yaml
+# config/render.yaml: a new format is a few lines of data, no code
+config_version: 1
+profiles:
+  shorts_9x16:
+    width: 1080
+    height: 1920
+    fps: 30
+    crop: per_shot_window      # from Stage 6
+    safe_zone: {top: 0.12, bottom: 0.20}
+    video_bitrate: 12M
+```
+
+```yaml
+# config/plugins.yaml: a code plugin
 config_version: 1
 publishers:
   youtube:
@@ -62,31 +100,27 @@ publishers:
 
 ```python
 # vienna_daily/plugins/publish/youtube.py
-class YouTubeSettings(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    privacy: Literal["private", "unlisted", "public"]
-    category_id: int
-
-
 class YouTubePublisher:  # satisfies Publisher, structurally
     name = "youtube"
-    plugin_api = 1
+    interface_version = 1
     settings_model = YouTubeSettings
 
-    def __init__(self, settings: YouTubeSettings, credentials: Credentials) -> None: ...
     def publish(self, job: PublishJob, *, dry_run: bool) -> PublishResult: ...
 ```
 
-Adding TikTok then means two changes, both reviewed in a PR: a new module
-`plugins/publish/tiktok.py` and one new entry in `plugins.yaml`. No existing module changes.
+- Adding a 4:5 feed format is one new profile in `render.yaml`.
+- Adding TikTok is a new module plus one `plugins.yaml` entry.
+
+In both cases no existing module changes. The conformance tests pick the new item up
+automatically.
 
 ## Consequences
 
-- What runs is exactly what `plugins.yaml` lists, so it is reviewable and recorded in each
-  run manifest (item 7).
-- Changing a Protocol in a breaking way bumps `plugin_api`, and every plugin is updated in the
-  same PR. Old plugins are refused, not half-supported.
-- Plugins cannot bypass `dry_run`, credentials handling or contract validation, because those
-  stay in core.
-- There is a little more structure than direct imports (a registry and one config file). We
-  accept that in exchange for "new plugin = new module + config entry".
+- What runs is exactly what `render.yaml` and `plugins.yaml` list, so it is reviewable and
+  recorded in each run manifest (item 7).
+- Most new formats need no code and no code review, only a validated config change.
+- A plugin built for another interface version is refused at start-up, never half-run.
+- The same video cannot be uploaded twice to one platform, even if a run is repeated after a
+  crash.
+- Plugins cannot bypass `dry_run`, credentials handling, contract validation or the publish
+  log, because those stay in core.
