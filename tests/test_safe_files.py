@@ -205,14 +205,14 @@ def test_a_source_changed_during_the_move_is_kept(
     tree: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Qodo #2: a write to a source while it is moved stops the move before any delete."""
-    real = safe_files._copy_exclusive
+    real = safe_files.copy_exclusive
 
     def copy_then_write(source: Path, target: Path, expected: str) -> None:
         real(source, target, expected)
         if source.name == "content.db" and tree["store"] in target.parents:
             source.write_bytes(b"a later write")
 
-    monkeypatch.setattr(safe_files, "_copy_exclusive", copy_then_write)
+    monkeypatch.setattr(safe_files, "copy_exclusive", copy_then_write)
     with pytest.raises(SafeFilesError, match="changed during the move"):
         move_verified(moves(tree), tree["root"], tree["out"], "m", CLOCK)
     assert (tree["work"] / "content.db").read_bytes() == b"a later write"

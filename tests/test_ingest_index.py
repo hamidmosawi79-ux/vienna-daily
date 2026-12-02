@@ -169,7 +169,9 @@ def test_old_database_gets_the_proxy_status_columns(tmp_path: Path) -> None:
             " VALUES ('p', 'a.mp4', 1, 2, 'fp', 'error', 'bad', 't')"
         )
     conn.close()
-    with ClipIndex(db) as index:
+    with pytest.raises(IngestError, match="no backup folder was given; nothing was changed"):
+        ClipIndex(db)
+    with ClipIndex(db, tmp_path / "backups") as index:
         record = index.get("p")
         assert record is not None
         assert (record.name, record.error, record.proxy_status, record.proxy_reason) == (
@@ -182,6 +184,14 @@ def test_old_database_gets_the_proxy_status_columns(tmp_path: Path) -> None:
         assert index.get("p") == replace(
             record, proxy_status="skipped", proxy_reason="not indexed: bad"
         )
+    backups = list((tmp_path / "backups").iterdir())
+    assert [b.name.startswith("clips-v0-") for b in backups] == [True]
+    with sqlite3.connect(backups[0] / "clips.db") as old_copy:  # the backup is the old schema
+        columns = [row[1] for row in old_copy.execute("PRAGMA table_info(clips)")]
+    old_copy.close()
+    assert "proxy_status" not in columns
+    with ClipIndex(db):  # version 1 now: no backup folder needed
+        pass
 
 
 def test_set_proxy_status_validates(tmp_path: Path) -> None:

@@ -44,7 +44,7 @@ def _inside(path: Path, folder: Path) -> bool:
     return path == folder or folder in path.parents
 
 
-def _copy_exclusive(source: Path, target: Path, expected: str) -> None:
+def copy_exclusive(source: Path, target: Path, expected: str) -> None:
     """Create `target` exclusively (fails if anything, even a dangling symlink, is there),
     copy `source` into it and verify the checksum. On any failure after the target was
     created, the target is removed (it belongs to this operation)."""
@@ -96,7 +96,7 @@ def backup_files(
         for path in files:
             relative = path.resolve().relative_to(root.resolve()).as_posix()
             digest = sha256(path)
-            _copy_exclusive(path, staging / relative, digest)
+            copy_exclusive(path, staging / relative, digest)
             sums[relative] = digest
         (staging / SUMS_FILE).write_text(
             "".join(f"{digest}  {name}\n" for name, digest in sorted(sums.items())),
@@ -147,7 +147,7 @@ def move_verified(
     try:
         for source, target in moves:
             digest = backup.sums[source.resolve().relative_to(root.resolve()).as_posix()]
-            _copy_exclusive(source, target, digest)
+            copy_exclusive(source, target, digest)
             copied.append((source, target, digest))
     except (OSError, SafeFilesError) as exc:
         raise undo(str(exc), exc) from exc

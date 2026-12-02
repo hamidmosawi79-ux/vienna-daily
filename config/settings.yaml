@@ -7,6 +7,8 @@ paths:                     # relative -> resolved against the project root; abso
   work_dir: data/work      # REBUILDABLE only (clips.db, proxies): safe to delete and rebuild
   store_dir: data/store    # PRECIOUS, cannot be rebuilt (content.db, approved facts, content/)
   output_dir: data/output  # finished outputs (previews, videos)
+  # backup_dir: optional; default <project>-backups next to the project (D:\ViennaDaily-backups).
+  # Backups before database migrations and data moves. Must be outside the project.
   # Source footage is not set here: each stage reads its own input folder (config/ingest.yaml).
 
 # Nothing is published unless this is explicitly set to false.

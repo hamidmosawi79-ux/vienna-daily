@@ -12,6 +12,13 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
+from vienna_daily.core.migrations import (
+    Database,
+    MigrationError,
+    load_migrations,
+    migrate,
+)
+
 # Very common English words carry no meaning for "is this the same fact?" and would inflate
 # the overlap between any two sentences, so they are left out of the word sets.
 STOPWORDS = frozenset(
@@ -48,52 +55,26 @@ STOPWORDS = frozenset(
 )
 _WORD = re.compile(r"\w+", re.UNICODE)
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS facts (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    date TEXT NOT NULL UNIQUE,
-    topic TEXT NOT NULL,
-    english TEXT NOT NULL,
-    persian TEXT NOT NULL,
-    sources TEXT NOT NULL,
-    status TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    research_answer TEXT NOT NULL DEFAULT '',
-    verification TEXT NOT NULL DEFAULT 'null',
-    approved_at TEXT NOT NULL DEFAULT '',
-    rejected_at TEXT NOT NULL DEFAULT ''
-)
-"""
-# Columns added after the first schema: (name, definition). Older databases get them on open.
-_ADDED_COLUMNS = (
-    ("research_answer", "TEXT NOT NULL DEFAULT ''"),
-    ("verification", "TEXT NOT NULL DEFAULT 'null'"),
-    ("approved_at", "TEXT NOT NULL DEFAULT ''"),
-    ("rejected_at", "TEXT NOT NULL DEFAULT ''"),
+# Schema: numbered SQL files in vienna_daily/content/migrations (docs/adr/0003).
+DATABASE = Database(
+    "content.db",
+    load_migrations("vienna_daily.content"),
+    # Columns that code before migrations added on open; used only to adopt such databases.
+    legacy_columns={
+        "facts": (
+            ("research_answer", "TEXT NOT NULL DEFAULT ''"),
+            ("verification", "TEXT NOT NULL DEFAULT 'null'"),
+            ("approved_at", "TEXT NOT NULL DEFAULT ''"),
+            ("rejected_at", "TEXT NOT NULL DEFAULT ''"),
+        )
+    },
+    auto_migrate=False,  # precious data: migrate only via migrate_db --apply
 )
 # Every column of a fact row except its id, in table order.
 _FACT_COLUMNS = (
     "date, topic, english, persian, sources, status, created_at, "
     "research_answer, verification, approved_at, rejected_at"
 )
-# Rejected facts that were replaced by a new draft for the same date (audit trail).
-_HISTORY_SCHEMA = """
-CREATE TABLE IF NOT EXISTS facts_history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    date TEXT NOT NULL,
-    topic TEXT NOT NULL,
-    english TEXT NOT NULL,
-    persian TEXT NOT NULL,
-    sources TEXT NOT NULL,
-    status TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    research_answer TEXT NOT NULL,
-    verification TEXT NOT NULL,
-    approved_at TEXT NOT NULL,
-    rejected_at TEXT NOT NULL,
-    replaced_at TEXT NOT NULL
-)
-"""
 
 
 class StoreError(Exception):
@@ -167,13 +148,13 @@ class FactStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self.db_path)
         self._conn.row_factory = sqlite3.Row
-        with self._conn:
-            self._conn.execute(_SCHEMA)
-            present = {row["name"] for row in self._conn.execute("PRAGMA table_info(facts)")}
-            for name, definition in _ADDED_COLUMNS:
-                if name not in present:  # database created by an older version
-                    self._conn.execute(f"ALTER TABLE facts ADD COLUMN {name} {definition}")
-            self._conn.execute(_HISTORY_SCHEMA)
+        try:
+            # content.db is precious: an older one is refused here (MigrationNeeded) and
+            # migrated only by devtools/migrate_db --apply. A new one is created at the latest.
+            migrate(self._conn, DATABASE, None)
+        except MigrationError as exc:
+            self._conn.close()
+            raise StoreError(str(exc)) from exc
 
     def __enter__(self) -> FactStore:
         return self

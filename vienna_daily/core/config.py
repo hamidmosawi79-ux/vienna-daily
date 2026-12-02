@@ -37,6 +37,9 @@ class Config:
     output_dir: Path  # finished outputs (previews, videos)
     timezone: str
     dry_run: bool = True
+    # Backups before database migrations and data moves; always outside the project.
+    # None (only in hand-made configs, e.g. tests): migrating an existing database is refused.
+    backup_dir: Path | None = None
     # Secrets from .env: read-only, and excluded from repr so they never reach logs or tracebacks.
     secrets: Mapping[str, str] = field(default_factory=_empty_secrets, repr=False)
 
@@ -50,6 +53,7 @@ class Config:
 
 TOP_KEYS = ("paths", "dry_run", "timezone")
 PATH_KEYS = ("data_dir", "work_dir", "store_dir", "output_dir")
+OPTIONAL_PATH_KEYS = ("backup_dir",)  # default: <project>-backups next to the project
 
 
 SEPARATE_KEYS = ("work_dir", "store_dir", "output_dir")
@@ -67,6 +71,24 @@ def _check_separate(folders: Mapping[str, Path]) -> None:
                     f"'paths.{first}' ({a}) and 'paths.{second}' ({b}) must be separate folders "
                     "(neither inside the other): the store holds data that cannot be rebuilt"
                 )
+
+
+def _backup_dir(project_root: Path, value: Any) -> Path:
+    """paths.backup_dir, or <project>-backups next to the project. Must be outside the
+    project: a backup inside it would be deleted or moved together with it."""
+    if value is None:
+        folder = project_root.parent / f"{project_root.name}-backups"
+    elif not isinstance(value, str) or not value.strip():
+        raise ConfigError(
+            f"Setting 'paths.backup_dir' in settings.yaml must be a path, got {value!r}"
+        )
+    else:
+        folder = _resolve_path(project_root, value)
+    # Checked for the default too: a link at the default place could point into the project.
+    real, root = folder.resolve(), project_root.resolve()
+    if real == root or root in real.parents:
+        raise ConfigError(f"'paths.backup_dir' ({folder}) must be outside the project ({root})")
+    return folder
 
 
 def _require(settings: Mapping[str, Any], dotted_key: str) -> Any:
@@ -119,7 +141,7 @@ def load_config(
     paths = _require(settings, "paths")
     if not isinstance(paths, Mapping):
         raise ConfigError("Setting 'paths' in settings.yaml must be a mapping")
-    check_keys(paths, PATH_KEYS, "paths.", ConfigError, "settings.yaml")
+    check_keys(paths, PATH_KEYS + OPTIONAL_PATH_KEYS, "paths.", ConfigError, "settings.yaml")
 
     project_root = settings_path.parent.parent.resolve()
     folders = {}
@@ -131,6 +153,7 @@ def load_config(
             )
         folders[key] = _resolve_path(project_root, value)
     _check_separate(folders)
+    backup_dir = _backup_dir(project_root, paths.get("backup_dir"))
     timezone = _validate_timezone(_require(settings, "timezone"))
 
     dry_run = settings.get("dry_run", True)
@@ -147,5 +170,6 @@ def load_config(
         output_dir=folders["output_dir"],
         timezone=timezone,
         dry_run=dry_run,
+        backup_dir=backup_dir,
         secrets=_load_secrets(env_path),
     )

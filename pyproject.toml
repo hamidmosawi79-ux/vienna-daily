@@ -32,6 +32,9 @@ dev = [
 [tool.setuptools.packages.find]
 include = ["vienna_daily*"]
 
+[tool.setuptools.package-data]
+"*" = ["*.sql"]  # numbered database migrations (docs/adr/0003)
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Live tests call real APIs and are never run by default or in CI: `pytest -m live` runs them.

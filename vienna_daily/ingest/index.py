@@ -20,6 +20,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any
 
+from vienna_daily.core.migrations import Database, MigrationError, load_migrations, migrate
 from vienna_daily.ingest.errors import IngestError, ProbeError
 from vienna_daily.ingest.probe import MediaInfo
 
@@ -34,43 +35,17 @@ INTERRUPTED_PROBE = "interrupted while probing"
 
 log = logging.getLogger("vienna_daily.ingest.index")
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS clips (
-    path TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    size INTEGER NOT NULL,
-    mtime_ns INTEGER NOT NULL,
-    fingerprint TEXT NOT NULL,
-    duration REAL,
-    width INTEGER,
-    height INTEGER,
-    fps REAL,
-    codec TEXT,
-    pix_fmt TEXT,
-    bit_depth INTEGER,
-    color_transfer TEXT,
-    color_primaries TEXT,
-    rotation INTEGER,
-    has_audio INTEGER,
-    creation_time TEXT,
-    is_10bit INTEGER,
-    is_hdr INTEGER,
-    is_4k INTEGER,
-    status TEXT NOT NULL,
-    error TEXT NOT NULL DEFAULT '',
-    indexed_at TEXT NOT NULL,
-    proxy_path TEXT NOT NULL DEFAULT '',
-    proxy_bytes INTEGER NOT NULL DEFAULT 0,
-    proxy_status TEXT NOT NULL DEFAULT '',
-    proxy_reason TEXT NOT NULL DEFAULT ''
-)
-"""
-
-# Columns added after the first schema: (name, definition). Older databases get them
-# on open. (Stage 5.5 replaces this with numbered migrations.)
-_ADDED_COLUMNS = (
-    ("proxy_status", "TEXT NOT NULL DEFAULT ''"),
-    ("proxy_reason", "TEXT NOT NULL DEFAULT ''"),
+# Schema: numbered SQL files in vienna_daily/ingest/migrations (docs/adr/0003).
+DATABASE = Database(
+    "clips.db",
+    load_migrations("vienna_daily.ingest"),
+    # Columns that code before migrations added on open; used only to adopt such databases.
+    legacy_columns={
+        "clips": (
+            ("proxy_status", "TEXT NOT NULL DEFAULT ''"),
+            ("proxy_reason", "TEXT NOT NULL DEFAULT ''"),
+        )
+    },
 )
 
 
@@ -146,17 +121,16 @@ def _to_record(row: sqlite3.Row) -> ClipRecord:
 
 
 class ClipIndex:
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, backup_dir: Path | None = None) -> None:
         self.db_path = db_path
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(db_path)
         self._conn.row_factory = sqlite3.Row
-        with self._conn:
-            self._conn.execute(_SCHEMA)
-            present = {row["name"] for row in self._conn.execute("PRAGMA table_info(clips)")}
-            for name, definition in _ADDED_COLUMNS:
-                if name not in present:  # database created by an older version
-                    self._conn.execute(f"ALTER TABLE clips ADD COLUMN {name} {definition}")
+        try:
+            migrate(self._conn, DATABASE, backup_dir)
+        except MigrationError as exc:
+            self._conn.close()
+            raise IngestError(str(exc)) from exc
 
     def __enter__(self) -> ClipIndex:
         return self

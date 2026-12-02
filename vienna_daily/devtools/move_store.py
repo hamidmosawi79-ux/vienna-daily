@@ -51,7 +51,8 @@ def check_database_closed(work_dir: Path) -> None:
     db = work_dir / DB
     if not db.is_file():
         return
-    connection = sqlite3.connect(f"file:{db.as_posix()}?mode=rw", uri=True, timeout=0)
+    uri = f"{db.resolve().as_uri()}?mode=rw"  # percent-encoded: '?' or '#' in folder names
+    connection = sqlite3.connect(uri, uri=True, timeout=0)
     try:
         connection.execute("BEGIN EXCLUSIVE")
         connection.rollback()
@@ -83,16 +84,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--backup-root",
         type=Path,
-        help="folder for the backup (default: <project>-backups next to the project)",
+        help="folder for the backup (default: paths.backup_dir in settings.yaml)",
     )
     args = parser.parse_args(argv)
     try:
-        paths = build_paths(load_config(), create=False)
+        config = load_config()
+        paths = build_paths(config, create=False)
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     root = paths.project_root
-    backup_root = args.backup_root or root.parent / f"{root.name}-backups"
+    backup_root = args.backup_root or config.backup_dir or root.parent / f"{root.name}-backups"
     moves = plan_moves(paths)
     for source, target in moves:
         print(f"{'move' if args.apply else 'would move'}  {source}  ->  {target}")

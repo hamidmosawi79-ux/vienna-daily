@@ -214,6 +214,30 @@ def test_path_settings_must_be_text(tmp_path: Path, value: str) -> None:
         load_config(write_settings(tmp_path, body))
 
 
+def test_backup_dir_defaults_next_to_the_project(project: Path) -> None:
+    config = load_config(settings_of(project))
+    assert config.backup_dir == project.resolve().parent / f"{project.name}-backups"
+
+
+def test_backup_dir_can_be_set(project: Path, tmp_path: Path) -> None:
+    settings = settings_of(project)
+    text = settings.read_text(encoding="utf-8")
+    elsewhere = (tmp_path.parent / "elsewhere-backups").as_posix()
+    settings.write_text(text.replace("paths:\n", f"paths:\n  backup_dir: '{elsewhere}'\n"))
+    assert load_config(settings).backup_dir == Path(elsewhere)
+
+
+@pytest.mark.parametrize(
+    ("value", "message"), [("data/bk", "outside the project"), ("5", "must be a path")]
+)
+def test_backup_dir_must_be_outside_the_project(project: Path, value: str, message: str) -> None:
+    settings = settings_of(project)
+    text = settings.read_text(encoding="utf-8")
+    settings.write_text(text.replace("paths:\n", f"paths:\n  backup_dir: {value}\n"))
+    with pytest.raises(ConfigError, match=message):
+        load_config(settings)
+
+
 def test_version_0_settings_are_migrated(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """A pre-5.5 settings.yaml (no config_version, with raw_dir) still loads: raw_dir is
     dropped and work, store and output are placed under data_dir."""
@@ -357,3 +381,22 @@ def test_setup_logging_twice_does_not_duplicate_handlers(tmp_path: Path) -> None
     logger.info("once")
     close_handlers(logger)
     assert log_file.read_text(encoding="utf-8").count("once") == 1
+
+
+def test_a_default_backup_dir_linking_into_the_project_is_refused(project: Path) -> None:
+    """Qodo #2 on PR #6: the default sibling folder is checked too."""
+    inside = project / "data" / "bk"
+    inside.mkdir(parents=True)
+    link = project.resolve().parent / f"{project.name}-backups"
+    try:
+        link.symlink_to(inside, target_is_directory=True)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+        made = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(inside)], capture_output=True, check=False
+        )
+        if made.returncode:
+            pytest.skip("cannot make a junction here")
+    with pytest.raises(ConfigError, match="outside the project"):
+        load_config(settings_of(project))
