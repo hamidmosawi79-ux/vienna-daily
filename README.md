@@ -10,6 +10,7 @@ It runs in `dry_run` mode by default, so nothing is published unless that is tur
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -c requirements.lock -e ".[dev]"
 .\.venv\Scripts\python.exe -m pre_commit install
+.\.venv\Scripts\python.exe -m vienna_daily.devtools.pre_push_guard --install
 copy .env.example .env   # then fill in values
 ```
 
@@ -30,5 +31,8 @@ After changing dependencies in `pyproject.toml`, reinstall without the lock and 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest
 ```
+
+Changes reach `main` only through pull requests with green CI: see `CONTRIBUTING.md`.
+Releases are listed in `CHANGELOG.md`.
 
 Settings live in `config/settings.yaml`; secrets in `.env`. Progress is tracked in `STATUS.md`.

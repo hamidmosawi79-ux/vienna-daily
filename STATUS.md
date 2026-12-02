@@ -90,12 +90,23 @@ their own git worktree and log the commit SHA.
     edit in the middle of a file with its mtime restored is not detected (head + tail
     fingerprint).
 
+- Stage 5.5 item 9a (PR #2): PRs only (pre-push guard that checks every ref, installed as
+  a standalone copy; CONTRIBUTING.md), CHANGELOG.md (Keep a Changelog), and
+  vienna_daily.devtools.run_detached for long jobs (WMI start outside the session, sleep
+  blocked, empty stdin, no inherited GIT_* variables, UTF-8 log with the commit SHA).
+  - Incident while building it (2026-12-02 10:11): a test's `git init` ran inside the
+    commit hook with the hook's GIT_DIR / GIT_INDEX_FILE, staged a test file into the real
+    index and set core.bare=true in .git/config. Found and repaired 13:42 (unstaged; core.bare
+    set back to false); refs, reflogs and fsck were clean, no commit was affected. Fixed in
+    code: tests and run_detached strip every GIT_* variable (test included).
+
 ## Next
-- Merge PR #1 (Stage 5), then PR #2 (5.5 item 9a), tag v0.1.0.
+- Tag v0.1.0 (main after PR #2), then wait for the lead's go.
 - Stage 5.5: foundation hardening (docs/PLAN.md), waits for the lead's go.
-- Own item, merged BEFORE Stage 6: replace the proxy's wall-clock ffmpeg timeout with a stall
-  timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in config), with
-  tests. Why: Windows counted 2 h of sleep and failed a healthy 0010 encode.
+- Stage 5.6 (own item, docs/PLAN.md), merged BEFORE Stage 6: replace the proxy's wall-clock
+  ffmpeg timeout with a stall timeout from `ffmpeg -progress` (fail only if no progress for
+  N minutes, N in config), with tests. Why: Windows counted 2 h of sleep and failed a
+  healthy 0010 encode.
 - Recorded for later: (a) proxy performance PR after v0.1.0: measure x realtime per clip,
   try hardware decode (d3d11va / qsv / cuda, auto-detected, CPU fallback) and 30 fps proxies
   (fps filter; shot selection does not need 120 fps), encode time before/after for each.

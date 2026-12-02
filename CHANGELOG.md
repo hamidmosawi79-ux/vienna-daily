@@ -1,0 +1,50 @@
+# Changelog
+
+All notable changes to this project are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Every release has a git tag `vX.Y.Z`.
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-02
+
+Baseline release and first rollback point: Stages 0–5. Nothing is published (`dry_run: true`).
+
+### Added
+
+- **Stage 0:** project plan approved (now `docs/PLAN.md`).
+- **Stage 1:** repository skeleton and core: typed read-only config (`config/settings.yaml` +
+  `.env`), logging, project paths, `dry_run` defaulting to true.
+- **Stage 1-c:** quality gates: ruff, mypy (strict), pytest with coverage ≥ 90%, pre-commit
+  hooks with secret scanning, CI on Windows, `requirements.lock`.
+- **Stage 1-d:** project moved to the SSD (`D:\ViennaDaily`).
+- **Stage 2:** inventory of the old project (`docs/old_project_inventory.md`).
+- **Stage 3 / 3-b:** brand assets and the bilingual (English + Persian, RTL) overlay.
+- **Stage 4:** Daily Fact content: grounded Gemini research, styled bilingual writing, fact
+  store and CLI.
+- **Stage 4.1:** fact verification gate (a separate grounded call must answer SUPPORTED).
+- **Stage 4.2:** Persian must contain exactly the English numbers; non-draft facts are never
+  replaced.
+- **Stage 4.3:** audit trail in the fact database; rejected attempts are logged; per-model
+  thinking level.
+- **Stage 4.4:** content safety rules and the human approval gate (`--approve` / `--reject`);
+  later stages may use approved facts only.
+- **Stage 4.5:** number and ranking rule fixes.
+- **Stage 5:** read-only ingest of source footage into `data/work/clips.db` and 540p proxies,
+  with per-clip proxy status (ok / failed / skipped + reason), a summary and non-zero exit
+  on any failure (`--allow-partial`), a single source path in `config/ingest.yaml`, clips
+  that leave the source kept as `missing` (`--prune` deletes), an empty or missing source
+  refused, and the git SHA printed and logged on every run.
+- Pull requests only: `CONTRIBUTING.md` and a local pre-push hook that refuses pushes to `main`.
+- `vienna_daily.devtools.run_detached`: long jobs run in their own git worktree, detached from
+  the session (WMI), with sleep blocked and a UTF-8 log that records the commit SHA.
+
+### Fixed
+
+- **Stage 5:** a proxy run stopped mid-encode no longer leaves a half-written
+  `.partial.mp4` behind and is recorded as failed in `clips.db`.
+- **Stage 5:** the logged code version ignores `GIT_*` variables inherited from a git hook
+  (it reported the wrong repository's commit; PR #3).
+
+[Unreleased]: https://github.com/hamidmosawi77-max/vienna-daily/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hamidmosawi77-max/vienna-daily/releases/tag/v0.1.0
