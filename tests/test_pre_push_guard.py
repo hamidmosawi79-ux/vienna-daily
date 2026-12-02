@@ -51,12 +51,32 @@ def test_reads_stdin_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     assert main([]) == 1
 
 
-def test_install_writes_an_lf_hook(tmp_path: Path) -> None:
+def test_install_writes_an_lf_hook_and_a_standalone_copy(tmp_path: Path) -> None:
     hook = install(tmp_path / "hooks")
     assert hook == tmp_path / "hooks" / "pre-push"
     data = hook.read_bytes()
     assert data == HOOK.encode() and b"\r\n" not in data
-    assert b"-m vienna_daily.devtools.pre_push_guard" in data
+    assert b'"$(dirname "$0")/pre_push_guard.py"' in data
+    copy = tmp_path / "hooks" / "pre_push_guard.py"
+    assert copy.read_bytes() == Path(pre_push_guard.__file__).read_bytes()
+
+
+@pytest.mark.parametrize(("remote_ref", "code"), [("refs/heads/main", 1), ("refs/heads/x", 0)])
+def test_installed_copy_runs_without_the_package(
+    tmp_path: Path, remote_ref: str, code: int
+) -> None:
+    """The copy must work on branches that do not contain vienna_daily.devtools."""
+    install(tmp_path)
+    result = subprocess.run(
+        [sys.executable, "-I", str(tmp_path / "pre_push_guard.py"), "origin", "url"],
+        input=_line(remote_ref),
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == code, result.stderr
 
 
 def test_install_command(

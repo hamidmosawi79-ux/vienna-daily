@@ -12,23 +12,29 @@ Tags and feature branches are allowed.
 Install once per clone (run from the project root):
 
     .venv\\Scripts\\python.exe -m vienna_daily.devtools.pre_push_guard --install
+
+--install copies this file (standard library only) next to the hook, so the guard works the
+same on every branch, including branches that do not contain this module.
 """
 
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 PROTECTED = ("refs/heads/main",)
+GUARD_COPY = "pre_push_guard.py"
 
-# Git for Windows runs hooks with its own sh; `exec` hands stdin (the ref lines) to Python.
-HOOK = """#!/bin/sh
+# Git for Windows runs hooks with its own sh from the repository root; `exec` hands stdin
+# (the ref lines) to Python. A missing venv or copy makes the push fail (fail closed).
+HOOK = f"""#!/bin/sh
 # Installed by: python -m vienna_daily.devtools.pre_push_guard --install
 # Blocks pushes to main (PRs only, see CONTRIBUTING.md). Never bypass with --no-verify.
-exec ./.venv/Scripts/python.exe -m vienna_daily.devtools.pre_push_guard "$@"
+exec ./.venv/Scripts/python.exe "$(dirname "$0")/{GUARD_COPY}" "$@"
 """
 
 
@@ -57,8 +63,11 @@ def hooks_dir() -> Path:
 
 
 def install(target: Path) -> Path:
-    """Write the pre-push hook into `target` (a hooks folder). Returns the hook path."""
+    """Write the pre-push hook and a copy of this guard into `target` (a hooks folder).
+
+    Returns the hook path."""
     target.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(Path(__file__), target / GUARD_COPY)
     hook = target / "pre-push"
     hook.write_text(HOOK, encoding="utf-8", newline="\n")
     hook.chmod(0o755)
