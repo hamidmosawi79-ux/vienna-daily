@@ -62,7 +62,7 @@ created by the code.
 
 ## Change a database schema
 
-Schemas are numbered SQL files (docs/adr/0003): `vienna_daily/content/migrations/` for
+Schemas are numbered SQL files (docs/adr/0003, amended by 0006): `vienna_daily/content/migrations/` for
 `content.db`, `vienna_daily/ingest/migrations/` for `clips.db`. Never edit an existing file.
 
 1. Add the next file, e.g. `0002_add_scene_count.sql` (plain SQL; no BEGIN/COMMIT, the runner

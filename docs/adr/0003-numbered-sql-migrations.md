@@ -1,6 +1,6 @@
 # 0003. Database schema changes are numbered SQL migrations
 
-- Status: Accepted (lead decision, 2026-12-02); implemented in Stage 5.5 item 4
+- Status: Superseded by [0006](0006-store-databases-migrate-only-on-request.md) (store databases no longer migrate on open); implemented in Stage 5.5 item 4
 - Date: 2026-12-02
 
 ## Context
