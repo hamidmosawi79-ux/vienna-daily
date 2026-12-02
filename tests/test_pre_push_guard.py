@@ -10,7 +10,14 @@ from pathlib import Path
 import pytest
 
 from vienna_daily.devtools import pre_push_guard
-from vienna_daily.devtools.pre_push_guard import HOOK, blocked_refs, install, main
+from vienna_daily.devtools.pre_push_guard import (
+    HOOK,
+    MARKER,
+    InstallError,
+    blocked_refs,
+    install,
+    main,
+)
 
 SHA = "1" * 40
 ZERO = "0" * 40
@@ -77,6 +84,26 @@ def test_installed_copy_runs_without_the_package(
         check=False,
     )
     assert result.returncode == code, result.stderr
+
+
+def test_install_never_replaces_a_foreign_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    foreign = tmp_path / "pre-push"
+    foreign.write_text("#!/bin/sh\nrun-other-checks\n", encoding="utf-8")
+    with pytest.raises(InstallError, match="was not installed by this guard"):
+        install(tmp_path)
+    assert foreign.read_text(encoding="utf-8") == "#!/bin/sh\nrun-other-checks\n"
+    assert not (tmp_path / "pre_push_guard.py").exists()
+    monkeypatch.setattr(pre_push_guard, "hooks_dir", lambda: tmp_path)
+    assert main(["--install"]) == 1
+    assert "Nothing was changed" in capsys.readouterr().err
+
+
+def test_reinstall_over_its_own_hook(tmp_path: Path) -> None:
+    install(tmp_path)
+    (tmp_path / "pre-push").write_text(MARKER + "\nold version\n", encoding="utf-8")
+    assert install(tmp_path).read_text(encoding="utf-8") == HOOK
 
 
 def test_install_command(

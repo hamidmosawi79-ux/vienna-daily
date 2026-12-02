@@ -31,11 +31,16 @@ GUARD_COPY = "pre_push_guard.py"
 
 # Git for Windows runs hooks with its own sh from the repository root; `exec` hands stdin
 # (the ref lines) to Python. A missing venv or copy makes the push fail (fail closed).
+MARKER = "# Installed by: python -m vienna_daily.devtools.pre_push_guard --install"
 HOOK = f"""#!/bin/sh
-# Installed by: python -m vienna_daily.devtools.pre_push_guard --install
+{MARKER}
 # Blocks pushes to main (PRs only, see CONTRIBUTING.md). Never bypass with --no-verify.
 exec ./.venv/Scripts/python.exe "$(dirname "$0")/{GUARD_COPY}" "$@"
 """
+
+
+class InstallError(Exception):
+    """The hook cannot be installed without dropping an existing pre-push hook."""
 
 
 def blocked_refs(lines: Iterable[str]) -> list[str]:
@@ -65,10 +70,20 @@ def hooks_dir() -> Path:
 def install(target: Path) -> Path:
     """Write the pre-push hook and a copy of this guard into `target` (a hooks folder).
 
-    Returns the hook path."""
+    Returns the hook path. Refuses (InstallError) to replace a pre-push hook it did not
+    install, so no other push-time check is silently dropped."""
+    hook = target / "pre-push"
+    if hook.exists():
+        current = hook.read_text(encoding="utf-8", errors="replace")
+        if MARKER not in current:
+            raise InstallError(
+                f"{hook} already exists and was not installed by this guard. Nothing was "
+                "changed. Combine them by hand: keep your hook and add this line at its start "
+                f'(it reads the same stdin): ./.venv/Scripts/python.exe "$(dirname "$0")/'
+                f'{GUARD_COPY}" "$@" || exit 1 -- or move your hook away and install again.'
+            )
     target.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(Path(__file__), target / GUARD_COPY)
-    hook = target / "pre-push"
     hook.write_text(HOOK, encoding="utf-8", newline="\n")
     hook.chmod(0o755)
     return hook
@@ -85,7 +100,11 @@ def main(argv: Sequence[str] | None = None, stdin: Iterable[str] | None = None) 
     args = parser.parse_args(argv)
 
     if args.install:
-        print(f"Installed {install(hooks_dir())}")
+        try:
+            print(f"Installed {install(hooks_dir())}")
+        except InstallError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         return 0
 
     blocked = blocked_refs(stdin if stdin is not None else sys.stdin)
