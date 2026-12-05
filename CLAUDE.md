@@ -13,6 +13,7 @@
 12. On this machine Windows Smart App Control blocks unsigned .exe launchers.
     Always run tools as `.venv\Scripts\python.exe -m <tool>`. Never disable Smart App Control.
 13. The project lives at D:\ViennaDaily. Never move or copy it elsewhere unless a stage says so.
+14. Read logs only with `tail -n 200` or `grep`, never the whole file.
 
 # Project map (reference; the rules above take precedence)
 - `vienna_daily/`: pipeline package: ingest, scenes, edit, overlay, content, review, publish,
@@ -22,6 +23,8 @@
   `data/output`: renders. Raw footage is outside the repo (config/ingest.yaml), read only.
 - Commands (PowerShell, from the repo root):
   - Install: `.venv\Scripts\python.exe -m pip install -c requirements.lock -e ".[dev]"`
+  - Install hooks (once per clone): `.venv\Scripts\python.exe -m pre_commit install` and
+    `.venv\Scripts\python.exe -m vienna_daily.devtools.pre_push_guard --install`
   - Test: `.venv\Scripts\python.exe -m pytest`
   - Lint/format: `.venv\Scripts\python.exe -m ruff check .` and `... -m ruff format .`
   - Types: `.venv\Scripts\python.exe -m mypy`
