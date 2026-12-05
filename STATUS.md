@@ -157,6 +157,12 @@ their own git worktree and log the commit SHA.
   (tests/conftest.py guard), recorded Gemini responses (devtools/record_gemini, replayed in
   tests), and `python -m vienna_daily.devtools.doctor` (read-only machine check; first run on
   this PC: 14 checks OK). Platforms are left to item 2 (publisher plugins).
+- Stage 5.5 item 2a: plugin registry (docs/adr/0005). Protocols with interface versions
+  (vienna_daily/plugins/protocols.py), config/plugins.yaml loaded and checked at start-up
+  (registry.py, fails fast), built-in plugins gemini_daily (fact source) and default
+  (overlay); daily_fact uses them with unchanged behaviour. New contract OverlayText.
+  Conformance tests per kind plus a test dummy. Item 2b (render profiles, publish contracts,
+  publish log in data/store/publish.db) follows.
 - Repo moved (2026-12-05): primary repo github.com/hamidmosawi79-ux/vienna-daily (every
   branch and the v0.1.0 tag, SHAs verified). The old repo hamidmosawi77-max/vienna-daily is
   kept read-only (remote old-origin; PRs #1-#14 stay there) until the lead archives it.
@@ -164,7 +170,7 @@ their own git worktree and log the commit SHA.
   protection is still unavailable (free plan, HTTP 403): the local pre-push guard stays.
 
 ## Next
-- Stage 5.5, in order, one PR each (items 1 and 5 done): 2 -> 6 -> 7 -> 8 -> 9b;
+- Stage 5.5, in order, one PR each (items 1 and 5 done, 2a done): 2b -> 6 -> 7 -> 8 -> 9b;
   checkpoint C: report, CHANGELOG, tag v0.2.0.
 - Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
   a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in

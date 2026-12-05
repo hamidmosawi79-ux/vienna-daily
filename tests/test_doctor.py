@@ -19,6 +19,7 @@ from vienna_daily.core.migrations import Database
 from vienna_daily.devtools import doctor
 from vienna_daily.ingest.errors import IngestConfigError
 from vienna_daily.ingest.index import DATABASE as CLIPS_DB
+from vienna_daily.plugins.registry import PluginError, Registry
 
 GB = 1024**3
 
@@ -64,6 +65,7 @@ def run(tmp_path: Path, **overrides: Any) -> list[doctor.Check]:
         "load": lambda: config,
         "load_source": lambda: source,
         "load_content": lambda: None,
+        "load_registry": lambda: Registry({}, {"fact_source": "dummy"}),
         "run": version_run,
         "free_bytes": lambda _: 100 * GB,
     }
@@ -204,3 +206,16 @@ def test_main_prints_and_sets_the_exit_code(
 def test_free_bytes_reads_the_real_drive(tmp_path: Path) -> None:
     assert doctor._free_bytes(tmp_path) > 0
     assert doctor._existing(tmp_path / "not" / "yet") == tmp_path
+
+
+def test_plugins_yaml_is_checked(tmp_path: Path) -> None:
+    assert by_name(run(tmp_path))["plugins.yaml"].line() == (
+        "[  OK] plugins.yaml: loads (active: fact_source=dummy)"
+    )
+
+    def broken() -> Registry:
+        raise PluginError("plugin 'x' (fact_sources) supports interface 0, this code needs 1")
+
+    check = by_name(run(tmp_path, load_registry=broken))["plugins.yaml"]
+    assert check.status == "FAIL" and "supports interface 0" in check.detail
+    assert "active: none" in doctor.check_plugins(lambda: Registry({})).detail

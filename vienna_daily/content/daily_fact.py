@@ -59,7 +59,6 @@ from vienna_daily.content.settings import (
     ContentConfigError,
     ContentSettings,
     load_content_settings,
-    load_topics,
 )
 from vienna_daily.content.store import (
     STATUS_APPROVED,
@@ -80,6 +79,7 @@ from vienna_daily.contracts import (
     validate,
     write_fact_file,
 )
+from vienna_daily.contracts.overlay import OverlayText
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
 from vienna_daily.overlay import (
     Brand,
@@ -91,6 +91,8 @@ from vienna_daily.overlay import (
     save_png,
 )
 from vienna_daily.overlay.preview import PreviewError, extract_frame
+from vienna_daily.plugins.protocols import FactSourceContext, OverlayTemplate
+from vienna_daily.plugins.registry import PluginError, load_plugins
 
 TITLE = "VIENNA DAILY"
 # Arabic block U+0600-U+06FF (Persian letters and digits). Built from code points so that
@@ -182,12 +184,7 @@ class DailyFact:
         }
 
     def overlay_spec(self) -> OverlaySpec:
-        return OverlaySpec(
-            english=self.english,
-            persian=self.persian,
-            title=TITLE,
-            source=f"Source: {self.screen_source}",
-        )
+        return overlay_spec_of(self)
 
 
 def is_official(source: Source, official_domains: Sequence[str]) -> bool:
@@ -644,20 +641,49 @@ _ROW_FIELDS = (
 
 
 def save_fact(fact: DailyFact, content_dir: Path, store: FactStore) -> Path:
+    """save_fact_file for a fact made by DailyFactMaker."""
+    return save_fact_file(
+        validate(FactFile, fact.to_dict(), f"new fact {fact.date}"), content_dir, store
+    )
+
+
+def save_fact_file(fact_file: FactFile, content_dir: Path, store: FactStore) -> Path:
     """Store the fact as a draft row, then write <content_dir>/<date>_daily_fact.json.
 
     Both contracts are checked first, so an invalid fact changes nothing. Then the store goes
     first: if it refuses (the date's fact is protected), the JSON file of that fact is left
     untouched.
     """
-    record = fact.to_dict()
-    where = f"new fact {fact.date}"
-    fact_file = validate(FactFile, record, where)
-    row = validate(StoredFact, {key: record[key] for key in _ROW_FIELDS}, where)
+    record = fact_file.model_dump(mode="json")
+    row = validate(
+        StoredFact, {key: record[key] for key in _ROW_FIELDS}, f"new fact {fact_file.date}"
+    )
     store.add(row)
-    path = fact_path(content_dir, fact.date)
+    path = fact_path(content_dir, fact_file.date)
     write_fact_file(path, fact_file)
     return path
+
+
+def overlay_text(fact: DailyFact | FactFile) -> OverlayText:
+    """The text an overlay template draws for `fact`: both languages, the title and the
+    on-screen source line."""
+    return validate(
+        OverlayText,
+        {
+            "english": fact.english,
+            "persian": fact.persian,
+            "title": TITLE,
+            "source": f"Source: {fact.screen_source}",
+        },
+        f"overlay of {fact.date}",
+    )
+
+
+def overlay_spec_of(fact: DailyFact | FactFile) -> OverlaySpec:
+    text = overlay_text(fact)
+    return OverlaySpec(
+        english=text.english, persian=text.persian, title=text.title, source=text.source
+    )
 
 
 def approved_overlay_spec(day: str, store: FactStore, content_dir: Path) -> OverlaySpec:
@@ -667,22 +693,34 @@ def approved_overlay_spec(day: str, store: FactStore, content_dir: Path) -> Over
     fact = store.approved(day, content_dir)
     if fact is None:
         raise StoreError(f"No approved Daily Fact for {day}; only approved facts are rendered")
-    return OverlaySpec(
-        english=fact.english,
-        persian=fact.persian,
-        title=TITLE,
-        source=f"Source: {fact.screen_source}",
-    )
+    return overlay_spec_of(fact)
 
 
-def save_preview(fact: DailyFact, video: Path, at: float, out_dir: Path, brand: Brand) -> Path:
-    """Overlay the fact on one frame of `video` (read only) -> daily_fact_<date>.png."""
+def save_preview(
+    fact: DailyFact | FactFile,
+    video: Path,
+    at: float,
+    out_dir: Path,
+    brand: Brand,
+    template: OverlayTemplate | None = None,
+) -> Path:
+    """Overlay the fact on one frame of `video` (read only) -> daily_fact_<date>.png.
+    `template`: the overlay template plugin (default: the brand's own text layer)."""
     if not video.is_file():
         raise PreviewError(f"Video not found: {video}")
     if at < 0:
         raise PreviewError("--at must be 0 or more seconds")
+    canvas = (brand.canvas_width, brand.canvas_height)
+    if template is not None and template.canvas_size != canvas:
+        raise OverlayError(
+            f"Overlay template {template.name!r} draws {template.canvas_size}, "
+            f"the frame is {canvas}"
+        )
     frame = extract_frame(video, at, brand)
-    frame.alpha_composite(render_overlay(fact.overlay_spec(), brand))
+    if template is None:
+        frame.alpha_composite(render_overlay(overlay_spec_of(fact), brand))
+    else:
+        frame.alpha_composite(template.render(overlay_text(fact)))
     return save_png(frame.convert("RGB"), out_dir / f"daily_fact_{fact.date}.png")
 
 
@@ -870,6 +908,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         paths = build_paths(config)
         setup_logging(paths.log_file)
         check_old_location(paths.work_dir)
+        plugins = load_plugins()  # fails fast, before any API call
         settings = load_content_settings()
         zone = ZoneInfo(config.timezone)
         content_dir = paths.store_dir / "content"
@@ -877,40 +916,39 @@ def main(argv: Sequence[str] | None = None) -> int:
             paths.store_dir / "content.db",
             settings.repeat_similarity_threshold,
         ) as store:
+            source = plugins.fact_source(
+                FactSourceContext(config, store, lambda: datetime.now(zone))
+            )
             if args.date is None:
                 _utf8_stdout()
                 decision = "approve" if args.approve is not None else "reject"
                 day = (args.approve or args.reject).isoformat()
 
-                def recheck(fact: FactFile) -> FactFile:  # only for changed content
-                    maker = DailyFactMaker(
-                        GeminiClient.from_config(config, settings),
-                        store,
-                        settings,
-                        load_topics(),
-                        load_brand(),
-                        clock=lambda: datetime.now(zone),
-                    )
-                    return maker.recheck(fact)
-
-                review(day, decision, store, content_dir, lambda: datetime.now(zone), None, recheck)
+                # The fact source re-checks changed content only (it builds no client otherwise).
+                review(
+                    day,
+                    decision,
+                    store,
+                    content_dir,
+                    lambda: datetime.now(zone),
+                    None,
+                    source.recheck,
+                )
                 return 0
             # Refuse before any API call (no tokens spent) if this date's fact is protected.
             store.check_replaceable(args.date.isoformat())
-            brand = load_brand()
-            maker = DailyFactMaker(
-                GeminiClient.from_config(config, settings),
-                store,
-                settings,
-                load_topics(),
-                brand,
-                clock=lambda: datetime.now(zone),
-            )
-            fact = maker.make(args.date)
-            json_path = save_fact(fact, content_dir, store)
+            fact = source.make(args.date)
+            json_path = save_fact_file(fact, content_dir, store)
         print(json_path.resolve())
         if args.preview is not None:
-            png = save_preview(fact, args.preview, args.at, paths.output_dir / "preview", brand)
+            png = save_preview(
+                fact,
+                args.preview,
+                args.at,
+                paths.output_dir / "preview",
+                load_brand(),
+                plugins.overlay_template(),
+            )
             print(png.resolve())
     except (
         NoFactToday,
@@ -922,6 +960,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         PreviewError,
         StoreError,
         ContractError,
+        PluginError,
     ) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

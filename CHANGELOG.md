@@ -8,6 +8,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Plugin registry (Stage 5.5 item 2a, docs/adr/0005):
+  - `vienna_daily/plugins/protocols.py`: typed Protocols with an interface version each
+    (FactSource 1, OverlayTemplate 1). Every plugin class declares `name`,
+    `interface_version` and `settings_model` (pydantic).
+  - `config/plugins.yaml` (config_version 1) lists the plugins and the active one per kind.
+    `registry.load_plugins()` checks it at start-up and fails fast: module only under
+    `vienna_daily.plugins.`, class shape, interface version, settings. Disabled entries are
+    never imported; a new entry is off unless `enabled: true`.
+  - Built-in plugins `gemini_daily` (wraps DailyFactMaker) and `default` (the brand's
+    overlay). `daily_fact` now gets its fact source and preview overlay from the registry;
+    behaviour unchanged, and a broken plugins.yaml stops it before any API call.
+  - `doctor` checks plugins.yaml too.
+  - New contract `OverlayText` (snapshot `docs/contracts/overlay_text.v1.schema.json`).
+  - Conformance tests per kind (`tests/plugins/test_conformance_*.py`) run every entry of
+    plugins.yaml plus a test dummy that registers through a test plugins.yaml.
 - External services and `doctor` (Stage 5.5 item 5):
   - `python -m vienna_daily.devtools.doctor`: read-only machine check. It covers the config
     files, the ffmpeg/ffprobe versions, the data and source folders, free disk space

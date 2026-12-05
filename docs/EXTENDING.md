@@ -22,13 +22,33 @@ its own pull request and say so.
 
 ## Add a fact source (a different way to produce a Daily Fact)
 
-Today: the only source is the Gemini flow in `vienna_daily/content/` (research with search
-grounding, writing, grounded verification). Model names are in `config/content.yaml`.
+A fact source is a plugin (docs/adr/0005). The built-in one is `gemini_daily`
+(`vienna_daily/plugins/fact_source/gemini_daily.py`, wrapping the Gemini flow in
+`vienna_daily/content/`; model names in `config/content.yaml`). To add one:
 
-After Stage 5.5 item 2 (plugin registry): a fact source is a module implementing the
-fact-source Protocol and listed in config; adding one needs no edit to existing modules. Its
-output must pass the fact contract (item 1), and a fact still needs a person's approval
-(`FactStore.approved`) before anything renders it.
+1. Write a class in a new module under `vienna_daily/plugins/fact_source/` with the class
+   attributes `name`, `interface_version = FACT_SOURCE_INTERFACE` and `settings_model` (a
+   pydantic model; `NoSettings` if none), built as `cls(settings, context)` with a
+   `FactSourceContext` (config, fact store, clock), and the methods `make(day) -> FactFile`
+   and `recheck(fact) -> FactFile` (`vienna_daily/plugins/protocols.py`). Building it must
+   not call an API or write files (it is built for every review).
+2. Add an entry under `fact_sources:` in `config/plugins.yaml` (`enabled: false` until it is
+   ready), and to use it set `active.fact_source`.
+3. The conformance tests (`tests/plugins/test_conformance_fact_sources.py`) pick it up
+   without a new test; add tests of its own logic.
+
+No existing module changes. Its output must pass the fact contract, and a fact still needs a
+person's approval (`FactStore.approved`) before anything renders it.
+
+## Add an overlay template
+
+Same steps under `vienna_daily/plugins/overlay/` and `overlay_templates:`: the class has
+`canvas_size` and `render(OverlayText) -> Image` (a transparent RGBA layer of exactly
+`canvas_size`), built as `cls(settings)`. The built-in one is `default` (the brand's layout
+from `config/brand.yaml`). A template whose canvas is not the frame's size is refused.
+
+A plugin written for an older interface version is refused at start-up with
+"supports interface N, this code needs M: update the plugin".
 
 ## Add an output profile (a new video size or length)
 

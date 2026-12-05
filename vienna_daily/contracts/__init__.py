@@ -17,6 +17,7 @@ from vienna_daily.contracts.fact import (
     read_fact_file,
     write_fact_file,
 )
+from vienna_daily.contracts.overlay import OverlayText
 
 # Every contract model; nested ones too, so a change to them also needs a version bump.
 CONTRACTS: tuple[type[Contract], ...] = (
@@ -24,6 +25,7 @@ CONTRACTS: tuple[type[Contract], ...] = (
     FactFile,
     FactVerification,
     MediaInfo,
+    OverlayText,
     SourceRef,
     StoredFact,
 )
@@ -38,6 +40,7 @@ __all__ = [
     "FactFile",
     "FactVerification",
     "MediaInfo",
+    "OverlayText",
     "SourceRef",
     "StoredFact",
     "canonical_content",
