@@ -95,9 +95,14 @@ Core (`vienna_daily/publish/core.py`) does the rest; a plugin cannot change it:
   publish.db, and a plugin's exception is never chained into the error core raises.
 
 Publishing is at-least-once in two cases only: the process dies during the upload, or
-publish.db cannot record a success (the error then names the upload id). Run one publish
-process at a time. A publish also needs a separate approval per output and
-per platform (Stage 8).
+publish.db cannot record a success (the error then names the upload id).
+
+Only one real publish runs at a time: it holds `data/store/publish.lock` for the whole run,
+and a second run stops with "Another publish is running". A lock left by a crash is
+reported as stale and never removed automatically: check publish.db for rows in `started`
+and the platform for the upload, then delete the lock file by hand. `doctor` shows the
+lock's state. A publish also needs a separate approval per output and per platform
+(Stage 8).
 
 ## Configuration
 

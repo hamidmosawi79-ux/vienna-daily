@@ -12,7 +12,8 @@ Checks:
 - GEMINI_API_KEY is set in .env (the value is never shown);
 - no fact data is left at its old place in work_dir (content runs refuse to start then);
 - content.db, clips.db and publish.db are at the schema version this code needs
-  (publish.db is created only by the first real publish).
+  (publish.db is created only by the first real publish);
+- no stale publish lock is left from a crashed publish.
 
 Each line is OK, WARN (works, but look at it) or FAIL (a run would fail). Exit code 1 if
 any check FAILs, else 0.
@@ -44,6 +45,7 @@ from vienna_daily.ingest.index import DATABASE as CLIPS_DB
 from vienna_daily.ingest.settings import load_ingest_settings
 from vienna_daily.plugins.registry import PluginError, Registry, load_plugins
 from vienna_daily.publish.core import PublishSettings, is_real, load_publish_settings
+from vienna_daily.publish.lock import LOCK_NAME, lock_state
 from vienna_daily.publish.log import DATABASE as PUBLISH_DB
 from vienna_daily.publish.log import PublishError
 
@@ -211,6 +213,15 @@ def check_publishing(
     return [*checks, Check("OK", "publishing", "off (dry run; needs both switches)")]
 
 
+def check_publish_lock(path: Path) -> Check:
+    state = lock_state(path)
+    if state.status == "free":
+        return Check("OK", "publish lock", "free")
+    if state.status == "running":
+        return Check("WARN", "publish lock", f"a publish is running: {state.detail}")
+    return Check("FAIL", "publish lock", f"STALE: {state.detail}; check, then delete it by hand")
+
+
 def run_checks(
     min_free_gb: float,
     load: Callable[[], Config] = load_config,
@@ -250,6 +261,7 @@ def run_checks(
     checks.append(
         check_database(config.store_dir / PUBLISH_DB.name, PUBLISH_DB, "the first real publish")
     )
+    checks.append(check_publish_lock(config.store_dir / LOCK_NAME))
     return checks
 
 

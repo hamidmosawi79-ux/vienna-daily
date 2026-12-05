@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Publish lock: `data/store/publish.lock` is held for the whole real publish run. A second
+  run is refused ("Another publish is running", naming the process). A lock left by a crash
+  is reported as stale (with what to check) and never removed automatically. `doctor` shows
+  the lock state. STATUS.md lists the accepted known limits of publishing.
 - Render profiles and publish core (Stage 5.5 item 2b):
   - `config/render.yaml` (contract `RenderProfile`): `long_16x9` 1920x1080 and
     `vertical_9x16` 1080x1920; H.264 High, yuv420p, 30 fps constant, 12M (maxrate 12M,
