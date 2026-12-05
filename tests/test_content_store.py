@@ -6,10 +6,11 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from content_fakes import PERSIAN_SHORT, stored_fact
+from content_fakes import PERSIAN_SHORT, force_status, stored_fact
 
 from vienna_daily.content.store import (
     DATABASE,
+    ApprovalError,
     FactStore,
     StoreError,
     similarity,
@@ -87,15 +88,14 @@ def test_only_drafts_are_replaced(tmp_path: Path) -> None:
         store.check_replaceable("2026-12-01")  # nothing stored yet: fine
         store.add(_fact("2026-12-01", "Draft text."))
         store.check_replaceable("2026-12-01")  # a draft: fine
-        published = stored_fact(
-            "2026-12-01", "topic", "Published text.", PERSIAN_SHORT, (), "published", "t"
-        )
-        store.add(published)  # replaces the draft
+        store.add(_fact("2026-12-01", "Published text."))  # replaces the draft
+        force_status(tmp_path / "content.db", "2026-12-01", "published")
         with pytest.raises(StoreError, match="status 'published' and is protected"):
             store.check_replaceable("2026-12-01")
         with pytest.raises(StoreError, match="protected"):
             store.add(_fact("2026-12-01", "New draft."))
-        assert store.get("2026-12-01") == published  # unchanged
+        kept = store.get("2026-12-01")  # unchanged
+        assert kept is not None and (kept.english, kept.status) == ("Published text.", "published")
 
 
 def test_audit_trail_round_trip(tmp_path: Path) -> None:
@@ -169,21 +169,30 @@ def test_a_new_content_database_is_created_at_the_latest_version(tmp_path: Path)
     conn.close()
 
 
+HASH = "a" * 64
+
+
 def test_set_status_only_from_draft(tmp_path: Path) -> None:
     with FactStore(tmp_path / "content.db", 0.6) as store:
         with pytest.raises(StoreError, match="No fact stored"):
-            store.set_status("2026-12-01", "approved", "t")
+            store.set_status("2026-12-01", "approved", "t", HASH)
         store.add(_fact("2026-12-01", "Draft."))
         with pytest.raises(StoreError, match="only set approved or rejected"):
             store.set_status("2026-12-01", "published", "t")
-        assert store.approved("2026-12-01") is None
-        updated = store.set_status("2026-12-01", "approved", "2026-12-01T10:00:00+01:00")
+        assert store.approved("2026-12-01", tmp_path) is None
+        with pytest.raises(StoreError, match="Approving needs the content SHA-256"):
+            store.set_status("2026-12-01", "approved", "t")
+        with pytest.raises(StoreError, match="only approving takes one"):
+            store.set_status("2026-12-01", "rejected", "t", HASH)
+        updated = store.set_status("2026-12-01", "approved", "2026-12-01T10:00:00+01:00", HASH)
         assert (updated.status, updated.approved_at, updated.rejected_at) == (
             "approved",
             "2026-12-01T10:00:00+01:00",
             "",
         )
-        assert store.approved("2026-12-01") == updated
+        assert updated.approved_sha256 == HASH
+        with pytest.raises(ApprovalError, match="cannot be read"):  # no fact file here
+            store.approved("2026-12-01", tmp_path)
         with pytest.raises(StoreError, match="only drafts can be reviewed"):
             store.set_status("2026-12-01", "rejected", "t")
         with pytest.raises(StoreError, match="protected"):
@@ -191,8 +200,8 @@ def test_set_status_only_from_draft(tmp_path: Path) -> None:
         store.add(_fact("2026-12-02", "Other."))
         rejected = store.set_status("2026-12-02", "rejected", "2026-12-02T10:00:00+01:00")
         assert (rejected.status, rejected.rejected_at) == ("rejected", "2026-12-02T10:00:00+01:00")
-        assert store.approved("2026-12-02") is None
-        assert store.approved("2026-12-09") is None
+        assert store.approved("2026-12-02", tmp_path) is None
+        assert store.approved("2026-12-09", tmp_path) is None
 
 
 def test_rejected_fact_is_replaced_and_kept_in_history(tmp_path: Path) -> None:
@@ -228,7 +237,7 @@ def test_rejected_fact_is_replaced_and_kept_in_history(tmp_path: Path) -> None:
 def test_approved_fact_is_never_replaced(tmp_path: Path) -> None:
     with FactStore(tmp_path / "content.db", 0.6) as store:
         store.add(_fact("2026-12-01", "Approved text."))
-        store.set_status("2026-12-01", "approved", "t")
+        store.set_status("2026-12-01", "approved", "t", HASH)
         with pytest.raises(StoreError, match="only drafts and rejected facts can be replaced"):
             store.add(_fact("2026-12-01", "New."))
         fact = store.get("2026-12-01")

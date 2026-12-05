@@ -13,7 +13,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   upgraded in memory), content.db fact rows, clips.db rows and media info, validated at both
   ends of every boundary. JSON Schema snapshots in `docs/contracts/`, checked by tests
   (`python -m vienna_daily.devtools.contract_schemas`). pydantic is a direct dependency
-  (pinned to 2.14.x). Binding approval to a content hash (ADR 0004) follows in item 1b.
+  (pinned to 2.14.x).
+- Approval bound to content (Stage 5.5 item 1b, ADR 0004): approving stores the SHA-256 of
+  the fact's canonical content (`approved_sha256`, content.db migration 0002, applied only by
+  `migrate_db --apply`). `FactStore.approved(day, content_dir)` returns the approved fact
+  file and refuses it (`ApprovalError`) if the file or the database row changed after
+  approval; `approved_overlay_spec` (the render entry point) uses only that. Review refuses
+  when content.db and the fact file differ.
+  Review can approve or reject again an approved fact whose approval is no longer valid;
+  `FactStore.add()` stores drafts only; the review screen also shows the research answer.
+  Re-approving CHANGED content first re-runs the content gates (`DailyFactMaker.recheck`:
+  whitespace, text and number rules, length, repeat check, a fresh 4.1 verification, layout
+  fit); the old row goes to facts_history in the same transaction. The on-screen source then
+  comes from the fresh verification only. Unchanged content is re-hashed without the gates.
 - Docs (Stage 5.5 item 10): `docs/adr/` (ADR 0001-0003 and a template), `docs/EXTENDING.md`,
   `docs/BACKLOG.md`.
 - Config (Stage 5.5 item 3): every `config/*.yaml` has `config_version` and rejects unknown keys;

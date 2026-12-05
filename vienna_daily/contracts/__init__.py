@@ -5,10 +5,15 @@ docs/contracts/ (devtools/contract_schemas)."""
 from vienna_daily.contracts.base import Contract, ContractError, validate
 from vienna_daily.contracts.clip import ClipRecord, MediaInfo
 from vienna_daily.contracts.fact import (
+    CONTENT_FIELDS,
+    ROW_CONTENT_FIELDS,
     FactFile,
     FactVerification,
     SourceRef,
     StoredFact,
+    canonical_content,
+    content_sha256,
+    fact_file_path,
     read_fact_file,
     write_fact_file,
 )
@@ -24,7 +29,9 @@ CONTRACTS: tuple[type[Contract], ...] = (
 )
 
 __all__ = [
+    "CONTENT_FIELDS",
     "CONTRACTS",
+    "ROW_CONTENT_FIELDS",
     "ClipRecord",
     "Contract",
     "ContractError",
@@ -33,6 +40,9 @@ __all__ = [
     "MediaInfo",
     "SourceRef",
     "StoredFact",
+    "canonical_content",
+    "content_sha256",
+    "fact_file_path",
     "read_fact_file",
     "validate",
     "write_fact_file",

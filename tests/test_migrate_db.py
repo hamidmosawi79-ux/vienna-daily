@@ -73,7 +73,8 @@ def test_dry_run_migrates_copies_only(project: Config, capsys: pytest.CaptureFix
     assert versions(project) == [0, 0]
     assert not project.backup_dir or not project.backup_dir.exists()
     out = capsys.readouterr().out
-    assert out.count("schema version 0 -> 1") == 2
+    assert f"schema version 0 -> {CONTENT_DB.latest}" in out
+    assert f"schema version 0 -> {CLIPS_DB.latest}" in out
     assert "facts: 1 rows" in out and "clips: 1 rows" in out
     assert out.count("data: UNCHANGED") == 2
     assert "the real databases were not changed" in out
@@ -81,7 +82,7 @@ def test_dry_run_migrates_copies_only(project: Config, capsys: pytest.CaptureFix
 
 def test_apply_migrates_with_a_backup(project: Config, capsys: pytest.CaptureFixture[str]) -> None:
     assert migrate_db.main(["--apply"]) == 0
-    assert versions(project) == [1, 1]
+    assert versions(project) == [CONTENT_DB.latest, CLIPS_DB.latest]
     assert project.backup_dir is not None
     assert sorted(p.name.split("-v")[0] for p in project.backup_dir.iterdir()) == [
         "clips",
@@ -108,7 +109,7 @@ def test_an_unknown_schema_fails(project: Config, capsys: pytest.CaptureFixture[
     conn.close()
     assert migrate_db.main(["--apply"]) == 1
     assert "not the version-1 baseline" in capsys.readouterr().err
-    assert versions(project) == [1, 0]  # content migrated, clips refused and unchanged
+    assert versions(project) == [CONTENT_DB.latest, 0]  # content migrated, clips refused
 
 
 def test_changed_data_fails(

@@ -107,6 +107,10 @@ def test_descriptions_are_not_part_of_the_snapshot() -> None:
 def test_the_tool_checks_and_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    for old in contract_schemas.SNAPSHOT_DIR.glob("*.v*.schema.json"):  # kept older versions
+        model = next((m for m in CONTRACTS if old.name.startswith(f"{m.CONTRACT}.v")), None)
+        if model is not None and old.name != contract_schemas.snapshot_name(model):
+            (tmp_path / old.name).write_bytes(old.read_bytes())
     monkeypatch.setattr(contract_schemas, "SNAPSHOT_DIR", tmp_path)
     assert contract_schemas.main([]) == 1
     assert "missing" in capsys.readouterr().err
