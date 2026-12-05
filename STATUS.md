@@ -186,6 +186,9 @@ their own git worktree and log the commit SHA.
   run uploads that key again.
 - Credential redaction finds a secret as is, URL-encoded, escaped or base64, but not when it
   is encoded together with other text (e.g. base64 of "user:secret").
+- The publish lock never removes itself: a lock left by a crash (stale) blocks every publish
+  until a person checks publish.db / the platform and deletes it; a lock from another
+  computer always counts as running.
 - No command yet to resolve a publish.db row in `needs_review` (a person checks the platform
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 

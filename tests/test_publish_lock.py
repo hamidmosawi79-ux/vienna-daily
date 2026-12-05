@@ -8,7 +8,10 @@ import os
 import socket
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
+from typing import IO
 
 import pytest
 from plugin_dummies.good import DummyPublisher
@@ -17,6 +20,7 @@ from test_publish import job, make_config, registry, run
 from vienna_daily.devtools.doctor import check_publish_lock
 from vienna_daily.publish.lock import (
     LOCK_NAME,
+    YOUNG_SECONDS,
     PublishLock,
     PublishLockedError,
     lock_state,
@@ -37,6 +41,17 @@ def dead_pid() -> int:
         check=True,
     )
     return int(child.stdout)
+
+
+def read_line(stream: IO[str], timeout: float) -> str:
+    """One line from `stream`, or fail after `timeout` seconds (no hang in CI)."""
+    lines: list[str] = []
+    reader = threading.Thread(target=lambda: lines.append(stream.readline()), daemon=True)
+    reader.start()
+    reader.join(timeout)
+    if not lines or not lines[0].strip():
+        pytest.fail(f"the child process printed no line within {timeout:.0f} s")
+    return lines[0]
 
 
 def write_lock(path: Path, pid: int, host: str | None = None) -> None:
@@ -83,17 +98,18 @@ def test_a_second_process_is_refused(tmp_path: Path, video: Path) -> None:
         [sys.executable, "-c", script, str(lock_path(tmp_path))],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
     )
     try:
         # The child's own id: the venv's python.exe may be a launcher with another id.
         assert child.stdout is not None
-        holder = int(child.stdout.readline())
+        holder = int(read_line(child.stdout, timeout=60))
         with pytest.raises(PublishLockedError, match=f"process {holder} on"):
             run(tmp_path, video)
     finally:
-        child.communicate("done\n", timeout=60)
-    assert child.returncode == 0
+        _, errors = child.communicate("done\n", timeout=60)
+    assert child.returncode == 0, errors
     assert run(tmp_path, video).status == "published"
     assert DummyPublisher.calls and len(DummyPublisher.calls) == 1
 
@@ -133,6 +149,10 @@ def test_an_unreadable_lock_is_stale(tmp_path: Path, content: str, detail: str) 
     path = lock_path(tmp_path)
     path.parent.mkdir(parents=True)
     path.write_text(content, encoding="utf-8")
+    state = lock_state(path)  # just written: a run may be writing it
+    assert state.status == "running" and "is being created" in state.detail
+    old = time.time() - YOUNG_SECONDS - 5
+    os.utime(path, (old, old))
     state = lock_state(path)
     assert state.status == "stale" and detail in state.detail
 
@@ -204,3 +224,68 @@ def test_a_lock_that_cannot_be_created_is_an_error(
     with pytest.raises(PublishError, match="Cannot create the publish lock") as error:
         PublishLock(path).__enter__()
     assert not isinstance(error.value, PublishLockedError)
+
+
+def test_a_failed_write_removes_the_new_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file was created but could not be written (e.g. disk full): it is removed again,
+    so it is not mistaken for a lock left by a crash."""
+    real_open = Path.open
+
+    class FullDisk:
+        def __init__(self, handle: IO[str]) -> None:
+            self.handle = handle
+
+        def __enter__(self) -> FullDisk:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self.handle.close()
+
+        def write(self, text: str) -> int:
+            raise OSError(28, "No space left on device")
+
+    def open_full(self: Path, mode: str = "r", encoding: str | None = None) -> FullDisk:
+        return FullDisk(real_open(self, mode, encoding=encoding))
+
+    path = lock_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    monkeypatch.setattr(Path, "open", open_full)
+    with pytest.raises(PublishError, match="Cannot write the publish lock") as error:
+        PublishLock(path).__enter__()
+    assert not isinstance(error.value, PublishLockedError)
+    assert not path.exists()
+
+
+def test_a_run_never_removes_a_lock_it_did_not_write(tmp_path: Path) -> None:
+    path = lock_path(tmp_path)
+    with PublishLock(path):
+        write_lock(path, 4242)  # replaced meanwhile (deleted by hand, taken by another run)
+        foreign = path.read_bytes()
+    assert path.read_bytes() == foreign  # left alone
+    path.unlink()
+    with PublishLock(path):
+        path.unlink()  # gone meanwhile: the end of the run does not fail
+    assert not path.exists()
+
+
+def test_a_lock_that_becomes_unreadable_is_left_alone(tmp_path: Path) -> None:
+    path = lock_path(tmp_path)
+    with PublishLock(path):
+        path.unlink()
+        path.mkdir()  # something else now: the run leaves it alone
+    assert path.is_dir()
+
+
+def test_the_age_of_a_missing_lock_counts_as_old(tmp_path: Path) -> None:
+    from vienna_daily.publish.lock import _age
+
+    assert _age(tmp_path / "missing") == float("inf")
+
+
+def test_exit_without_holding_the_lock_does_nothing(tmp_path: Path) -> None:
+    path = lock_path(tmp_path)
+    write_lock(path, 4242)
+    PublishLock(path).__exit__(None, None, None)  # never entered: not ours
+    assert path.exists()

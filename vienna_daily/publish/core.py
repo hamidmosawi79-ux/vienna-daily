@@ -21,7 +21,7 @@
    - succeeded.
    Credential values are removed from everything stored, logged or raised.
 
-Publishing is at-least-once only in one case: if publish.db cannot record a success after a
+Publishing is at-least-once in two cases: if publish.db cannot record a success after a
 successful upload (the error names the upload id), or the process dies during the upload,
 the row stays `started` and the next run uploads again.
 

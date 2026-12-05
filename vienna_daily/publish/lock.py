@@ -9,8 +9,10 @@ also after an error. If it already exists, the run stops with PublishLockedError
   `started`, and a person checks that (and the platform) before deleting the lock file.
 
 A lock from another computer is treated as running (we cannot see its processes). A process
-id that the system reused for another program also looks running: both refuse, never
-publish twice. Dry runs take no lock (they touch nothing in data/store).
+id that the system reused for another program also looks running, and so does an empty or
+unreadable lock younger than YOUNG_SECONDS (a run that is writing it): all of them refuse,
+never publish twice. A run removes the lock at its end only if the file still holds what it
+wrote. Dry runs take no lock (they touch nothing in data/store).
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import json
 import os
 import socket
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,6 +31,9 @@ from types import TracebackType
 from vienna_daily.publish.log import PublishError
 
 LOCK_NAME = "publish.lock"
+# An empty or unreadable lock younger than this is taken as being written by a run that just
+# started (create and write are two steps), not as stale.
+YOUNG_SECONDS = 60.0
 
 
 class PublishLockedError(PublishError):
@@ -45,6 +51,8 @@ def pid_alive(pid: int) -> bool:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
         query_limited_information = 0x1000
         handle = kernel32.OpenProcess(query_limited_information, False, pid)
         if not handle:
@@ -74,6 +82,13 @@ class LockState:
     detail: str
 
 
+def _age(path: Path) -> float:
+    try:
+        return time.time() - path.stat().st_mtime
+    except OSError:
+        return float("inf")
+
+
 def lock_state(path: Path, alive: Callable[[int], bool] = pid_alive) -> LockState:
     """Read-only look at the lock (doctor and the refusal message use it)."""
     try:
@@ -86,6 +101,9 @@ def lock_state(path: Path, alive: Callable[[int], bool] = pid_alive) -> LockStat
         owner = json.loads(text)
         pid, host, started = int(owner["pid"]), str(owner["host"]), str(owner["started"])
     except (ValueError, KeyError, TypeError):
+        age = _age(path)
+        if age < YOUNG_SECONDS:
+            return LockState("running", f"{path} is being created ({age:.0f} s old)")
         return LockState("stale", f"{path} is not a valid lock file")
     who = f"process {pid} on {host}, started {started}"
     if host != socket.gethostname():
@@ -118,6 +136,7 @@ class PublishLock:
         self._clock = clock
         self._alive = alive
         self._held = False
+        self._content = ""
 
     def __enter__(self) -> PublishLock:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -126,9 +145,9 @@ class PublishLock:
             "host": socket.gethostname(),
             "started": self._clock().isoformat(timespec="seconds"),
         }
+        content = json.dumps(owner)
         try:
-            with self.path.open("x", encoding="utf-8") as handle:  # never replaces a file
-                handle.write(json.dumps(owner))
+            handle = self.path.open("x", encoding="utf-8")  # never replaces a file
         except OSError as exc:  # FileExistsError; on Windows a folder there: PermissionError
             if not (isinstance(exc, FileExistsError) or self.path.exists()):
                 raise PublishError(
@@ -137,7 +156,17 @@ class PublishLock:
             raise PublishLockedError(
                 _refusal(self.path, lock_state(self.path, self._alive))
             ) from None
-        self._held = True
+        # The file is ours now: if writing it fails, remove it again (else it would look
+        # like a lock left by a crash and block every later run).
+        try:
+            with handle:
+                handle.write(content)
+        except OSError as exc:
+            self.path.unlink(missing_ok=True)
+            raise PublishError(
+                f"Cannot write the publish lock {self.path} ({type(exc).__name__})"
+            ) from None
+        self._held, self._content = True, content
         return self
 
     def __exit__(
@@ -146,6 +175,14 @@ class PublishLock:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        if self._held:
-            self.path.unlink(missing_ok=True)
-            self._held = False
+        """Remove the lock only if it is still the one this run wrote (a person may have
+        deleted it and another run taken it meanwhile)."""
+        if not self._held:
+            return
+        self._held = False
+        try:
+            if self.path.read_text(encoding="utf-8") != self._content:
+                return  # not ours any more: leave it
+        except OSError:
+            return
+        self.path.unlink(missing_ok=True)
