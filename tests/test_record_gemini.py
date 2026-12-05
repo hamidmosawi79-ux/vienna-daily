@@ -106,7 +106,7 @@ def test_a_response_containing_the_key_is_not_written(tmp_path: Path) -> None:
     client, captured = fake_client([grounded(), leaky])
     with pytest.raises(RecordError, match="API key appeared"):
         record(client, captured, tmp_path, FAKE_CREDENTIAL, clock)
-    assert not (tmp_path / "write_json.json").exists()
+    assert list(tmp_path.iterdir()) == []  # not even the clean research.json
 
 
 def test_grounding_uris_without_grounding() -> None:

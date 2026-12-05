@@ -74,13 +74,19 @@ def grounding_uris(response: types.GenerateContentResponse) -> list[str]:
     return list(dict.fromkeys(c.web.uri for c in chunks if c.web is not None and c.web.uri))
 
 
-def _write(path: Path, record: dict[str, Any], key: str) -> None:
-    text = json.dumps(record, ensure_ascii=False, indent=2) + "\n"
-    if key and key in text:
-        raise RecordError(f"{path.name}: the API key appeared in the response; not written")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8", newline="\n") as file:  # never overwrite
-        file.write(text)
+def _write_all(files: dict[Path, dict[str, Any]], key: str) -> None:
+    """Check every file for the key first, then write them all (never overwriting): a key
+    found in one response means no fixture is written at all."""
+    texts = {
+        path: json.dumps(data, ensure_ascii=False, indent=2) + "\n" for path, data in files.items()
+    }
+    for path, text in texts.items():
+        if key and key in text:
+            raise RecordError(f"{path.name}: the API key appeared in the response; nothing written")
+    for path, text in texts.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8", newline="\n") as file:  # never overwrite
+            file.write(text)
 
 
 def record(
@@ -124,8 +130,7 @@ def record(
             "response": response_json(captured[-1]),
         },
     ]
-    for path, data in zip(targets, records, strict=True):
-        _write(path, data, key)
+    _write_all(dict(zip(targets, records, strict=True)), key)
     return targets
 
 

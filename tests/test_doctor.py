@@ -107,6 +107,27 @@ def test_missing_things_fail_or_warn(tmp_path: Path, monkeypatch: pytest.MonkeyP
     )
 
 
+def test_a_blank_key_is_not_set(tmp_path: Path) -> None:
+    checks = by_name(run(tmp_path, config=make_config(tmp_path, secret="   ")))
+    assert checks[ENV_NAME].status == "FAIL"
+
+
+def test_fact_data_at_its_old_place_fails(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    (config.work_dir / "content.db").write_bytes(b"")
+    check = by_name(run(tmp_path, config=config))["fact data location"]
+    assert check.status == "FAIL" and "move_store" in check.detail
+
+
+def test_unreadable_config_files_fail_instead_of_crashing(tmp_path: Path) -> None:
+    def denied() -> Any:
+        raise PermissionError("access denied")
+
+    assert run(tmp_path, load=denied)[0].line() == "[FAIL] settings.yaml: access denied"
+    checks = by_name(run(tmp_path, load_source=denied, load_content=denied))
+    assert checks["ingest.yaml"].status == checks["content.yaml"].status == "FAIL"
+
+
 def test_low_disk_space_fails(tmp_path: Path) -> None:
     checks = [c for c in run(tmp_path, free_bytes=lambda _: 5 * GB) if c.name.startswith("disk")]
     assert len(checks) == 1  # every folder is on the same drive: checked once

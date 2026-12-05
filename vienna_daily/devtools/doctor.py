@@ -8,6 +8,7 @@ Checks:
 - the data folders and the ingest source folder exist;
 - each drive the data folders are on has at least --min-free-gb free;
 - GEMINI_API_KEY is set in .env (the value is never shown);
+- no fact data is left at its old place in work_dir (content runs refuse to start then);
 - content.db and clips.db are at the schema version this code needs.
 
 Each line is OK, WARN (works, but look at it) or FAIL (a run would fail). Exit code 1 if
@@ -26,9 +27,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from vienna_daily.content.daily_fact import check_old_location
 from vienna_daily.content.gemini import ENV_NAME
 from vienna_daily.content.settings import ContentConfigError, load_content_settings
 from vienna_daily.content.store import DATABASE as CONTENT_DB
+from vienna_daily.content.store import StoreError
 from vienna_daily.core import Config, ConfigError, load_config
 from vienna_daily.core.media_tools import TOOLS, Runner, ToolError, tool_version
 from vienna_daily.core.migrations import MIGRATE_COMMAND, Database, read_only_uri
@@ -125,8 +128,17 @@ def check_disk(
     return checks
 
 
+def check_old_place(config: Config) -> list[Check]:
+    """The same rule a content run applies before it starts (daily_fact.check_old_location)."""
+    try:
+        check_old_location(config.work_dir)
+    except StoreError as exc:
+        return [Check("FAIL", "fact data location", str(exc))]
+    return [Check("OK", "fact data location", f"nothing left in {config.work_dir}")]
+
+
 def check_credentials(config: Config) -> list[Check]:
-    if config.secrets.get(ENV_NAME):
+    if (config.secrets.get(ENV_NAME) or "").strip():
         return [Check("OK", ENV_NAME, "set in .env (value not shown)")]
     return [Check("FAIL", ENV_NAME, "not set in .env (content runs need it)")]
 
@@ -167,23 +179,24 @@ def run_checks(
 ) -> list[Check]:
     try:
         config = load()
-    except ConfigError as exc:
+    except (ConfigError, OSError) as exc:  # OSError: settings.yaml or .env unreadable
         return [Check("FAIL", "settings.yaml", str(exc))]
     checks = [Check("OK", "settings.yaml", f"dry_run is {str(config.dry_run).lower()}")]
     source: Path | None = None
     try:
         source = load_source()
         checks.append(Check("OK", "ingest.yaml", "loads"))
-    except IngestConfigError as exc:
+    except (IngestConfigError, OSError) as exc:
         checks.append(Check("FAIL", "ingest.yaml", str(exc)))
     try:
         load_content()
         checks.append(Check("OK", "content.yaml", "loads"))
-    except ContentConfigError as exc:
+    except (ContentConfigError, OSError) as exc:
         checks.append(Check("FAIL", "content.yaml", str(exc)))
     checks += check_tools(run)
     checks += check_folders(config, source)
     checks += check_disk(config, min_free_gb, free_bytes)
+    checks += check_old_place(config)
     checks += check_credentials(config)
     checks.append(check_database(config.store_dir / CONTENT_DB.name, CONTENT_DB))
     checks.append(check_database(config.work_dir / CLIPS_DB.name, CLIPS_DB))
