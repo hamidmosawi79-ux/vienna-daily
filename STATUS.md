@@ -136,6 +136,10 @@ their own git worktree and log the commit SHA.
   gained a project map, commands and the planned output targets. No code changes.
 - Chore (PR #14): logs/ readable by Claude again (removed from the deny list); CLAUDE.md
   rule 14: read logs only with `tail -n 200` or `grep`; hook install commands listed.
+- Stage 5.5 item 1b (PR #11): approval bound to the content (SHA-256, content.db migration
+  0002, ADR 0004). Re-approving changed content re-runs the content gates first. After the
+  merge, content runs stop until `migrate_db --apply` brings the real content.db to v2
+  (backup first, ADR 0006): this needs the lead's go.
 
 ## Next
 - Stage 5.5, in order, one PR each: 1 and 2 (checkpoint B: ADRs first, waiting for the

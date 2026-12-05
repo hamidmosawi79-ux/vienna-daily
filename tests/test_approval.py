@@ -324,6 +324,28 @@ def test_changed_content_is_re_approved_only_after_the_gates_pass(
     assert [row for row, _at in store.history(DAY)] == [old_row]  # old approval kept
 
 
+def test_hand_edited_sources_do_not_choose_the_on_screen_source(
+    store: FactStore, content: Path
+) -> None:
+    fake_source = {"title": "statistik.at", "url": "https://www.statistik.at/x", "resolved": True}
+    edit_file(content, english=EDITED, sources=[fake_source])
+    maker, _fake = gate_maker(store, supported())
+    assert review(DAY, "approve", store, content, _now, lambda _: "y", maker.recheck)
+    fact = store.approved(DAY, content)
+    assert fact is not None and "statistik" not in fact.screen_source
+    assert "wien.gv.at" in fact.screen_source  # from the fresh verification
+
+
+def test_rejecting_changed_content_is_refused_when_row_and_file_differ(
+    store: FactStore, content: Path
+) -> None:
+    edit_file(content, english=EDITED)
+    before = state(store, content)
+    with pytest.raises(StoreError, match="differ"):
+        review(DAY, "reject", store, content, _now, lambda _: "y")
+    assert state(store, content) == before
+
+
 def test_a_human_alone_cannot_re_approve_changed_content(store: FactStore, content: Path) -> None:
     edit_file(content, category="food")
     before = state(store, content)

@@ -492,9 +492,10 @@ class DailyFactMaker:
                 )
             if self.store.is_repeat(fact.english, exclude_date=fact.date):
                 raise _Rejected("too similar to a stored fact")
-            research = tuple(Source(s.title, s.url, s.resolved) for s in fact.sources)
             verification = self._verify(fact.english, run)
-            screen = source_domain(research, verification.sources, domains)
+            # Only the fresh verification decides the on-screen source: the file's sources
+            # (and their resolved flags) may have been edited by hand.
+            screen = source_domain(verification.sources, (), domains)
             if problem := self._fits(fact.english, fact.persian, f"Source: {screen}"):
                 raise _Rejected(problem)
         except _Rejected as exc:
@@ -768,7 +769,9 @@ def review(
         raise StoreError(
             f"The fact for {day} has status '{stored.status}'; only drafts can be reviewed"
         )
-    if not changed and fact_content != row_content:  # checked before anyone is asked
+    # Checked before anyone is asked. Only re-approving changed content may differ (it runs
+    # the gates and replaces the row); a reject would archive text nobody saw.
+    if (not changed or status != STATUS_APPROVED) and fact_content != row_content:
         raise StoreError(
             f"content.db and {path.name} differ for {day}; refusing to review (nothing changed)"
         )
