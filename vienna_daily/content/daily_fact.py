@@ -122,6 +122,10 @@ class NoFactToday(Exception):  # noqa: N818 - name given by the project plan
     """Every attempt for the date was rejected. No fact is produced (never a made-up one)."""
 
 
+class GateError(StoreError):
+    """A changed fact did not pass the content gates again; its approval stays invalid."""
+
+
 class _Rejected(Exception):  # noqa: N818 - internal control flow, not an error
     """One attempt was rejected for a reason that a different topic might avoid."""
 
@@ -441,6 +445,11 @@ class DailyFactMaker:
             raise _Rejected(f"confidence is {confidence!r}, not 'high'")
         english, persian = _clean(english), _clean(persian)
         run.candidate = english
+        self._check_text(english, persian)
+        return english, persian
+
+    def _check_text(self, english: str, persian: str) -> None:
+        """The text rules every fact passes (4.2 number rules included); _Rejected if not."""
         if not english:
             raise _Rejected("writing answer has empty English")
         if self._ranking is not None and (found := self._ranking.search(english)):
@@ -464,7 +473,49 @@ class DailyFactMaker:
                 f"missing {sorted(english_numbers - persian_numbers)}, "
                 f"extra {sorted(persian_numbers - english_numbers)}"
             )
-        return english, persian
+
+    def recheck(self, fact: FactFile) -> FactFile:
+        """Run the content gates of a new fact again on a fact whose content changed after
+        its approval: the text and 4.2 number rules, the repeat check, the layout fit and a
+        fresh 4.1 grounded verification (SUPPORTED with sources). Returns the fact with the
+        new verification and on-screen source; GateError if any gate fails (one Gemini call
+        at most, no retries: a human edited this text, so it is not rewritten here)."""
+        run = _Run()
+        domains = self.settings.official_domains
+        try:
+            if _clean(fact.english) != fact.english or _clean(fact.persian) != fact.persian:
+                raise _Rejected("the text has extra whitespace")
+            self._check_text(fact.english, fact.persian)
+            if len(fact.english) > self.settings.english_max_chars:
+                raise _Rejected(
+                    f"English is {len(fact.english)} chars (max {self.settings.english_max_chars})"
+                )
+            if self.store.is_repeat(fact.english, exclude_date=fact.date):
+                raise _Rejected("too similar to a stored fact")
+            research = tuple(Source(s.title, s.url, s.resolved) for s in fact.sources)
+            verification = self._verify(fact.english, run)
+            screen = source_domain(research, verification.sources, domains)
+            if problem := self._fits(fact.english, fact.persian, f"Source: {screen}"):
+                raise _Rejected(problem)
+        except _Rejected as exc:
+            raise GateError(
+                f"The changed fact for {fact.date} did not pass the content gates again: {exc}"
+            ) from None
+        usage = run.usage.to_dict()
+        return validate(
+            FactFile,
+            {
+                **fact.model_dump(mode="json"),
+                "verification": verification.to_dict(),
+                "screen_source": screen,
+                "models": {**fact.models, "verify": run.verify_model},
+                "token_usage": {
+                    key: fact.token_usage.get(key, 0) + usage.get(key, 0)
+                    for key in {*fact.token_usage, *usage}
+                },
+            },
+            f"re-checked fact {fact.date}",
+        )
 
     def _fits(self, english: str, persian: str, line: str) -> str | None:
         """None if the text fits with this source line; otherwise why it does not."""
@@ -675,6 +726,7 @@ def review(
     content_dir: Path,
     clock: Callable[[], datetime],
     ask: Callable[[str], str] | None = None,
+    recheck: Callable[[FactFile], FactFile] | None = None,
 ) -> bool:
     """Human approval gate: show the fact for `day`, ask y/N, then set approved or rejected.
 
@@ -683,6 +735,11 @@ def review(
     after a crash between the database update and the file write). Re-approving binds a new
     approval to the content shown; rejecting frees the date for a new fact. A valid approval
     is protected. Returns True if the status changed.
+
+    Re-approving CHANGED content (the file no longer has the approved hash, the row and file
+    differ, or there is no hash) needs the content gates of a new fact first: `recheck`
+    (DailyFactMaker.recheck) runs before the human is asked; a human alone is not enough.
+    Unchanged content (e.g. only the file status is out of step) is re-hashed without it.
     """
     status = _REVIEW_STATUS[decision]
     path = fact_path(content_dir, day)
@@ -692,11 +749,17 @@ def review(
     fact_file = read_fact_file(path)  # validated; an older version is upgraded in memory
     record = fact_file.model_dump(mode="json")
     invalid = ""
+    fact_content = {key: record[key] for key in ROW_CONTENT_FIELDS}
+    row_content = stored.model_dump(mode="json", include=set(ROW_CONTENT_FIELDS))
+    changed = False
     if stored.status == STATUS_APPROVED:
         try:
             store.approved(day, content_dir)
         except ApprovalError as exc:
             invalid = str(exc)
+            changed = not (
+                stored.approved_sha256 == content_sha256(fact_file) and fact_content == row_content
+            )
         else:
             raise StoreError(
                 f"The fact for {day} is approved and its approval is valid; it is protected"
@@ -705,13 +768,31 @@ def review(
         raise StoreError(
             f"The fact for {day} has status '{stored.status}'; only drafts can be reviewed"
         )
-    fact_content = {key: record[key] for key in ROW_CONTENT_FIELDS}
-    row_content = stored.model_dump(mode="json", include=set(ROW_CONTENT_FIELDS))
-    if fact_content != row_content:  # checked before anyone is asked
+    if not changed and fact_content != row_content:  # checked before anyone is asked
         raise StoreError(
             f"content.db and {path.name} differ for {day}; refusing to review (nothing changed)"
         )
+    new_content = None
+    if changed and status == STATUS_APPROVED:
+        if recheck is None:
+            raise StoreError(
+                f"The fact for {day} changed since its approval: re-approving it needs the "
+                "content gates again (4.1 verification, 4.2 number rules); nothing changed"
+            )
+        fact_file = recheck(fact_file)  # GateError: nothing changed
+        record = fact_file.model_dump(mode="json")
+        new_content = validate(
+            StoredFact,
+            {
+                **fact_file.model_dump(mode="json", include=set(ROW_CONTENT_FIELDS)),
+                "status": stored.status,
+                "created_at": stored.created_at,
+            },
+            f"re-checked fact {day}",
+        )
     print(review_text(record))
+    if new_content is not None:
+        print("Content gates passed again (new verification above).")
     if invalid:
         print(f"NOTE: this fact was approved, but the approval is no longer valid: {invalid}")
     reply = (ask or input)(f"{decision.capitalize()} the Daily Fact for {day}? [y/N]: ")
@@ -722,7 +803,7 @@ def review(
     # The approval is bound to the content of the file under review (docs/adr/0004).
     digest = content_sha256(fact_file) if status == STATUS_APPROVED else ""
     reviewed = validate(FactFile, {**record, "status": status, f"{status}_at": at}, str(path))
-    store.set_status(day, status, at, digest, from_status=stored.status)
+    store.set_status(day, status, at, digest, from_status=stored.status, content=new_content)
     # Database first: if this write fails, the row is approved but the file is not, so the
     # approval counts as invalid (FactStore.approved) and a new review repairs it.
     write_fact_file(path, reviewed)
@@ -797,7 +878,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _utf8_stdout()
                 decision = "approve" if args.approve is not None else "reject"
                 day = (args.approve or args.reject).isoformat()
-                review(day, decision, store, content_dir, lambda: datetime.now(zone))
+
+                def recheck(fact: FactFile) -> FactFile:  # only for changed content
+                    maker = DailyFactMaker(
+                        GeminiClient.from_config(config, settings),
+                        store,
+                        settings,
+                        load_topics(),
+                        load_brand(),
+                        clock=lambda: datetime.now(zone),
+                    )
+                    return maker.recheck(fact)
+
+                review(day, decision, store, content_dir, lambda: datetime.now(zone), None, recheck)
                 return 0
             # Refuse before any API call (no tokens spent) if this date's fact is protected.
             store.check_replaceable(args.date.isoformat())

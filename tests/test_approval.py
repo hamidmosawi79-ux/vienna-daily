@@ -6,9 +6,23 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from content_fakes import force_status
+from content_fakes import (
+    REDIRECT,
+    FakeGenerate,
+    force_status,
+    make_client,
+    make_settings,
+    redirect_opener,
+    response,
+)
 
-from vienna_daily.content.daily_fact import approved_overlay_spec, review
+from vienna_daily.content.daily_fact import (
+    DailyFactMaker,
+    GateError,
+    approved_overlay_spec,
+    review,
+)
+from vienna_daily.content.settings import load_topics
 from vienna_daily.content.store import DATABASE, ApprovalError, FactStore, StoreError
 from vienna_daily.contracts import (
     CONTENT_FIELDS,
@@ -23,6 +37,7 @@ from vienna_daily.contracts import (
     write_fact_file,
 )
 from vienna_daily.core.migrations import migrate, table_checksums
+from vienna_daily.overlay import load_brand
 
 FIXTURE = Path(__file__).parent / "contracts" / "fixtures" / "fact_file_v1.json"
 DAY = "2026-11-30"
@@ -251,29 +266,167 @@ def test_a_valid_approval_is_protected(store: FactStore, content: Path) -> None:
         review(DAY, "reject", store, content, _now, lambda _: "y")
 
 
-def test_a_changed_approved_fact_can_be_approved_again(
-    store: FactStore, content: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def gate_maker(fact_store: FactStore, *verify: Any) -> tuple[DailyFactMaker, FakeGenerate]:
+    """A real DailyFactMaker over the fake Gemini client; `verify`: the scripted verify calls."""
+    fake = FakeGenerate(research=list(verify))
+    settings = make_settings()
+    maker = DailyFactMaker(
+        make_client(fake, settings=settings, opener=redirect_opener({VERIFY_LINK: VERIFY_URL})),
+        fact_store,
+        settings,
+        load_topics(),
+        load_brand(),
+        clock=_now,
+    )
+    return maker, fake
+
+
+VERIFY_LINK = REDIRECT + "v1"
+VERIFY_URL = "https://www.wien.gv.at/verify"
+
+
+def supported() -> Any:
+    return response("SUPPORTED\nStadt Wien states this.", [("wien.gv.at", VERIFY_LINK)])
+
+
+def no_recheck(_: FactFile) -> FactFile:
+    raise AssertionError("the content gates ran for unchanged content")
+
+
+def state(fact_store: FactStore, content: Path) -> tuple[Any, ...]:
+    return (
+        fact_store.get(DAY),
+        fact_store.history(DAY),
+        fact_file_path(content, DAY).read_bytes(),
+    )
+
+
+EDITED = "An edited English fact text for the fixture."
+
+
+def test_changed_content_is_re_approved_only_after_the_gates_pass(
+    store: FactStore, content: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    edit_file(content, category="food")  # a file-only content field: the row still matches
+    old_row = store.get(DAY)
+    edit_file(content, english=EDITED)
     with pytest.raises(ApprovalError):
         store.approved(DAY, content)
-    asked: list[str] = []
+    maker, fake = gate_maker(store, supported())
+    assert review(DAY, "approve", store, content, _now, lambda _: "y", maker.recheck)
+    out = capsys.readouterr().out
+    assert "approval is no longer valid" in out and "Content gates passed again" in out
+    assert [kind for kind, _model, _prompt in fake.calls] == ["research"]  # one 4.1 verify call
+    fact = store.approved(DAY, content)  # row, file and hash agree again
+    assert fact is not None and fact.english == EDITED
+    assert fact.verification is not None and fact.verification.answer.startswith("SUPPORTED")
+    assert fact.verification.sources[0].url == VERIFY_URL
+    assert fact.models["verify"] == "model-a" and fact.token_usage["calls"] >= 1
+    assert [row for row, _at in store.history(DAY)] == [old_row]  # old approval kept
 
-    def ask(question: str) -> str:
-        asked.append(question)
-        return "y"
 
-    assert review(DAY, "approve", store, content, _now, ask)
-    assert "approval is no longer valid" in capsys.readouterr().out and asked
-    fact = store.approved(DAY, content)
-    assert fact is not None and fact.category == "food"
+def test_a_human_alone_cannot_re_approve_changed_content(store: FactStore, content: Path) -> None:
+    edit_file(content, category="food")
+    before = state(store, content)
+    with pytest.raises(StoreError, match="needs the content gates again"):
+        review(DAY, "approve", store, content, _now, lambda _: "y")  # no recheck given
+    assert state(store, content) == before
+
+
+@pytest.mark.parametrize(
+    ("english", "match"),
+    [
+        ("The 3 trams ran 7 times on 9 days.", "numbers"),  # 4.2: more than 2 numbers
+        ("The line is 5 km long.", "Persian numbers differ"),  # 4.2: Persian lacks the 5
+        ("The largest fact text.", "ranking word"),
+        ("An  edited text.", "extra whitespace"),
+    ],
+)
+def test_changed_content_failing_a_text_gate_changes_nothing(
+    store: FactStore, content: Path, english: str, match: str
+) -> None:
+    edit_file(content, english=english)
+    before = state(store, content)
+    maker, fake = gate_maker(store)  # no Gemini call may happen
+    with pytest.raises(GateError, match=match):
+        review(DAY, "approve", store, content, _now, lambda _: "y", maker.recheck)
+    assert state(store, content) == before and fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "verify",
+    [
+        response("CONTRADICTED\nNo.", [("wien.gv.at", VERIFY_LINK)]),
+        response("SUPPORTED\nYes.", []),  # no sources
+    ],
+)
+def test_changed_content_failing_verification_changes_nothing(
+    store: FactStore, content: Path, verify: Any
+) -> None:
+    edit_file(content, english=EDITED)
+    before = state(store, content)
+    maker, _fake = gate_maker(store, verify)
+    with pytest.raises(GateError, match="did not pass the content gates again"):
+        review(DAY, "approve", store, content, _now, lambda _: "y", maker.recheck)
+    assert state(store, content) == before
+
+
+def test_changed_content_too_long_for_the_layout_is_refused(
+    store: FactStore, content: Path
+) -> None:
+    # No trailing space, so the whitespace gate passes and the length gate (180) decides.
+    edit_file(content, english=" ".join(["A long edited text."] * 10))  # 199 chars
+    maker, fake = gate_maker(store)
+    with pytest.raises(GateError, match="chars"):
+        review(DAY, "approve", store, content, _now, lambda _: "y", maker.recheck)
+    assert fake.calls == []
+
+
+def test_changed_content_that_repeats_a_stored_fact_is_refused(
+    store: FactStore, content: Path
+) -> None:
+    row = draft().model_dump(mode="json", include={*ROW_CONTENT_FIELDS, "created_at"})
+    store.add(
+        validate(
+            StoredFact, {**row, "date": "2026-11-01", "status": "draft", "english": EDITED}, "row"
+        )
+    )
+    edit_file(content, english=EDITED)  # now the same text as 2026-11-01
+    maker, fake = gate_maker(store)
+    with pytest.raises(GateError, match="too similar"):
+        review(DAY, "approve", store, content, _now, lambda _: "y", maker.recheck)
+    assert fake.calls == []
+
+
+def test_an_approval_without_a_hash_needs_the_gates(tmp_path: Path, content: Path) -> None:
+    """Approved before 0002: unchanged content cannot be proven, so the gates run."""
+    with FactStore(tmp_path / "content.db", 0.6) as fact_store:
+        fact = draft()
+        row = fact.model_dump(mode="json", include={*ROW_CONTENT_FIELDS, "status", "created_at"})
+        fact_store.add(validate(StoredFact, row, "row"))
+        force_status(tmp_path / "content.db", DAY, "approved")
+        write_fact_file(fact_file_path(content, DAY), fact)
+        with pytest.raises(StoreError, match="needs the content gates again"):
+            review(DAY, "approve", fact_store, content, _now, lambda _: "y")
+        maker, _fake = gate_maker(fact_store, supported())
+        assert review(DAY, "approve", fact_store, content, _now, lambda _: "y", maker.recheck)
+        assert fact_store.approved(DAY, content) is not None
 
 
 def test_answering_no_leaves_an_invalid_approval_unusable(store: FactStore, content: Path) -> None:
     edit_file(content, category="food")
-    assert not review(DAY, "approve", store, content, _now, lambda _: "n")
+    before = state(store, content)
+    maker, _fake = gate_maker(store, supported())
+    assert not review(DAY, "approve", store, content, _now, lambda _: "n", maker.recheck)
+    assert state(store, content) == before
     with pytest.raises(ApprovalError):
         store.approved(DAY, content)
+
+
+def test_new_content_is_taken_only_when_re_approving(store: FactStore) -> None:
+    row = store.get(DAY)
+    assert row is not None
+    with pytest.raises(StoreError, match="only taken when re-approving"):
+        store.set_status(DAY, "approved", AT, "a" * 64, content=row)  # from a draft
 
 
 def test_an_invalid_approval_can_be_rejected(store: FactStore, content: Path) -> None:
@@ -302,8 +455,12 @@ def test_a_crash_before_the_file_write_is_repaired_by_review(
         with pytest.raises(ApprovalError, match="not marked approved"):  # never usable
             fact_store.approved(DAY, content)
         monkeypatch.undo()
-        assert review(DAY, "approve", fact_store, content, _now, lambda _: "y")
+        stored = fact_store.get(DAY)
+        assert stored is not None and stored.approved_sha256 == content_sha256(fact)
+        # Unchanged content: re-approved without the gates, but re-hashed.
+        assert review(DAY, "approve", fact_store, content, _now, lambda _: "y", no_recheck)
         assert fact_store.approved(DAY, content) is not None
+        assert fact_store.history(DAY) == []
 
 
 def test_a_row_file_mismatch_is_refused_before_asking(tmp_path: Path, content: Path) -> None:

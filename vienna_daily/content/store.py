@@ -98,6 +98,18 @@ class ApprovalError(StoreError, ContractError):
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
+def _sources_json(fact: StoredFact) -> str:
+    return json.dumps([source.model_dump() for source in fact.sources], ensure_ascii=False)
+
+
+def _verification_json(fact: StoredFact) -> str:
+    verification = fact.verification
+    return json.dumps(
+        verification.model_dump(mode="json") if verification is not None else None,
+        ensure_ascii=False,
+    )
+
+
 def word_set(text: str) -> frozenset[str]:
     """Lower-case words of `text` (Unicode-normalised, punctuation and stopwords removed)."""
     normalised = unicodedata.normalize("NFKC", text).casefold()
@@ -235,19 +247,11 @@ class FactStore:
                     fact.topic,
                     fact.english,
                     fact.persian,
-                    json.dumps(
-                        [source.model_dump() for source in fact.sources],
-                        ensure_ascii=False,
-                    ),
+                    _sources_json(fact),
                     fact.status,
                     fact.created_at,
                     fact.research_answer,
-                    json.dumps(
-                        fact.verification.model_dump(mode="json")
-                        if fact.verification is not None
-                        else None,
-                        ensure_ascii=False,
-                    ),
+                    _verification_json(fact),
                     fact.approved_at,
                     fact.rejected_at,
                     fact.approved_sha256,
@@ -269,11 +273,16 @@ class FactStore:
         approved_sha256: str = "",
         *,
         from_status: str = STATUS_DRAFT,
+        content: StoredFact | None = None,
     ) -> StoredFact:
         """Human review: move the fact for `day` from `from_status` to approved or rejected,
         stamped `at`. Approving needs the content_sha256 of the fact file the human saw: the
         approval is bound to that content (docs/adr/0004). from_status "approved" is only for
-        re-deciding an approval that is no longer valid (review checks that first)."""
+        re-deciding an approval that is no longer valid (review checks that first).
+
+        `content` (re-approving changed content only, after the content gates passed again):
+        the row's content fields are replaced by it; the previous row is copied to
+        facts_history first (replaced_at = `at`), in the same transaction."""
         if from_status not in (STATUS_DRAFT, STATUS_APPROVED):
             raise StoreError(
                 f"A review starts from a draft or an approved fact, not {from_status!r}"
@@ -282,6 +291,10 @@ class FactStore:
             raise StoreError(f"A review can only set approved or rejected, not {status!r}")
         if (status == STATUS_APPROVED) != bool(_SHA256.fullmatch(approved_sha256)):
             raise StoreError("Approving needs the content SHA-256 (and only approving takes one)")
+        if content is not None and (
+            status != STATUS_APPROVED or from_status != STATUS_APPROVED or content.date != day
+        ):
+            raise StoreError("New content is only taken when re-approving the same date")
         existing = self.get(day)
         if existing is None:
             raise StoreError(f"No fact stored for {day}")
@@ -291,6 +304,26 @@ class FactStore:
             )
         column = "approved_at" if status == STATUS_APPROVED else "rejected_at"
         with self._conn:
+            if content is not None:
+                self._conn.execute(
+                    f"INSERT INTO facts_history ({_FACT_COLUMNS}, replaced_at) "
+                    f"SELECT {_FACT_COLUMNS}, ? FROM facts WHERE date = ? AND status = ?",
+                    (at, day, from_status),
+                )
+                self._conn.execute(
+                    "UPDATE facts SET topic = ?, english = ?, persian = ?, sources = ?, "
+                    "research_answer = ?, verification = ? WHERE date = ? AND status = ?",
+                    (
+                        content.topic,
+                        content.english,
+                        content.persian,
+                        _sources_json(content),
+                        content.research_answer,
+                        _verification_json(content),
+                        day,
+                        from_status,
+                    ),
+                )
             changed = self._conn.execute(
                 f"UPDATE facts SET status = ?, {column} = ?, approved_sha256 = ? "
                 "WHERE date = ? AND status = ?",
