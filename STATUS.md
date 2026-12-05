@@ -140,6 +140,9 @@ their own git worktree and log the commit SHA.
   0002, ADR 0004). Re-approving changed content re-runs the content gates first. After the
   merge, content runs stop until `migrate_db --apply` brings the real content.db to v2
   (backup first, ADR 0006): this needs the lead's go.
+- Chore: .gitignore also ignores credential files (credentials.json, token.json,
+  client_secret*.json, *.key, *.pem), node_modules/ and *.mp4/*.mov anywhere. None was ever
+  committed (full history checked).
 
 ## Next
 - Stage 5.5, in order, one PR each: 1 and 2 (checkpoint B: ADRs first, waiting for the
