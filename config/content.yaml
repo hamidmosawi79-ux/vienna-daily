@@ -1,7 +1,12 @@
 # Daily Fact content settings. Loaded and validated by vienna_daily/content/settings.py.
 # The API key is never here: it is GEMINI_API_KEY in .env.
 
-config_version: 1   # see vienna_daily/core/config_schema.py
+config_version: 2   # see vienna_daily/core/config_schema.py
+
+# Gemini API version used by the SDK. Pinned to v1beta: google-genai defaults to v1, where
+# gemini-2.5-flash refuses the Google Search tool ("Search as tool is not enabled for api
+# version v1").
+api_version: v1beta
 
 models:            # tried in order; the next model is used when one fails
   research: ["gemini-3.5-flash", "gemini-2.5-flash"]   # grounded (Google Search tool)

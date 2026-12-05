@@ -114,11 +114,31 @@ _DELETE = object()
         ("ranking_words", ["Largest", "largest"], "lists an entry twice"),
         ("official_domains", "wien.gv.at", "non-empty list"),
         ("official_domains", _DELETE, "'official_domains'"),
+        ("api_version", "1beta", "must look like v1 or v1beta"),
+        ("api_version", "v1 beta", "must look like v1 or v1beta"),
+        ("api_version", 1, "must look like v1 or v1beta"),
+        ("api_version", _DELETE, "'api_version'"),
     ],
 )
 def test_invalid_content_settings(dotted: str, value: Any, message: str) -> None:
     with pytest.raises(ContentConfigError, match=message):
         parse_content_settings(_set(_raw(), dotted, value))
+
+
+def test_the_api_version_comes_from_content_yaml() -> None:
+    assert parse_content_settings(_raw()).api_version == "v1beta"
+    assert parse_content_settings(_set(_raw(), "api_version", "v1alpha2")).api_version == (
+        "v1alpha2"
+    )
+
+
+def test_a_version_1_content_yaml_reads_as_v1beta() -> None:
+    """content.yaml version 1 had no api_version: the code always used v1beta."""
+    data = {**_raw(), "config_version": 1}
+    del data["api_version"]
+    assert parse_content_settings(data).api_version == "v1beta"
+    with pytest.raises(ContentConfigError, match="'api_version'"):  # v2 must set it
+        parse_content_settings({**data, "config_version": 2})
 
 
 def test_empty_thinking_levels_allowed() -> None:

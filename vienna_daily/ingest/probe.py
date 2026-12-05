@@ -10,26 +10,24 @@ from __future__ import annotations
 import json
 import math
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from vienna_daily.contracts.clip import MediaInfo
+from vienna_daily.core.media_tools import Runner, ToolError
+from vienna_daily.core.media_tools import find_tool as _find_on_path
 from vienna_daily.ingest.errors import IngestError, ProbeError
-from vienna_daily.overlay.preview import PreviewError
-from vienna_daily.overlay.preview import _tool as _find_on_path  # Stage 3's ffmpeg lookup
 
 PROBE_ARGS = ("-v", "error", "-show_format", "-show_streams", "-of", "json")
 
-Runner = Callable[..., "subprocess.CompletedProcess[bytes]"]  # subprocess.run-compatible
-
 
 def find_tool(name: str) -> str:
-    """Full path of ffmpeg/ffprobe on PATH (reuses the overlay preview lookup)."""
+    """Full path of ffmpeg/ffprobe on PATH (core.media_tools), as an IngestError."""
     try:
         return _find_on_path(name)
-    except PreviewError as exc:
+    except ToolError as exc:
         raise IngestError(str(exc)) from None
 
 

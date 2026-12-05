@@ -1,0 +1,35 @@
+{
+  "recorded_at": "2026-12-05T22:23:27+00:00",
+  "call": "write_json",
+  "prompt": "Return only a JSON object with two keys: 'english' (one short sentence about the Vienna Ringstrasse) and 'persian' (the same sentence in Persian).",
+  "model": "gemini-3.5-flash",
+  "response": {
+    "candidates": [
+      {
+        "content": {
+          "parts": [
+            {
+              "text": "{\n  \"english\": \"The Vienna Ringstrasse is a grand boulevard lined with historic buildings surrounding the city center.\",\n  \"persian\": \"رینگ‌اشتراسه وین بلوار باشکوهی در اطراف مرکز شهر است که با ساختمان‌های تاریخی احاطه شده است.\"\n}"
+            }
+          ],
+          "role": "model"
+        },
+        "finish_reason": "STOP",
+        "index": 0
+      }
+    ],
+    "model_version": "gemini-3.6-flash",
+    "response_id": "3I4Ua_ePJ4CV3boPjI-xsQ0",
+    "usage_metadata": {
+      "candidates_token_count": 63,
+      "prompt_token_count": 35,
+      "prompt_tokens_details": [
+        {
+          "modality": "TEXT",
+          "token_count": 35
+        }
+      ],
+      "total_token_count": 98
+    }
+  }
+}

@@ -8,6 +8,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- External services and `doctor` (Stage 5.5 item 5):
+  - `python -m vienna_daily.devtools.doctor`: read-only machine check. It covers the config
+    files, the ffmpeg/ffprobe versions, the data and source folders, free disk space
+    (`--min-free-gb`, default 20), `GEMINI_API_KEY` (never shown) and the database schema
+    versions. Exit code 1 on any FAIL.
+  - `vienna_daily/core/media_tools.py`: the one adapter that finds ffmpeg/ffprobe and reads
+    their versions. Ingest no longer imports a private function from the overlay preview.
+  - Unit tests never use the network: `tests/conftest.py` blocks socket connections and DNS
+    in every test not marked `live`.
+  - Recorded Gemini responses (`tests/fixtures/gemini`, written by
+    `python -m vienna_daily.devtools.record_gemini`) are replayed in `test_content_recorded.py`.
 - Stage contracts (Stage 5.5 item 1, docs/adr/0004): frozen pydantic models in
   `vienna_daily/contracts/` for the fact file (`schema_version` 1; version-0 files are
   upgraded in memory), content.db fact rows, clips.db rows and media info, validated at both
@@ -52,6 +63,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- `config/content.yaml` is `config_version` 2: the Gemini API version is the setting
+  `api_version` (v1beta), no longer hard-coded. Version-1 files are read as v1beta.
 - New fact files are written as `fact_file` v1: `schema_version` first, `approved_at` and
   `rejected_at` always present (empty until a review).
 

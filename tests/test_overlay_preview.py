@@ -99,7 +99,7 @@ class FakeTools:
 @pytest.fixture
 def tools(monkeypatch: pytest.MonkeyPatch) -> FakeTools:
     fake = FakeTools()
-    monkeypatch.setattr(f"{PREVIEW}.shutil.which", fake.which)
+    monkeypatch.setattr("vienna_daily.core.media_tools.shutil.which", fake.which)
     monkeypatch.setattr(f"{PREVIEW}.subprocess.run", fake.run)
     return fake
 
@@ -174,7 +174,7 @@ def test_no_frame_at_time(tools: FakeTools, video: Path, tmp_path: Path) -> None
 
 
 def test_missing_ffmpeg(monkeypatch: pytest.MonkeyPatch, video: Path, tmp_path: Path) -> None:
-    monkeypatch.setattr(f"{PREVIEW}.shutil.which", lambda name: None)
+    monkeypatch.setattr("vienna_daily.core.media_tools.shutil.which", lambda name: None)
     with pytest.raises(PreviewError, match="ffprobe not found"):
         build_previews(video, 1, tmp_path, load_brand(), {})
 

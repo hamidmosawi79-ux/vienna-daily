@@ -44,6 +44,12 @@ def _settings_0_to_1(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "paths": paths}
 
 
+def _content_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 2: the Gemini API version is a setting (`api_version`), no longer hard-coded.
+    Version 1 always used v1beta."""
+    return {**data, "api_version": data.get("api_version", "v1beta")}
+
+
 @dataclass(frozen=True)
 class Schema:
     file: str  # e.g. "settings.yaml"
@@ -55,7 +61,7 @@ class Schema:
 SCHEMAS: Mapping[str, Schema] = {
     "settings": Schema("settings.yaml", 1, {0: _settings_0_to_1}),
     "ingest": Schema("ingest.yaml", 1, {0: _unchanged}),
-    "content": Schema("content.yaml", 1, {0: _unchanged}),
+    "content": Schema("content.yaml", 2, {0: _unchanged, 1: _content_1_to_2}),
     "topics": Schema("topics.yaml", 1, {0: _unchanged}),
     "brand": Schema("brand.yaml", 1, {0: _unchanged}),
 }

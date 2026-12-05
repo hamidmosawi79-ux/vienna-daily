@@ -414,6 +414,10 @@ def test_http_options_pin_v1beta_and_timeout() -> None:
     assert options.timeout == 12500  # milliseconds
 
 
+def test_http_options_take_the_api_version_from_the_settings() -> None:
+    assert http_options(make_settings(api_version="v1")).api_version == "v1"
+
+
 def test_empty_key_rejected() -> None:
     with pytest.raises(GeminiError, match="empty"):
         GeminiClient("", make_settings(), generate=FakeGenerate())
