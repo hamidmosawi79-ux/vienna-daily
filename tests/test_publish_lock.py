@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import IO
 
@@ -289,3 +290,23 @@ def test_exit_without_holding_the_lock_does_nothing(tmp_path: Path) -> None:
     write_lock(path, 4242)
     PublishLock(path).__exit__(None, None, None)  # never entered: not ours
     assert path.exists()
+
+
+def test_a_lock_from_the_future_is_not_taken_as_new(tmp_path: Path) -> None:
+    path = lock_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text("", encoding="utf-8")
+    future = time.time() + 86400  # clock skew
+    os.utime(path, (future, future))
+    assert lock_state(path).status == "stale"
+
+
+def test_two_locks_in_the_same_second_are_told_apart(tmp_path: Path) -> None:
+    path = lock_path(tmp_path)
+    fixed = lambda: datetime(2026, 12, 6, 12, 0, 0)  # noqa: E731  # same second for both
+    first = PublishLock(path, fixed).__enter__()
+    path.unlink()  # deleted by hand while the first run is live
+    with PublishLock(path, fixed):
+        first.__exit__(None, None, None)  # must not remove the second run's lock
+        assert path.exists()
+    assert not path.exists()

@@ -17,11 +17,13 @@ wrote. Dry runs take no lock (they touch nothing in data/store).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -34,6 +36,7 @@ LOCK_NAME = "publish.lock"
 # An empty or unreadable lock younger than this is taken as being written by a run that just
 # started (create and write are two steps), not as stale.
 YOUNG_SECONDS = 60.0
+CLOCK_TOLERANCE = 5.0  # seconds a fresh file's time may be ahead of time.time()
 
 
 class PublishLockedError(PublishError):
@@ -102,7 +105,9 @@ def lock_state(path: Path, alive: Callable[[int], bool] = pid_alive) -> LockStat
         pid, host, started = int(owner["pid"]), str(owner["host"]), str(owner["started"])
     except (ValueError, KeyError, TypeError):
         age = _age(path)
-        if age < YOUNG_SECONDS:
+        # A time clearly in the future (clock skew) counts as old; a few seconds ahead is the
+        # file system's own timestamp rounding on a lock just written.
+        if -CLOCK_TOLERANCE <= age < YOUNG_SECONDS:
             return LockState("running", f"{path} is being created ({age:.0f} s old)")
         return LockState("stale", f"{path} is not a valid lock file")
     who = f"process {pid} on {host}, started {started}"
@@ -144,6 +149,7 @@ class PublishLock:
             "pid": os.getpid(),
             "host": socket.gethostname(),
             "started": self._clock().isoformat(timespec="seconds"),
+            "token": uuid.uuid4().hex,  # tells this run's lock from any later one
         }
         content = json.dumps(owner)
         try:
@@ -162,7 +168,8 @@ class PublishLock:
             with handle:
                 handle.write(content)
         except OSError as exc:
-            self.path.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # if this fails too, it turns stale in 60 s
+                self.path.unlink(missing_ok=True)
             raise PublishError(
                 f"Cannot write the publish lock {self.path} ({type(exc).__name__})"
             ) from None
