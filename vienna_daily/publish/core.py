@@ -8,7 +8,9 @@
    real_publish: true. Otherwise it is a dry run: it logs what it would do and returns
    status "dry_run". No publisher is built or called, no credential is read, publish.db is not
    opened.
-3. A real publish opens data/store/publish.db (created on the first real publish). A key
+3. A real publish takes data/store/publish.lock for the whole run (lock.py: a second run is
+   refused; a lock left by a crash is reported, never removed automatically), then opens
+   data/store/publish.db (created on the first real publish). A key
    already recorded as succeeded is skipped (status "skipped_duplicate"); a started (aborted)
    or failed attempt runs again.
 4. The publisher's credentials are read from .env or the Windows Credential Manager, the
@@ -23,8 +25,8 @@ Publishing is at-least-once only in one case: if publish.db cannot record a succ
 successful upload (the error names the upload id), or the process dies during the upload,
 the row stays `started` and the next run uploads again.
 
-Run one publish process at a time: a started row cannot tell a crashed attempt from one
-still running in another process (the Stage 8 scheduler runs publishes one by one).
+Only one real publish runs at a time (the lock), so a `started` row always belongs to a run
+that ended.
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ from vienna_daily.core.config import PROJECT_ROOT, Config
 from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
 from vienna_daily.core.credentials import CredentialError, Credentials, read_credential
 from vienna_daily.plugins.registry import Registry
+from vienna_daily.publish.lock import LOCK_NAME, PublishLock
 from vienna_daily.publish.log import (
     DATABASE,
     AlreadyPublishedError,
@@ -134,7 +137,10 @@ def publish(
         )
         return validate(PublishResult, {**result, "status": "dry_run"}, "publish result")
 
-    with PublishLog(config.store_dir / DATABASE.name) as log:
+    with (
+        PublishLock(config.store_dir / LOCK_NAME, clock),
+        PublishLog(config.store_dir / DATABASE.name) as log,
+    ):
         done = log.get(key)
         if done is not None and done.status == "needs_review":
             raise PublishError(_review_text(key, done.error))

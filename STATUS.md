@@ -171,11 +171,23 @@ their own git worktree and log the commit SHA.
   publish, never auto-migrated); credentials only from .env or the Windows Credential
   Manager (keyring added to requirements.lock). No platform code yet (Stage 8). After
   merging, run `pip install -c requirements.lock -e ".[dev]"` in each clone's .venv.
+- Publish lock: data/store/publish.lock is held for the whole real publish run; a second run
+  is refused ("Another publish is running"); a lock left by a crash is reported as stale and
+  never removed automatically. doctor shows the lock state.
 - Repo moved (2026-12-05): primary repo github.com/hamidmosawi79-ux/vienna-daily (every
   branch and the v0.1.0 tag, SHAs verified). The old repo hamidmosawi77-max/vienna-daily is
   kept read-only (remote old-origin; PRs #1-#14 stay there) until the lead archives it.
   Actions on the new account started only after its first run; CI is green here. Branch
   protection is still unavailable (free plan, HTTP 403): the local pre-push guard stays.
+
+## Known limits (accepted 2026-12-06)
+- Publish is at-least-once in two cases: the process dies during an upload, or publish.db
+  cannot record a success after an upload (the error then names the upload id). The next
+  run uploads that key again.
+- Credential redaction finds a secret as is, URL-encoded, escaped or base64, but not when it
+  is encoded together with other text (e.g. base64 of "user:secret").
+- No command yet to resolve a publish.db row in `needs_review` (a person checks the platform
+  and fixes the row by hand) -> Stage 8 adds a resolve command.
 
 ## Next
 - Stage 5.5, in order, one PR each (items 1, 2 and 5 done): 6 -> 7 -> 8 -> 9b;
