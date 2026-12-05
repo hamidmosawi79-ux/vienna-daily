@@ -91,7 +91,7 @@ class OverlayTemplate(Protocol):
 @runtime_checkable
 class Publisher(Protocol):
     """Uploads one rendered video to one platform through its official API. Core calls it only
-    for a real publish (dry_run false AND publish.yaml real_publish true), never twice for the
+    for a real publish (dry_run false AND the real_publish flag on), never twice for the
     same duplicate key once it succeeded, and passes exactly the credentials it declared."""
 
     name: ClassVar[str]

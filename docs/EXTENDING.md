@@ -84,8 +84,9 @@ platform APIs only, never a username and password login.
    user = the credential's name). Never in YAML.
 
 Core (`vienna_daily/publish/core.py`) does the rest; a plugin cannot change it:
-- publishing is off unless BOTH `dry_run: false` (settings.yaml) and `real_publish: true`
-  (`config/publish.yaml`); otherwise the publisher is never built or called;
+- publishing is off unless BOTH `dry_run: false` (settings.yaml) and the feature flag
+  `real_publish` is on (`config/flags.yaml`); otherwise the publisher is never built or
+  called;
 - the duplicate key (file SHA-256, platform, profile) in `data/store/publish.db`: a
   succeeded key is skipped, an aborted (`started`) or `failed` one may run again;
 - if the plugin returned but its receipt is invalid or the file changed during the upload,
@@ -103,6 +104,23 @@ reported as stale and never removed automatically: check publish.db for rows in 
 and the platform for the upload, then delete the lock file by hand. `doctor` shows the
 lock's state. A publish also needs a separate approval per output and per platform
 (Stage 8).
+
+## Feature flags
+
+Every new capability is behind a feature flag, and every flag is off by default. The one
+place they are switched is `config/flags.yaml`; the flags that exist are listed, with what
+each switches on, in `FLAGS` in `vienna_daily/core/flags.py`. flags.yaml may name only those
+flags, each `true` or `false`; a known flag left out is off. `doctor` lists the flags that
+are on.
+
+To add a flag, in the PR that adds the capability:
+1. an entry in `FLAGS` (name -> what it switches on);
+2. a line `name: false` in `config/flags.yaml` (a test checks every flag is listed, off);
+3. the code asks `flags.is_on("name")` (asking for an unknown name is an error).
+
+Today's flags: `real_publish` (publish for real; also needs `dry_run: false`). `dry_run` in
+settings.yaml stays the global safety switch, not a flag. Plugins have their own
+`enabled: false` in plugins.yaml.
 
 ## Configuration
 

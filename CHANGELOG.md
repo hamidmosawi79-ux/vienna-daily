@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Feature flags (Stage 5.5 item 6): `config/flags.yaml` is the one place that switches
+  capabilities on. Every flag is off unless set to `true`; only flags listed in
+  `vienna_daily/core/flags.py` (`FLAGS`) are allowed; `doctor` lists the flags that are on.
 - Publish lock: `data/store/publish.lock` is held for the whole real publish run. A second
   run is refused ("Another publish is running", naming the process). A lock left by a crash
   is reported as stale (with what to check) and never removed automatically. `doctor` shows
@@ -103,6 +106,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- The real-publish switch is now the feature flag `real_publish` in `config/flags.yaml`;
+  `config/publish.yaml` is removed (it held only that switch). A real publish still also
+  needs `dry_run: false`.
 - `config/content.yaml` is `config_version` 2: the Gemini API version is the setting
   `api_version` (v1beta), no longer hard-coded. Version-1 files are read as v1beta.
 - New fact files are written as `fact_file` v1: `schema_version` first, `approved_at` and

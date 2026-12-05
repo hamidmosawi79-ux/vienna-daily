@@ -166,7 +166,7 @@ their own git worktree and log the commit SHA.
 - Stage 5.5 item 2b: render profiles (config/render.yaml: long_16x9 1920x1080, vertical_9x16
   1080x1920; H.264 High yuv420p 30 fps CFR 12M/maxrate 12M/bufsize 24M, AAC 48 kHz stereo
   192k, MP4 faststart) with an ffprobe gate tested on real encodes (CI installs ffmpeg).
-  Publish core: off unless dry_run false AND publish.yaml real_publish true; duplicate key
+  Publish core: off unless dry_run false AND real_publish true (now a flag); duplicate key
   (video sha256 + platform + profile) in data/store/publish.db (created by the first real
   publish, never auto-migrated); credentials only from .env or the Windows Credential
   Manager (keyring added to requirements.lock). No platform code yet (Stage 8). After
@@ -174,6 +174,10 @@ their own git worktree and log the commit SHA.
 - Publish lock: data/store/publish.lock is held for the whole real publish run; a second run
   is refused ("Another publish is running"); a lock left by a crash is reported as stale and
   never removed automatically. doctor shows the lock state.
+- Stage 5.5 item 6: feature flags. config/flags.yaml is the one place; every flag is off
+  unless set to true, only flags known in code (core/flags.py FLAGS) are allowed, and doctor
+  lists the flags that are on. The real-publish switch is now the flag `real_publish`;
+  config/publish.yaml is gone (it held only that switch). dry_run stays in settings.yaml.
 - Repo moved (2026-12-05): primary repo github.com/hamidmosawi79-ux/vienna-daily (every
   branch and the v0.1.0 tag, SHAs verified). The old repo hamidmosawi77-max/vienna-daily is
   kept read-only (remote old-origin; PRs #1-#14 stay there) until the lead archives it.
@@ -193,7 +197,7 @@ their own git worktree and log the commit SHA.
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 
 ## Next
-- Stage 5.5, in order, one PR each (items 1, 2 and 5 done): 6 -> 7 -> 8 -> 9b;
+- Stage 5.5, in order, one PR each (items 1, 2, 5 and 6 done): 7 -> 8 -> 9b;
   checkpoint C: report, CHANGELOG, tag v0.2.0.
 - Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
   a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in

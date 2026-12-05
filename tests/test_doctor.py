@@ -16,14 +16,13 @@ from vienna_daily.content.gemini import ENV_NAME
 from vienna_daily.content.settings import ContentConfigError
 from vienna_daily.content.store import DATABASE as CONTENT_DB
 from vienna_daily.core import Config, ConfigError
+from vienna_daily.core.flags import FlagError, Flags
 from vienna_daily.core.migrations import Database
 from vienna_daily.devtools import doctor
 from vienna_daily.edit.profiles import RenderProfileError
 from vienna_daily.ingest.errors import IngestConfigError
 from vienna_daily.ingest.index import DATABASE as CLIPS_DB
 from vienna_daily.plugins.registry import PluginError, Registry
-from vienna_daily.publish.core import PublishSettings
-from vienna_daily.publish.log import PublishError
 
 GB = 1024**3
 
@@ -70,7 +69,7 @@ def run(tmp_path: Path, **overrides: Any) -> list[doctor.Check]:
         "load_source": lambda: source,
         "load_content": lambda: None,
         "load_registry": lambda: Registry({}, {"fact_source": "dummy"}),
-        "load_publish": lambda: PublishSettings(),
+        "load_flags": lambda: Flags(),
         "load_profiles": lambda: None,
         "run": version_run,
         "free_bytes": lambda _: 100 * GB,
@@ -231,20 +230,23 @@ def test_publishing_switches_and_files(tmp_path: Path) -> None:
     checks = by_name(run(tmp_path))
     assert checks["publishing"].line() == "[  OK] publishing: off (dry run; needs both switches)"
     assert checks["render.yaml"].status == "OK"
+    assert checks["feature flags"].line() == "[  OK] feature flags: all off (1 known)"
     assert checks["publish.db"].line() == (
         "[  OK] publish.db: not created yet (the first real publish creates it)"
     )
     real = dataclasses.replace(make_config(tmp_path), dry_run=False)
-    on = by_name(run(tmp_path, config=real, load_publish=lambda: PublishSettings(True)))
+    flag_on = Flags({"real_publish": True})
+    on = by_name(run(tmp_path, config=real, load_flags=lambda: flag_on))
     assert on["publishing"].status == "WARN" and "REAL publishing is ON" in on["publishing"].detail
+    assert on["feature flags"].line() == "[  OK] feature flags: on: real_publish"
     assert by_name(run(tmp_path, config=real))["publishing"].status == "OK"  # one switch only
 
-    def bad_publish() -> PublishSettings:
-        raise PublishError("publish.yaml: 'real_publish' must be true or false")
+    def bad_flags() -> Flags:
+        raise FlagError("flags.yaml: flag 'real_publish' must be true or false")
 
     def bad_render() -> None:
         raise RenderProfileError("render.yaml broken")
 
-    checks = by_name(run(tmp_path, load_publish=bad_publish, load_profiles=bad_render))
-    assert checks["publish.yaml"].status == checks["render.yaml"].status == "FAIL"
+    checks = by_name(run(tmp_path, load_flags=bad_flags, load_profiles=bad_render))
+    assert checks["flags.yaml"].status == checks["render.yaml"].status == "FAIL"
     assert "publishing" not in checks

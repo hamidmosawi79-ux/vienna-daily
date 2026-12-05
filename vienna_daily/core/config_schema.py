@@ -66,7 +66,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "brand": Schema("brand.yaml", 1, {0: _unchanged}),
     "plugins": Schema("plugins.yaml", 1, {0: _unchanged}),
     "render": Schema("render.yaml", 1, {0: _unchanged}),
-    "publish": Schema("publish.yaml", 1, {0: _unchanged}),
+    "flags": Schema("flags.yaml", 1, {0: _unchanged}),
 }
 
 
