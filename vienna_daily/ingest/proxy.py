@@ -18,8 +18,9 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from vienna_daily.contracts import MediaInfo
+from vienna_daily.core.media_tools import Runner
 from vienna_daily.ingest.errors import ProbeError, ProxyError
-from vienna_daily.ingest.probe import Runner, find_tool
+from vienna_daily.ingest.probe import find_tool
 from vienna_daily.ingest.safety import ensure_outside
 from vienna_daily.ingest.settings import ProxySettings
 

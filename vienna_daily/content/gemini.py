@@ -30,7 +30,6 @@ from vienna_daily.core.config import Config
 
 ENV_NAME = "GEMINI_API_KEY"  # name of the .env entry (the value is only ever read from .env)
 REDIRECT_HOST = "vertexaisearch.cloud.google.com"  # host of grounding redirect URLs
-API_VERSION = "v1beta"  # see http_options()
 _USER_AGENT = "vienna-daily/0.1 (source link check)"
 _AUTH_CODES = (401, 403)
 _RETRY_CODES = (429,)
@@ -192,11 +191,11 @@ def resolve_url(url: str, timeout: float, opener: Opener | None = None) -> str |
 
 
 def http_options(settings: ContentSettings) -> types.HttpOptions:
-    """SDK HTTP options. The API version is pinned to v1beta: google-genai 3.6 defaults the
-    Gemini API to v1 (GOOGLE_AI_API_DEFAULT_VERSION), where gemini-2.5-flash refuses the
-    Google Search tool ("Search as tool is not enabled for api version v1")."""
+    """SDK HTTP options: the API version from content.yaml (`api_version`, v1beta: google-genai
+    defaults the Gemini API to v1, where gemini-2.5-flash refuses the Google Search tool) and
+    the request timeout."""
     return types.HttpOptions(
-        api_version=API_VERSION, timeout=round(settings.request_timeout * 1000)
+        api_version=settings.api_version, timeout=round(settings.request_timeout * 1000)
     )
 
 

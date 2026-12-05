@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,6 +15,7 @@ from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
 DEFAULT_CONTENT = PROJECT_ROOT / "config" / "content.yaml"
 DEFAULT_TOPICS = PROJECT_ROOT / "config" / "topics.yaml"
 THINKING_LEVELS = ("minimal", "low", "medium", "high")
+_API_VERSION = re.compile(r"^v[0-9]+((alpha|beta)[0-9]*)?$")  # v1, v1beta, v1alpha2 ...
 
 
 class ContentConfigError(Exception):
@@ -52,6 +54,8 @@ class ContentSettings:
     ranking_words: tuple[str, ...] = ()
     # Lower-case domains of official sources (subdomains count).
     official_domains: tuple[str, ...] = ()
+    # Gemini API version for the SDK (content.yaml `api_version`).
+    api_version: str = "v1beta"
 
 
 @dataclass(frozen=True)
@@ -61,6 +65,7 @@ class Category:
 
 
 CONTENT_KEYS = (
+    "api_version",
     "models",
     "temperature",
     "thinking_levels",
@@ -174,6 +179,15 @@ def _words(data: Mapping[str, Any], key: str) -> tuple[str, ...]:
     return cleaned
 
 
+def _api_version(data: Mapping[str, Any]) -> str:
+    value = _get(data, "api_version", "")
+    if not isinstance(value, str) or not _API_VERSION.fullmatch(value):
+        raise ContentConfigError(
+            f"Content setting 'api_version' must look like v1 or v1beta, got {value!r}"
+        )
+    return value
+
+
 def parse_content_settings(data: Mapping[str, Any]) -> ContentSettings:
     data = upgrade("content", data, ContentConfigError)
     check_keys(data, CONTENT_KEYS, "", ContentConfigError, "content")
@@ -200,6 +214,7 @@ def parse_content_settings(data: Mapping[str, Any]) -> ContentSettings:
         thinking_levels=_thinking_levels(data),
         ranking_words=_words(data, "ranking_words"),
         official_domains=_words(data, "official_domains"),
+        api_version=_api_version(data),
     )
 
 

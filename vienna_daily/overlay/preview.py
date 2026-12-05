@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import io
 import json
-import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -24,6 +23,7 @@ import yaml
 from PIL import Image
 
 from vienna_daily.core.config import PROJECT_ROOT
+from vienna_daily.core.media_tools import ToolError, find_tool
 from vienna_daily.overlay.brand import Brand, BrandError, load_brand
 from vienna_daily.overlay.render import OverlayError, OverlaySpec, render_overlay, save_png
 
@@ -69,10 +69,10 @@ def crop_filter(crop: Crop, out_width: int, out_height: int) -> str:
 
 
 def _tool(name: str) -> str:
-    path = shutil.which(name)
-    if path is None:
-        raise PreviewError(f"{name} not found on PATH")
-    return path
+    try:
+        return find_tool(name)
+    except ToolError as exc:
+        raise PreviewError(str(exc)) from None
 
 
 def _run(command: list[str]) -> bytes:

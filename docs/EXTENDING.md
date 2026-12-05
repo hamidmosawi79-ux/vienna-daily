@@ -60,6 +60,24 @@ error. All paths come from `config/settings.yaml` (`paths.*`); code never builds
 from a hard-coded folder name. Input folders (source footage) are set per stage and are never
 created by the code.
 
+## External services and the machine check
+
+- **Gemini**: every call goes through `GeminiClient` (`vienna_daily/content/gemini.py`).
+  Model names and the API version (`api_version`) are in `config/content.yaml`.
+- **ffmpeg / ffprobe**: found through `vienna_daily/core/media_tools.py` (`find_tool`) and run
+  through an injected `Runner` (subprocess.run-compatible), so tests pass a fake runner.
+- **Tests never use the network.** `tests/conftest.py` makes socket connections and DNS
+  lookups fail in every test that is not marked `live`. Use the fakes in
+  `tests/content_fakes.py`, or the recorded responses in `tests/fixtures/gemini`
+  (`tests/gemini_recorded.py`). To record them again, delete the files and run
+  `.venv\Scripts\python.exe -m vienna_daily.devtools.record_gemini`. That makes two live
+  calls with the key in `.env`; the key never reaches a file.
+- **Machine check:** `.venv\Scripts\python.exe -m vienna_daily.devtools.doctor` (read only)
+  checks the config files, the ffmpeg/ffprobe versions, the folders, free disk space, the
+  Gemini key (never shown) and the database versions. Run it after setting up a machine or
+  updating the code. It exits with code 1 if anything would make a run fail.
+- New platforms (YouTube, Instagram, TikTok) come as publisher plugins (ADR 0005, item 2).
+
 ## Change a stage contract
 
 Data that crosses a stage boundary is a contract model in `vienna_daily/contracts/`

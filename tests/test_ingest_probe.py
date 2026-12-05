@@ -183,10 +183,10 @@ def test_run_ffprobe_timeout() -> None:
 
 
 def test_find_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("vienna_daily.overlay.preview.shutil.which", lambda name: None)
+    monkeypatch.setattr("vienna_daily.core.media_tools.shutil.which", lambda name: None)
     with pytest.raises(IngestError, match="ffprobe not found on PATH"):
         find_tool("ffprobe")
-    monkeypatch.setattr("vienna_daily.overlay.preview.shutil.which", lambda name: f"C:/{name}")
+    monkeypatch.setattr("vienna_daily.core.media_tools.shutil.which", lambda name: f"C:/{name}")
     assert find_tool("ffmpeg") == "C:/ffmpeg"
     seen: list[list[str]] = []
 

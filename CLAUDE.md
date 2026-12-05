@@ -29,6 +29,7 @@
   - Lint/format: `.venv\Scripts\python.exe -m ruff check .` and `... -m ruff format .`
   - Types: `.venv\Scripts\python.exe -m mypy`
   - All gates: `.venv\Scripts\python.exe -m pre_commit run --all-files`
+  - Machine check (read only): `.venv\Scripts\python.exe -m vienna_daily.devtools.doctor`
 
 # Output targets (planned target, not yet implemented)
 Every video in two formats:
