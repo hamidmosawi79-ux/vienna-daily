@@ -64,6 +64,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "content": Schema("content.yaml", 2, {0: _unchanged, 1: _content_1_to_2}),
     "topics": Schema("topics.yaml", 1, {0: _unchanged}),
     "brand": Schema("brand.yaml", 1, {0: _unchanged}),
+    "plugins": Schema("plugins.yaml", 1, {0: _unchanged}),
 }
 
 

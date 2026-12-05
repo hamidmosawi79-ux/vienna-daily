@@ -4,6 +4,7 @@
 
 Checks:
 - settings.yaml, ingest.yaml and content.yaml load;
+- plugins.yaml loads and every enabled plugin passes the registry's checks;
 - ffmpeg and ffprobe are on PATH, with their versions;
 - the data folders and the ingest source folder exist;
 - each drive the data folders are on has at least --min-free-gb free;
@@ -38,6 +39,7 @@ from vienna_daily.core.migrations import MIGRATE_COMMAND, Database, read_only_ur
 from vienna_daily.ingest.errors import IngestConfigError
 from vienna_daily.ingest.index import DATABASE as CLIPS_DB
 from vienna_daily.ingest.settings import load_ingest_settings
+from vienna_daily.plugins.registry import PluginError, Registry, load_plugins
 
 Status = Literal["OK", "WARN", "FAIL"]
 FreeBytes = Callable[[Path], int]  # free bytes on the drive holding the path
@@ -53,6 +55,16 @@ class Check:
 
     def line(self) -> str:
         return f"[{self.status:>4}] {self.name}: {self.detail}"
+
+
+def check_plugins(load_registry: Callable[[], Registry]) -> Check:
+    """plugins.yaml loads (each enabled plugin imports and matches its interface)."""
+    try:
+        registry = load_registry()
+    except (PluginError, OSError) as exc:
+        return Check("FAIL", "plugins.yaml", str(exc))
+    active = ", ".join(f"{kind}={name}" for kind, name in sorted(registry.active.items()))
+    return Check("OK", "plugins.yaml", f"loads (active: {active or 'none'})")
 
 
 def check_tools(run: Runner = subprocess.run) -> list[Check]:
@@ -174,6 +186,7 @@ def run_checks(
     load: Callable[[], Config] = load_config,
     load_source: Callable[[], Path] = lambda: load_ingest_settings().source,
     load_content: Callable[[], object] = load_content_settings,
+    load_registry: Callable[[], Registry] = load_plugins,
     run: Runner = subprocess.run,
     free_bytes: FreeBytes = _free_bytes,
 ) -> list[Check]:
@@ -193,6 +206,7 @@ def run_checks(
         checks.append(Check("OK", "content.yaml", "loads"))
     except (ContentConfigError, OSError) as exc:
         checks.append(Check("FAIL", "content.yaml", str(exc)))
+    checks.append(check_plugins(load_registry))
     checks += check_tools(run)
     checks += check_folders(config, source)
     checks += check_disk(config, min_free_gb, free_bytes)

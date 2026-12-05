@@ -63,6 +63,8 @@ from vienna_daily.contracts import ContractError, SourceRef
 from vienna_daily.core.config import Config
 from vienna_daily.overlay import Brand, OverlayError, load_brand, render_overlay
 from vienna_daily.overlay.preview import PreviewError
+from vienna_daily.plugins.protocols import NoSettings
+from vienna_daily.plugins.registry import PluginError
 
 DAY = date(2026, 12, 2)
 VIENNA = ZoneInfo("Europe/Vienna")
@@ -1187,3 +1189,40 @@ def test_cli_bad_arguments(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as caught:
         main(argv)
     assert caught.value.code == 2
+
+
+def test_cli_stops_on_a_broken_plugins_yaml_before_api_calls(
+    cli: FakeGenerate, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken() -> None:
+        raise PluginError("plugin 'x' (fact_sources) supports interface 0, this code needs 1")
+
+    monkeypatch.setattr(daily_fact, "load_plugins", broken)
+    assert main(["--date", "2026-12-02"]) == 1
+    assert "PluginError: plugin 'x'" in capsys.readouterr().err
+    assert cli.calls == []  # no tokens spent
+
+
+def test_preview_refuses_an_overlay_of_another_size(
+    tmp_path: Path, brand: Brand, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from plugin_dummies.good import DummyOverlay  # draws 64 x 32
+
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"x")
+    with pytest.raises(OverlayError, match=r"draws \(64, 32\)"):
+        save_preview(_fact(), video, 1.0, tmp_path, brand, DummyOverlay(NoSettings()))
+
+
+# runpy warns that the module is already imported: that is the situation under test.
+@pytest.mark.filterwarnings("ignore:'vienna_daily.content.daily_fact' found in sys.modules")
+def test_running_as_main_uses_the_imported_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`python -m vienna_daily.content.daily_fact` loads this file as __main__, and plugins
+    import vienna_daily.content.daily_fact again. The __main__ guard must call the imported
+    module's main, so its exception classes (NoFactToday) are the ones main() catches."""
+    import runpy
+
+    monkeypatch.setattr(daily_fact, "main", lambda: 7)
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_module("vienna_daily.content.daily_fact", run_name="__main__")
+    assert exit_info.value.code == 7

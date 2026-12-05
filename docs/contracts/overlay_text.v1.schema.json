@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "english": {
+      "minLength": 1,
+      "title": "English",
+      "type": "string"
+    },
+    "persian": {
+      "minLength": 1,
+      "title": "Persian",
+      "type": "string"
+    },
+    "source": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Source"
+    },
+    "title": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Title"
+    }
+  },
+  "required": [
+    "english",
+    "persian"
+  ],
+  "title": "OverlayText",
+  "type": "object"
+}

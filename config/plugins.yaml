@@ -1,0 +1,21 @@
+# Plugins (docs/adr/0005). Only what is listed and enabled here runs. Loaded and checked once at
+# start-up by vienna_daily/plugins/registry.py; only modules under vienna_daily.plugins. may be
+# named. A new plugin is a new module plus an entry here (enabled: false until switched on).
+config_version: 1   # see vienna_daily/core/config_schema.py
+
+# The plugin of each kind the pipeline uses (must be enabled below).
+active:
+  fact_source: gemini_daily
+  overlay_template: default
+
+fact_sources:
+  gemini_daily:      # grounded + verified bilingual fact with Gemini (config/content.yaml)
+    module: vienna_daily.plugins.fact_source.gemini_daily:GeminiDailyFactSource
+    enabled: true
+    settings: {}
+
+overlay_templates:
+  default:           # the brand's text layer (config/brand.yaml)
+    module: vienna_daily.plugins.overlay.default:DefaultOverlay
+    enabled: true
+    settings: {}

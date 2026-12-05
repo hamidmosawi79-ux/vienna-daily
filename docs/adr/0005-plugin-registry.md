@@ -44,8 +44,8 @@ registry. Two other approaches were rejected:
     `module:attribute`, `enabled`, and its settings.
   - Only modules under `vienna_daily.plugins.` may be named. There is no auto-discovery.
   - New plugins default to `enabled: false` (item 6, feature flags).
-- **`load_plugins(config) -> Registry` runs once at start-up and fails fast.** For every
-  enabled entry it checks:
+- **`load_plugins(path=config/plugins.yaml) -> Registry` runs once at start-up and fails
+  fast.** For every enabled entry it checks:
   - the module imports;
   - the object has every Protocol member;
   - the interface version matches;
