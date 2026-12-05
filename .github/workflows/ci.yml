@@ -23,6 +23,18 @@ jobs:
           python -m pip install --upgrade pip
           pip install -c requirements.lock -e ".[dev]"
 
+      # The render profile tests encode a test clip and check it with ffprobe
+      # (tests/test_render_profiles.py); VIENNA_REQUIRE_FFMPEG makes them fail, not skip,
+      # if ffmpeg is missing.
+      - name: ffmpeg
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --version 9.1.0 -y --no-progress  # as on the dev PC
+          }
+          ffmpeg -hide_banner -version | Select-Object -First 1
+          ffprobe -hide_banner -version | Select-Object -First 1
+
       - name: Ruff lint
         run: ruff check .
 
@@ -33,4 +45,6 @@ jobs:
         run: mypy
 
       - name: Pytest
+        env:
+          VIENNA_REQUIRE_FFMPEG: "1"
         run: pytest

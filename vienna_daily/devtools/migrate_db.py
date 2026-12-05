@@ -39,6 +39,7 @@ from vienna_daily.core.migrations import (
 )
 from vienna_daily.core.safe_files import sha256
 from vienna_daily.ingest.index import DATABASE as CLIPS_DB
+from vienna_daily.publish.log import DATABASE as PUBLISH_DB
 
 
 @dataclass(frozen=True)
@@ -138,7 +139,8 @@ def _print(result: Result, label: str) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m vienna_daily.devtools.migrate_db",
-        description="Dry-run (default) or apply the schema migrations of content.db and clips.db.",
+        description="Dry-run (default) or apply the schema migrations of content.db, clips.db "
+        "and publish.db.",
     )
     parser.add_argument("--apply", action="store_true", help="migrate the real databases")
     args = parser.parse_args(argv)
@@ -151,6 +153,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     targets = (
         (paths.store_dir / CONTENT_DB.name, CONTENT_DB),
         (paths.work_dir / CLIPS_DB.name, CLIPS_DB),
+        (paths.store_dir / PUBLISH_DB.name, PUBLISH_DB),
     )
     failed = False
     with tempfile.TemporaryDirectory(prefix="migrate-dry-run-") as scratch:

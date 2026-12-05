@@ -1,6 +1,6 @@
 """Optional end-to-end check with the real ffmpeg/ffprobe on a generated 1 s clip.
 
-Skipped when ffmpeg or ffprobe is not on PATH (e.g. in CI).
+Skipped when ffmpeg or ffprobe is not on PATH (CI installs them).
 """
 
 from __future__ import annotations

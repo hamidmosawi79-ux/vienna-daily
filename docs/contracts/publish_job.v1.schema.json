@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "fact_date": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "title": "Fact Date",
+      "type": "string"
+    },
+    "platform": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "Platform",
+      "type": "string"
+    },
+    "profile": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "Profile",
+      "type": "string"
+    },
+    "tags": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Tags",
+      "type": "array"
+    },
+    "title": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    },
+    "video": {
+      "minLength": 1,
+      "title": "Video",
+      "type": "string"
+    }
+  },
+  "required": [
+    "fact_date",
+    "video",
+    "platform",
+    "profile",
+    "title"
+  ],
+  "title": "PublishJob",
+  "type": "object"
+}

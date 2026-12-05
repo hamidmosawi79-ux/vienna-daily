@@ -18,6 +18,14 @@ from vienna_daily.contracts.fact import (
     write_fact_file,
 )
 from vienna_daily.contracts.overlay import OverlayText
+from vienna_daily.contracts.publish import (
+    PublishJob,
+    PublishReceipt,
+    PublishRecord,
+    PublishResult,
+    publish_key,
+)
+from vienna_daily.contracts.render import RenderProfile
 
 # Every contract model; nested ones too, so a change to them also needs a version bump.
 CONTRACTS: tuple[type[Contract], ...] = (
@@ -26,6 +34,11 @@ CONTRACTS: tuple[type[Contract], ...] = (
     FactVerification,
     MediaInfo,
     OverlayText,
+    PublishJob,
+    PublishReceipt,
+    PublishRecord,
+    PublishResult,
+    RenderProfile,
     SourceRef,
     StoredFact,
 )
@@ -41,11 +54,17 @@ __all__ = [
     "FactVerification",
     "MediaInfo",
     "OverlayText",
+    "PublishJob",
+    "PublishReceipt",
+    "PublishRecord",
+    "PublishResult",
+    "RenderProfile",
     "SourceRef",
     "StoredFact",
     "canonical_content",
     "content_sha256",
     "fact_file_path",
+    "publish_key",
     "read_fact_file",
     "validate",
     "write_fact_file",

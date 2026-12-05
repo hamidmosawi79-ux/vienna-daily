@@ -1,0 +1,52 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "title": "Key",
+      "type": "string"
+    },
+    "platform": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "Platform",
+      "type": "string"
+    },
+    "profile": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "Profile",
+      "type": "string"
+    },
+    "remote_id": {
+      "default": "",
+      "title": "Remote Id",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "dry_run",
+        "published",
+        "skipped_duplicate"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "url": {
+      "default": "",
+      "title": "Url",
+      "type": "string"
+    },
+    "video_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Video Sha256",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "video_sha256",
+    "platform",
+    "profile",
+    "status"
+  ],
+  "title": "PublishResult",
+  "type": "object"
+}

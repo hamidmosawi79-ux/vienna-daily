@@ -59,18 +59,27 @@ registry. Two other approaches were rejected:
   - A new plugin is tested without writing new conformance tests.
   - A dummy plugin under `tests/` registers through a test `plugins.yaml` with no change to
     core code.
-- **Publisher contract: publishing is idempotent.**
-  - Core, not the plugin, records every upload as (SHA-256 of the output file, platform,
-    upload id, time).
-  - The record is kept in a publish log in `data/store`, because it cannot be rebuilt.
-  - Before calling a publisher, core looks up (checksum, platform). If it is already
-    recorded, core does not upload again and reports the existing upload id.
-  - `dry_run` uploads are never recorded.
-  - Tests: a second publish of the same output to the same platform does not call the plugin;
-    the same output to another platform does.
+- **Publisher contract: publishing is idempotent** (as built in item 2b,
+  `vienna_daily/publish/`).
+  - Core, not the plugin, records every attempt in `data/store/publish.db` (its own numbered
+    migrations, `auto_migrate=False`, created only by the first real publish), because it
+    cannot be rebuilt.
+  - The duplicate key is (SHA-256 of the output file, platform, render profile). A key
+    recorded as succeeded is never published again; core reports the existing upload id.
+    A `started` (aborted) or `failed` attempt may run again; `attempts` counts them. If the
+    plugin returned but the receipt is invalid or the file changed, the key is
+    `needs_review` and never retried automatically (the upload may exist).
+  - Dry runs are never recorded and never open publish.db.
+  - Tests: a second publish of the same output to the same platform and profile does not
+    call the plugin; another profile, platform or file does.
 - **Core rules stay in core, not in plugins:**
-  - The core passes `dry_run` to every publisher, and a plugin cannot turn it off.
-  - Credentials come from `.env` through core.
+  - Publishing is off unless BOTH `dry_run: false` (settings.yaml) and `real_publish: true`
+    (publish.yaml). Otherwise core never builds or calls a publisher (amended in item 2b:
+    stricter than passing `dry_run` to the plugin, which a plugin could ignore).
+  - Credentials: a publisher declares the names it needs (`credential_names`); core reads
+    them from `.env` or the Windows Credential Manager (keyring) only for a real publish,
+    and removes their values from everything it logs, stores or raises. A plugin setting
+    that looks like a credential is refused at load.
   - Official platform APIs only.
 
 ## Example
@@ -105,7 +114,9 @@ class YouTubePublisher:  # satisfies Publisher, structurally
     interface_version = 1
     settings_model = YouTubeSettings
 
-    def publish(self, job: PublishJob, *, dry_run: bool) -> PublishResult: ...
+    credential_names = ("YOUTUBE_REFRESH_TOKEN",)
+
+    def publish(self, job: PublishJob, video: Path, credentials: Credentials) -> PublishReceipt: ...
 ```
 
 - Adding a 4:5 feed format is one new profile in `render.yaml`.

@@ -1,0 +1,29 @@
+# Output profiles (Stage 5.5 item 2b; contract: vienna_daily/contracts/render.py).
+# Every video is made in each profile. Codec fields accept only what the code can produce and
+# check (H.264 High / yuv420p / AAC / MP4 + faststart); see docs/EXTENDING.md.
+config_version: 1   # see vienna_daily/core/config_schema.py
+
+profiles:
+  long_16x9:          # YouTube, about 3 minutes
+    width: 1920
+    height: 1080
+    min_seconds: 150
+    max_seconds: 210
+    fps: 30
+    video_bitrate: 12M
+    maxrate: 12M
+    bufsize: 24M
+    sample_rate: 48000
+    audio_bitrate: 192k
+
+  vertical_9x16:      # Reels / TikTok / Shorts
+    width: 1080
+    height: 1920
+    min_seconds: 45
+    max_seconds: 60
+    fps: 30
+    video_bitrate: 12M
+    maxrate: 12M
+    bufsize: 24M
+    sample_rate: 48000
+    audio_bitrate: 192k

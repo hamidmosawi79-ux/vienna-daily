@@ -1,0 +1,81 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempts": {
+      "minimum": 1,
+      "title": "Attempts",
+      "type": "integer"
+    },
+    "error": {
+      "default": "",
+      "title": "Error",
+      "type": "string"
+    },
+    "fact_date": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "title": "Fact Date",
+      "type": "string"
+    },
+    "finished_at": {
+      "default": "",
+      "title": "Finished At",
+      "type": "string"
+    },
+    "key": {
+      "title": "Key",
+      "type": "string"
+    },
+    "platform": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "Platform",
+      "type": "string"
+    },
+    "profile": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "Profile",
+      "type": "string"
+    },
+    "remote_id": {
+      "default": "",
+      "title": "Remote Id",
+      "type": "string"
+    },
+    "started_at": {
+      "minLength": 1,
+      "title": "Started At",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "started",
+        "succeeded",
+        "failed",
+        "needs_review"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "url": {
+      "default": "",
+      "title": "Url",
+      "type": "string"
+    },
+    "video_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Video Sha256",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "video_sha256",
+    "platform",
+    "profile",
+    "fact_date",
+    "status",
+    "attempts",
+    "started_at"
+  ],
+  "title": "PublishRecord",
+  "type": "object"
+}

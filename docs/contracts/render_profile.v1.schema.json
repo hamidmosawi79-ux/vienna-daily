@@ -1,0 +1,121 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "audio_bitrate": {
+      "title": "Audio Bitrate",
+      "type": "string"
+    },
+    "audio_codec": {
+      "const": "aac",
+      "default": "aac",
+      "title": "Audio Codec",
+      "type": "string"
+    },
+    "bufsize": {
+      "title": "Bufsize",
+      "type": "string"
+    },
+    "channels": {
+      "const": 2,
+      "default": 2,
+      "title": "Channels",
+      "type": "integer"
+    },
+    "container": {
+      "const": "mp4",
+      "default": "mp4",
+      "title": "Container",
+      "type": "string"
+    },
+    "faststart": {
+      "const": true,
+      "default": true,
+      "title": "Faststart",
+      "type": "boolean"
+    },
+    "fps": {
+      "maximum": 120,
+      "minimum": 1,
+      "title": "Fps",
+      "type": "integer"
+    },
+    "height": {
+      "maximum": 7680,
+      "minimum": 16,
+      "multipleOf": 2,
+      "title": "Height",
+      "type": "integer"
+    },
+    "max_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Max Seconds",
+      "type": "number"
+    },
+    "maxrate": {
+      "title": "Maxrate",
+      "type": "string"
+    },
+    "min_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Min Seconds",
+      "type": "number"
+    },
+    "name": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "Name",
+      "type": "string"
+    },
+    "pix_fmt": {
+      "const": "yuv420p",
+      "default": "yuv420p",
+      "title": "Pix Fmt",
+      "type": "string"
+    },
+    "sample_rate": {
+      "default": 48000,
+      "enum": [
+        44100,
+        48000
+      ],
+      "title": "Sample Rate",
+      "type": "integer"
+    },
+    "video_bitrate": {
+      "title": "Video Bitrate",
+      "type": "string"
+    },
+    "video_codec": {
+      "const": "h264",
+      "default": "h264",
+      "title": "Video Codec",
+      "type": "string"
+    },
+    "video_profile": {
+      "const": "high",
+      "default": "high",
+      "title": "Video Profile",
+      "type": "string"
+    },
+    "width": {
+      "maximum": 7680,
+      "minimum": 16,
+      "multipleOf": 2,
+      "title": "Width",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name",
+    "width",
+    "height",
+    "min_seconds",
+    "max_seconds",
+    "fps",
+    "video_bitrate",
+    "maxrate",
+    "bufsize",
+    "audio_bitrate"
+  ],
+  "title": "RenderProfile",
+  "type": "object"
+}
