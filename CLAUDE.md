@@ -13,3 +13,21 @@
 12. On this machine Windows Smart App Control blocks unsigned .exe launchers.
     Always run tools as `.venv\Scripts\python.exe -m <tool>`. Never disable Smart App Control.
 13. The project lives at D:\ViennaDaily. Never move or copy it elsewhere unless a stage says so.
+
+# Project map (reference; the rules above take precedence)
+- `vienna_daily/`: pipeline package: ingest, scenes, edit, overlay, content, review, publish,
+  pipeline, contracts, core, devtools. `tests/`: pytest suite. `config/`: settings (YAML).
+- `assets/`: fonts, LUTs, watermark. `docs/`: PLAN, ADRs, EXTENDING, BACKLOG, contracts.
+- `data/store`: precious (content.db, facts). `data/work`: rebuildable (clips.db, proxies).
+  `data/output`: renders. Raw footage is outside the repo (config/ingest.yaml), read only.
+- Commands (PowerShell, from the repo root):
+  - Install: `.venv\Scripts\python.exe -m pip install -c requirements.lock -e ".[dev]"`
+  - Test: `.venv\Scripts\python.exe -m pytest`
+  - Lint/format: `.venv\Scripts\python.exe -m ruff check .` and `... -m ruff format .`
+  - Types: `.venv\Scripts\python.exe -m mypy`
+  - All gates: `.venv\Scripts\python.exe -m pre_commit run --all-files`
+
+# Output targets (planned target, not yet implemented)
+Every video in two formats:
+- Long YouTube video, about 3 minutes, 1920x1080.
+- Vertical video for Reels/TikTok, 1080x1920.
