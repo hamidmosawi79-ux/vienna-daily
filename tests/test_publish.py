@@ -275,9 +275,11 @@ def test_a_key_published_meanwhile_is_skipped(
 @pytest.mark.parametrize(
     ("mode", "problem"),
     [
-        ("bad_receipt", "invalid receipt: publish receipt"),
-        ("not_a_receipt", "invalid receipt: publish receipt"),
+        ("bad_receipt", "invalid receipt: ContractError: publish receipt"),
+        ("not_a_receipt", "invalid receipt: ContractError: publish receipt"),
         ("change_file", "the video file changed during the upload"),
+        ("delete_file", "the video could not be read after the upload: FileNotFoundError"),
+        ("unreadable_receipt", r"invalid receipt: ValueError: cannot serialize \*\*\*"),
     ],
 )
 def test_a_returned_upload_with_a_problem_is_never_retried(
@@ -287,8 +289,9 @@ def test_a_returned_upload_with_a_problem_is_never_retried(
     with pytest.raises(PublishError, match=f"needs review: {problem}"):
         run(tmp_path, video, registry=registry(mode))
     (row,) = db_rows(tmp_path)
-    assert row["status"] == "needs_review" and problem in row["error"]
-    video.write_bytes(b"rendered video bytes")  # the original file again (change_file)
+    assert row["status"] == "needs_review" and row["error"].startswith(problem.split(":")[0])
+    assert FAKE_TOKEN not in row["error"]
+    video.write_bytes(b"rendered video bytes")  # the original file again (change/delete)
     with pytest.raises(PublishError, match="needs review"):
         run(tmp_path, video)  # a healthy plugin is not called either
     assert len(DummyPublisher.calls) == 1

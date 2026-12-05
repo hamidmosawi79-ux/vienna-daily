@@ -40,7 +40,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from vienna_daily.contracts import ContractError, validate
+from vienna_daily.contracts import validate
 from vienna_daily.contracts.publish import (
     PublishJob,
     PublishReceipt,
@@ -183,18 +183,28 @@ def publish(
 
         # The plugin returned: the platform may hold the upload now. From here an attempt is
         # never "failed" (that would upload again); a problem means "needs_review".
+        # Every check here is guarded: an exception (a receipt that cannot be read, a video
+        # deleted or locked before the re-hash) must still close the attempt.
         problem = ""
-        data = returned.model_dump() if isinstance(returned, BaseModel) else returned
+        receipt = None
         try:
+            data = returned.model_dump() if isinstance(returned, BaseModel) else returned
             receipt = validate(PublishReceipt, data, "publish receipt")
-        except ContractError as exc:
-            problem = credentials.redact(f"invalid receipt: {exc}")[:MAX_ERROR]
-        if not problem and file_sha256(video) != sha:
-            problem = "the video file changed during the upload"
+        except Exception as exc:
+            problem = "invalid receipt: " + describe(exc, credentials)
+        if not problem:
+            try:
+                if file_sha256(video) != sha:
+                    problem = "the video file changed during the upload"
+            except OSError as exc:
+                problem = "the video could not be read after the upload: " + describe(
+                    exc, credentials
+                )
         if problem:
-            _record(log, key, "needs_review", clock, error=problem)
+            _record(log, key, "needs_review", clock, error=problem[:MAX_ERROR])
             logger.error("Publish needs review (attempt %d) %s: %s", attempt, key, problem)
-            raise PublishError(_review_text(key, problem))
+            raise PublishError(_review_text(key, problem[:MAX_ERROR]))
+        assert receipt is not None  # set whenever there is no problem
         remote_id = credentials.redact(receipt.remote_id)
         url = credentials.redact(receipt.url)
         _record(log, key, "succeeded", clock, remote_id=remote_id, url=url)

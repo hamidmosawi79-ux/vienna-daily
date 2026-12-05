@@ -94,7 +94,8 @@ def secret_forms(secret: str) -> set[str]:
 
 def redact(text: str, secrets: Iterable[str]) -> str:
     """`text` with every secret value, in any form of secret_forms, replaced by ***.
-    A safety net only: core also never logs or stores what a plugin was given."""
+    A safety net only: core also never logs or stores what a plugin was given. A secret
+    encoded together with other text (e.g. base64 of "user:secret") is not found."""
     forms = set().union(*(secret_forms(s) for s in secrets if s))
     for form in sorted(forms, key=len, reverse=True):
         text = text.replace(form, "***")

@@ -94,7 +94,15 @@ class DummyPublisherSettings(BaseModel):
     # returns an invalid receipt; not_a_receipt: returns a dict; change_file: rewrites the
     # video during the upload.
     mode: Literal[
-        "ok", "fail", "fail_encoded", "leak", "bad_receipt", "not_a_receipt", "change_file"
+        "ok",
+        "fail",
+        "fail_encoded",
+        "leak",
+        "bad_receipt",
+        "not_a_receipt",
+        "change_file",
+        "delete_file",
+        "unreadable_receipt",
     ] = "ok"
 
 
@@ -123,5 +131,18 @@ class DummyPublisher:
             return {"id": token}  # type: ignore[return-value]  # a broken plugin, on purpose
         if self.mode == "change_file":
             video.write_bytes(b"changed while uploading")
+        if self.mode == "delete_file":
+            video.unlink()
+        if self.mode == "unreadable_receipt":
+            return _UnreadableReceipt(token=token)  # type: ignore[return-value]  # broken on purpose
         remote = f"id-{token}" if self.mode == "leak" else f"id-{len(DummyPublisher.calls)}"
         return PublishReceipt(remote_id=remote, url=f"https://example.invalid/{remote}")
+
+
+class _UnreadableReceipt(BaseModel):
+    """A receipt whose serializer fails with the credential in the message."""
+
+    token: str
+
+    def model_dump(self, **kwargs: object) -> dict[str, object]:
+        raise ValueError(f"cannot serialize {self.token}")
