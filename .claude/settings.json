@@ -9,7 +9,6 @@
       "Read(./.serena/**)",
       "Read(./data/work/proxies/**)",
       "Read(./data/output/**)",
-      "Read(./logs/**)",
       "Read(./assets/luts/**)",
       "Read(**/*.mp4)",
       "Read(**/*.mov)",

@@ -134,6 +134,8 @@ their own git worktree and log the commit SHA.
 - Chore (Claude tooling): `.claude/settings.json` denies Claude Read on caches, .venv,
   .serena, proxies, outputs, logs, LUTs and media/db files; `.serena/` git-ignored; CLAUDE.md
   gained a project map, commands and the planned output targets. No code changes.
+- Chore (PR #14): logs/ readable by Claude again (removed from the deny list); CLAUDE.md
+  rule 14: read logs only with `tail -n 200` or `grep`; hook install commands listed.
 
 ## Next
 - Stage 5.5, in order, one PR each: 1 and 2 (checkpoint B: ADRs first, waiting for the
