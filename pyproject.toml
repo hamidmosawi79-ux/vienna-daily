@@ -28,6 +28,9 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
     "pre-commit>=3.8",
+    # Run as local `python -m` hooks (.pre-commit-config.yaml): Smart App Control blocks the
+    # unsigned .exe launchers in pre-commit's own hook environments.
+    "pre-commit-hooks>=6.0",
     "detect-secrets>=1.5",
     "types-PyYAML>=6.0",
 ]
