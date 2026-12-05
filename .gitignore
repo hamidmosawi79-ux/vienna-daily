@@ -29,3 +29,17 @@ dist/
 
 # Serena (local code-navigation tool state)
 .serena/
+
+# Credential files (secrets belong only in .env)
+credentials.json
+token.json
+client_secret*.json
+*.key
+*.pem
+
+# Node
+node_modules/
+
+# Video files anywhere (data/ is already ignored above; this covers the rest of the tree)
+*.mp4
+*.mov
