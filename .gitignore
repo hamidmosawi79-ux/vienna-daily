@@ -26,3 +26,6 @@ htmlcov/
 coverage.xml
 build/
 dist/
+
+# Serena (local code-navigation tool state)
+.serena/

@@ -54,6 +54,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The content CLI reads and writes facts in `paths.store_dir` and refuses to run while
   `content.db` or `content/` is still in `paths.work_dir`.
 
+- The pre-commit-hooks checks (check-yaml, end-of-file-fixer, trailing-whitespace,
+  check-added-large-files, detect-private-key, check-merge-conflict) run as local
+  `.venv` `python -m pre_commit_hooks.<module>` hooks: Smart App Control blocked their
+  `.exe` launchers and refused commits. `pre-commit-hooks` is a dev dependency (locked
+  6.0.0, with `ruamel.yaml` 0.19.1); a test keeps the config in this form.
+
 ## [0.1.0] - 2026-12-02
 
 Baseline release and first rollback point: Stages 0–5. Nothing is published (`dry_run: true`).

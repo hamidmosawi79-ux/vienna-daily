@@ -1,21 +1,6 @@
 # Quality gates. Install with: .venv/Scripts/python.exe -m pre_commit install
 # Never bypass with --no-verify (see CLAUDE.md rule 10).
 repos:
-  - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
-    hooks:
-      - id: check-yaml
-      # check-toml runs as a local hook below: Smart App Control blocks its .exe launcher.
-      - id: end-of-file-fixer
-      - id: trailing-whitespace
-      - id: check-added-large-files
-        args: ["--maxkb=500"]
-        # The only allowed exception: the colour-grading LUT (983 KB) is a fixed 33^3-entry
-        # text table copied byte-for-byte from the old project; it cannot be shrunk or split.
-        exclude: ^assets/luts/cinematic_grade_w0200\.cube$
-      - id: detect-private-key
-      - id: check-merge-conflict
-
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.6
     hooks:
@@ -32,8 +17,47 @@ repos:
   # Local hooks run the project's own .venv (Python 3.12) so versions match CI.
   # "./" + forward slashes: pre-commit splits `entry` shell-style (eats backslashes), and
   # Windows CreateProcess cannot launch ".venv/..." without the leading "./".
+  # The pre-commit-hooks checks run here as `python -m pre_commit_hooks.<module>` (package
+  # pinned by requirements.lock): Smart App Control blocks the unsigned .exe launchers in
+  # pre-commit's own hook environments. Ids, file types and stages match upstream v6.0.0.
   - repo: local
     hooks:
+      - id: check-yaml
+        name: check yaml
+        entry: ./.venv/Scripts/python.exe -m pre_commit_hooks.check_yaml
+        language: system
+        types: [yaml]
+      - id: end-of-file-fixer
+        name: fix end of files
+        entry: ./.venv/Scripts/python.exe -m pre_commit_hooks.end_of_file_fixer
+        language: system
+        types: [text]
+        stages: [pre-commit, pre-push, manual]
+      - id: trailing-whitespace
+        name: trim trailing whitespace
+        entry: ./.venv/Scripts/python.exe -m pre_commit_hooks.trailing_whitespace_fixer
+        language: system
+        types: [text]
+        stages: [pre-commit, pre-push, manual]
+      - id: check-added-large-files
+        name: check for added large files
+        entry: ./.venv/Scripts/python.exe -m pre_commit_hooks.check_added_large_files
+        language: system
+        args: ["--maxkb=500"]
+        stages: [pre-commit, pre-push, manual]
+        # The only allowed exception: the colour-grading LUT (983 KB) is a fixed 33^3-entry
+        # text table copied byte-for-byte from the old project; it cannot be shrunk or split.
+        exclude: ^assets/luts/cinematic_grade_w0200\.cube$
+      - id: detect-private-key
+        name: detect private key
+        entry: ./.venv/Scripts/python.exe -m pre_commit_hooks.detect_private_key
+        language: system
+        types: [text]
+      - id: check-merge-conflict
+        name: check for merge conflicts
+        entry: ./.venv/Scripts/python.exe -m pre_commit_hooks.check_merge_conflict
+        language: system
+        types: [text]
       - id: check-toml
         name: check toml (python -m, see vienna_daily/devtools/check_toml.py)
         entry: ./.venv/Scripts/python.exe -m vienna_daily.devtools.check_toml

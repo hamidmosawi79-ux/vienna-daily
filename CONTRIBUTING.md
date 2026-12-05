@@ -23,7 +23,11 @@ rule is enforced locally by a pre-push hook that refuses any push that would upd
 ```
 
 The first installs the commit hooks (`.pre-commit-config.yaml`: ruff, mypy, pytest,
-secret scan). The second installs `.git/hooks/pre-push`, the "PRs only" guard.
+secret scan, and file checks: yaml/toml syntax, trailing whitespace, end of file, large files,
+private keys, merge conflicts). The file checks run from `.venv` as `python -m` (Smart App
+Control blocks .exe launchers), so after a dependency change reinstall with
+`pip install -c requirements.lock -e ".[dev]"`. The second installs `.git/hooks/pre-push`,
+the "PRs only" guard.
 
 ## Workflow
 

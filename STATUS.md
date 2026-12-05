@@ -127,6 +127,13 @@ their own git worktree and log the commit SHA.
     to checkpoint A. A second --apply changed nothing.
   - Restore drill with the real backups: restored to D:\ViennaDaily-restore-drill-20261202-165411
     (a copy location), both identical to checkpoint A. Procedure: docs/EXTENDING.md.
+- Tooling: the six pre-commit-hooks checks run as local `.venv` `python -m` hooks (Smart App
+  Control blocked their .exe launchers and refused commits). pre-commit-hooks 6.0.0 and
+  ruamel.yaml 0.19.1 added to requirements.lock; no other pin changed. After merging, run
+  `pip install -c requirements.lock -e ".[dev]"` in each clone's .venv.
+- Chore (Claude tooling): `.claude/settings.json` denies Claude Read on caches, .venv,
+  .serena, proxies, outputs, logs, LUTs and media/db files; `.serena/` git-ignored; CLAUDE.md
+  gained a project map, commands and the planned output targets. No code changes.
 
 ## Next
 - Stage 5.5, in order, one PR each: 1 and 2 (checkpoint B: ADRs first, waiting for the

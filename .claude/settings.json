@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./.venv/**)",
+      "Read(**/__pycache__/**)",
+      "Read(./.mypy_cache/**)",
+      "Read(./.ruff_cache/**)",
+      "Read(./.pytest_cache/**)",
+      "Read(./.serena/**)",
+      "Read(./data/work/proxies/**)",
+      "Read(./data/output/**)",
+      "Read(./logs/**)",
+      "Read(./assets/luts/**)",
+      "Read(**/*.mp4)",
+      "Read(**/*.mov)",
+      "Read(**/*.wav)",
+      "Read(**/*.mp3)",
+      "Read(**/*.png)",
+      "Read(**/*.jpg)",
+      "Read(**/*.db)"
+    ]
+  }
+}
