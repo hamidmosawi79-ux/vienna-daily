@@ -1212,3 +1212,17 @@ def test_preview_refuses_an_overlay_of_another_size(
     video.write_bytes(b"x")
     with pytest.raises(OverlayError, match=r"draws \(64, 32\)"):
         save_preview(_fact(), video, 1.0, tmp_path, brand, DummyOverlay(NoSettings()))
+
+
+# runpy warns that the module is already imported: that is the situation under test.
+@pytest.mark.filterwarnings("ignore:'vienna_daily.content.daily_fact' found in sys.modules")
+def test_running_as_main_uses_the_imported_module(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`python -m vienna_daily.content.daily_fact` loads this file as __main__, and plugins
+    import vienna_daily.content.daily_fact again. The __main__ guard must call the imported
+    module's main, so its exception classes (NoFactToday) are the ones main() catches."""
+    import runpy
+
+    monkeypatch.setattr(daily_fact, "main", lambda: 7)
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_module("vienna_daily.content.daily_fact", run_name="__main__")
+    assert exit_info.value.code == 7

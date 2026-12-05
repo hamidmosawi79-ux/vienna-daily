@@ -35,7 +35,17 @@ def entry(target: str, enabled: bool | None = True, **settings: Any) -> dict[str
 
 
 def plugins(**sections: Any) -> dict[str, Any]:
-    return {"config_version": 1, **sections}
+    """A valid plugins.yaml (an enabled dummy of each kind, both active) with `sections`
+    merged in: a mapping adds to the default one, anything else replaces it."""
+    data: dict[str, Any] = {
+        "config_version": 1,
+        "active": {"fact_source": "dummy", "overlay_template": "dummy"},
+        "fact_sources": {"dummy": entry(f"{GOOD}:DummyFactSource")},
+        "overlay_templates": {"dummy": entry(f"{GOOD}:DummyOverlay")},
+    }
+    for key, value in sections.items():
+        data[key] = {**data[key], **value} if isinstance(value, dict) and key in data else value
+    return data
 
 
 @pytest.fixture
@@ -92,9 +102,10 @@ def test_disabled_and_missing_enabled_entries_are_never_imported(
                 "off": entry("vienna_daily.plugins.nowhere:Missing", enabled=False),
                 "unset": entry("vienna_daily.plugins.nowhere:Missing", enabled=None),
             }
-        )
+        ),
+        allowed=DUMMIES,
     )
-    assert registry.enabled("fact_sources") == ()
+    assert registry.enabled("fact_sources") == ("dummy",)
     assert "vienna_daily.plugins.nowhere" not in sys.modules
     with pytest.raises(PluginError, match="No enabled fact_sources plugin named 'off'"):
         registry.fact_source(context(tmp_path, store), "off")
@@ -144,7 +155,7 @@ def test_bad_plugins_are_refused_at_load(target: str, message: str) -> None:
         ({"fact_sources": {"dummy": "text"}}, "must be a mapping"),
         ({"fact_sources": ["dummy"]}, "must map plugin names"),
         ({"publishers": {}}, "Unknown plugin setting 'publishers'"),
-        ({"active": {"fact_source": "dummy"}}, "not an enabled fact_sources plugin"),
+        ({"active": {"fact_source": "nope"}}, "not an enabled fact_sources plugin"),
         ({"active": {"renderer": "x"}}, "'active.renderer'"),
         ({"active": ["dummy"]}, "'active' must map"),
     ],
@@ -182,3 +193,18 @@ def test_an_overlay_instance_must_satisfy_its_protocol(monkeypatch: pytest.Monke
 
 def test_registry_type() -> None:
     assert isinstance(load_plugins(DEFAULT_PLUGINS), Registry)
+
+
+def test_every_kind_needs_an_active_plugin() -> None:
+    """Checked at load, not when the kind is first used (that may be after API calls)."""
+    data = plugins()
+    del data["active"]["overlay_template"]
+    with pytest.raises(PluginError, match="names no plugin for overlay_template"):
+        parse_plugins(data, allowed=DUMMIES)
+
+
+def test_any_error_while_a_plugin_module_loads_is_a_plugin_error() -> None:
+    with pytest.raises(PluginError, match="cannot be imported: ValueError: broken at import"):
+        parse_plugins(
+            plugins(fact_sources={"x": entry("plugin_dummies.raises:X")}), allowed=DUMMIES
+        )

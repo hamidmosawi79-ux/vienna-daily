@@ -968,4 +968,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Run the imported module's main, not this __main__ copy: plugins import
+    # vienna_daily.content.daily_fact, and main() must catch that module's exception classes.
+    from vienna_daily.content.daily_fact import main as _main
+
+    raise SystemExit(_main())

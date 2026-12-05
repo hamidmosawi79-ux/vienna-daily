@@ -10,7 +10,8 @@ For every ENABLED entry the loader checks, before anything runs:
 - the interface version is the one this code needs;
 - the entry's `settings` validate against the plugin's `settings_model`.
 Disabled entries are checked for shape only and never imported. New entries default to
-`enabled: false`. `active` names the plugin of each kind the pipeline uses; it must be enabled.
+`enabled: false`. `active` names the plugin of each kind the pipeline uses: one for every kind,
+and it must be enabled.
 """
 
 from __future__ import annotations
@@ -121,8 +122,10 @@ def _import(target: str, allowed: Sequence[str], where: str) -> Any:
         raise PluginError(f"{where}: module {module_name!r} is not under {', '.join(allowed)}")
     try:
         module = importlib.import_module(module_name)
-    except ImportError as exc:
-        raise PluginError(f"{where}: module {module_name!r} cannot be imported: {exc}") from None
+    except Exception as exc:  # any failure while the module loads (ImportError, SyntaxError...)
+        raise PluginError(
+            f"{where}: module {module_name!r} cannot be imported: {type(exc).__name__}: {exc}"
+        ) from None
     try:
         return getattr(module, attribute)
     except AttributeError:
@@ -195,6 +198,9 @@ def parse_plugins(
     if not isinstance(active, Mapping):
         raise PluginError("plugins.yaml 'active' must map a kind to a plugin name")
     check_keys(active, tuple(active_keys), "active.", PluginError, "plugin")
+    unset = [key for key in active_keys if key not in active]
+    if unset:  # checked now, not when the kind is first used (after API calls)
+        raise PluginError(f"plugins.yaml 'active' names no plugin for {', '.join(unset)}")
     for key, name in active.items():
         kind = active_keys[key]
         entry = entries[kind.section].get(name) if isinstance(name, str) else None
