@@ -140,6 +140,11 @@ their own git worktree and log the commit SHA.
   0002, ADR 0004). Re-approving changed content re-runs the content gates first. After the
   merge, content runs stop until `migrate_db --apply` brings the real content.db to v2
   (backup first, ADR 0006): this needs the lead's go.
+- Repo moved (2026-12-05) to github.com/hamidmosawi411-maker/vienna-daily (mirror of every
+  branch and tag; main 7b7b1c7 identical). The old repo hamidmosawi77-max/vienna-daily is
+  kept read-only until the lead archives it; PRs #1-#14 stay there. Local remote `origin` =
+  new repo, `old-origin` = old. Branch protection is still unavailable (free plan, HTTP 403):
+  the local pre-push guard stays the rule.
 
 ## Next
 - Stage 5.5, in order, one PR each: 1 and 2 (checkpoint B: ADRs first, waiting for the
