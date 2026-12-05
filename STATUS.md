@@ -138,15 +138,29 @@ their own git worktree and log the commit SHA.
   rule 14: read logs only with `tail -n 200` or `grep`; hook install commands listed.
 - Stage 5.5 item 1b (PR #11): approval bound to the content (SHA-256, content.db migration
   0002, ADR 0004). Re-approving changed content re-runs the content gates first. After the
-  merge, content runs stop until `migrate_db --apply` brings the real content.db to v2
-  (backup first, ADR 0006): this needs the lead's go.
+  merge, content runs stopped until the real content.db was migrated to v2 (ADR 0006).
+  - Migration 0002 applied 2026-12-05 (lead's go, run by the lead). Fresh backup first:
+    D:\ViennaDaily-backupsefore-apply-0002-20261205-222021 (content.db sha256
+    0560fe5a…b36f, the same as on 2026-12-02; fact files copied; the copy opened read-only
+    with the same row counts and table hashes). The dry run matched PR #11 exactly; the
+    apply's own backup: content-v1-20261205-222410.
+  - Result: content.db schema v2, integrity ok; facts 1 / facts_history 0 /
+    sqlite_sequence 1 (all "unchanged"); new column approved_sha256 = '' (the one fact is
+    a draft). clips.db stayed v1 (3 rows, unchanged). A second --apply changed nothing
+    (same file sha256 b27aada0…, no new backup). `daily_fact --approve 2026-12-02`
+    answered N works again ("No change."; db and fact file byte-identical).
 - Chore: .gitignore also ignores credential files (credentials.json, token.json,
   client_secret*.json, *.key, *.pem), node_modules/ and *.mp4/*.mov anywhere. None was ever
   committed (full history checked).
+- Repo moved (2026-12-05): primary repo github.com/hamidmosawi79-ux/vienna-daily (every
+  branch and the v0.1.0 tag, SHAs verified). The old repo hamidmosawi77-max/vienna-daily is
+  kept read-only (remote old-origin; PRs #1-#14 stay there) until the lead archives it.
+  Actions on the new account started only after its first run; CI is green here. Branch
+  protection is still unavailable (free plan, HTTP 403): the local pre-push guard stays.
 
 ## Next
-- Stage 5.5, in order, one PR each: 1 and 2 (checkpoint B: ADRs first, waiting for the
-  lead's approval) -> 5 -> 6 -> 7 -> 8 -> 9b; checkpoint C: report, CHANGELOG, tag v0.2.0.
+- Stage 5.5, in order, one PR each (item 1 done): 5 -> 2 -> 6 -> 7 -> 8 -> 9b;
+  checkpoint C: report, CHANGELOG, tag v0.2.0.
 - Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
   a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in
   config), with tests. Why: Windows counted 2 h of sleep and failed a healthy 0010 encode.
