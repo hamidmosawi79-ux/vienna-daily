@@ -140,7 +140,7 @@ their own git worktree and log the commit SHA.
   0002, ADR 0004). Re-approving changed content re-runs the content gates first. After the
   merge, content runs stopped until the real content.db was migrated to v2 (ADR 0006).
   - Migration 0002 applied 2026-12-05 (lead's go, run by the lead). Fresh backup first:
-    D:\ViennaDaily-backupsefore-apply-0002-20261205-222021 (content.db sha256
+    D:\ViennaDaily-backups\before-apply-0002-20261205-222021 (content.db sha256
     0560fe5a…b36f, the same as on 2026-12-02; fact files copied; the copy opened read-only
     with the same row counts and table hashes). The dry run matched PR #11 exactly; the
     apply's own backup: content-v1-20261205-222410.
