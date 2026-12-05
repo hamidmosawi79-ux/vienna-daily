@@ -1,0 +1,190 @@
+"""Output profiles: load config/render.yaml, give ffmpeg the encoding of a profile, and check
+with ffprobe that a finished file is exactly what its profile says.
+
+    profiles = load_render_profiles()
+    args = encode_args(profiles["vertical_9x16"])     # after ffmpeg's inputs and filters
+    problems = verify_output(path, profiles["vertical_9x16"])   # [] when the file matches
+
+encode_args() does not scale: frames must already have the profile's size (we never
+upscale; Stage 7 composes them). verify_output() is the gate after every render: codec and
+H.264 profile, pixel format, size, constant frame rate, the x264 rate control actually used
+(bitrate / maxrate / bufsize, read from the encoder settings x264 writes into the stream),
+AAC sample rate, channels and bitrate, MP4 container, and faststart (moov before mdat).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from collections.abc import Mapping
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+from vienna_daily.contracts import ContractError, validate
+from vienna_daily.contracts.render import RenderProfile, rate_bits
+from vienna_daily.core.config import PROJECT_ROOT
+from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
+from vienna_daily.core.media_tools import Runner, ToolError, find_tool
+
+DEFAULT_RENDER = PROJECT_ROOT / "config" / "render.yaml"
+PROBE_TIMEOUT = 60.0  # seconds
+AUDIO_BITRATE_TOLERANCE = 0.15  # AAC is not exactly constant: +-15 % of the target
+_X264_SETTING = re.compile(rb"\b(bitrate|vbv_maxrate|vbv_bufsize)=(\d+)")
+
+
+class RenderProfileError(Exception):
+    """config/render.yaml is invalid."""
+
+
+def parse_render_profiles(
+    data: Mapping[str, Any], where: str = "render.yaml"
+) -> Mapping[str, RenderProfile]:
+    data = upgrade("render", data, RenderProfileError, where)
+    check_keys(data, ("profiles",), "", RenderProfileError, "render.yaml")
+    raw = data.get("profiles")
+    if not isinstance(raw, Mapping) or not raw:
+        raise RenderProfileError(f"{where}: 'profiles' must map profile names to settings")
+    profiles = {}
+    for name, settings in raw.items():
+        if not isinstance(settings, Mapping):
+            raise RenderProfileError(f"{where}: profile {name!r} must be a mapping")
+        try:
+            profiles[name] = validate(
+                RenderProfile, {"name": name, **settings}, f"{where} profile {name!r}"
+            )
+        except ContractError as exc:
+            raise RenderProfileError(str(exc)) from None
+    return MappingProxyType(profiles)
+
+
+def load_render_profiles(path: Path | str | None = None) -> Mapping[str, RenderProfile]:
+    path = Path(path) if path else DEFAULT_RENDER
+    return parse_render_profiles(read_yaml(path, "Render", RenderProfileError), path.name)
+
+
+def encode_args(profile: RenderProfile) -> list[str]:
+    """ffmpeg output options for `profile` (put them after the inputs and filters)."""
+    return [
+        *("-c:v", "libx264", "-profile:v", profile.video_profile, "-pix_fmt", profile.pix_fmt),
+        *("-r", str(profile.fps), "-fps_mode", "cfr"),
+        *("-b:v", profile.video_bitrate, "-maxrate", profile.maxrate, "-bufsize", profile.bufsize),
+        *("-c:a", "aac", "-ar", str(profile.sample_rate), "-ac", str(profile.channels)),
+        *("-b:a", profile.audio_bitrate),
+        *("-movflags", "+faststart", "-f", profile.container),
+    ]
+
+
+def top_level_boxes(path: Path) -> list[str]:
+    """Types of the top-level boxes of an MP4 file, in file order (e.g. ftyp, moov, mdat)."""
+    boxes = []
+    with path.open("rb") as handle:
+        size_total = path.stat().st_size
+        offset = 0
+        while offset + 8 <= size_total:
+            handle.seek(offset)
+            header = handle.read(16)
+            size = int.from_bytes(header[:4], "big")
+            boxes.append(header[4:8].decode("latin-1"))
+            if size == 1:  # 64-bit size follows the type
+                size = int.from_bytes(header[8:16], "big")
+            elif size == 0:  # box runs to the end of the file
+                break
+            if size < 8:
+                raise ValueError(f"broken MP4 box at byte {offset}")
+            offset += size
+    return boxes
+
+
+def x264_settings(path: Path) -> dict[str, int]:
+    """bitrate / vbv_maxrate / vbv_bufsize (kbit/s) from the settings x264 writes into the
+    stream (an SEI message near the start). Empty if the stream has none."""
+    with path.open("rb") as handle:
+        data = handle.read(4 * 1024 * 1024)
+    start = data.find(b"x264 - core")
+    if start < 0:
+        return {}
+    text = data[start : start + 4096]
+    return {key.decode(): int(value) for key, value in _X264_SETTING.findall(text)}
+
+
+def probe(path: Path, run: Runner = subprocess.run) -> dict[str, Any]:
+    command = [
+        find_tool("ffprobe"),
+        *("-v", "error", "-show_streams", "-show_format", "-of", "json"),
+        str(path),
+    ]
+    try:
+        result = run(command, capture_output=True, timeout=PROBE_TIMEOUT, check=False)
+    except subprocess.TimeoutExpired:
+        raise ToolError(f"ffprobe timed out after {PROBE_TIMEOUT:.0f} s on {path}") from None
+    if result.returncode != 0:
+        raise ToolError(f"ffprobe failed on {path} (exit code {result.returncode})")
+    data: dict[str, Any] = json.loads(result.stdout)
+    return data
+
+
+def _stream(info: Mapping[str, Any], kind: str) -> Mapping[str, Any] | None:
+    streams = [s for s in info.get("streams", []) if s.get("codec_type") == kind]
+    return streams[0] if len(streams) == 1 else None
+
+
+def check_probe(info: Mapping[str, Any], profile: RenderProfile) -> list[str]:
+    """What in ffprobe's `info` differs from `profile` (empty: it matches)."""
+    problems: list[str] = []
+
+    def expect(what: str, got: Any, want: Any) -> None:
+        if got != want:
+            problems.append(f"{what} is {got!r}, the profile needs {want!r}")
+
+    video, audio = _stream(info, "video"), _stream(info, "audio")
+    if video is None:
+        problems.append("needs exactly one video stream")
+    else:
+        expect("video codec", video.get("codec_name"), profile.video_codec)
+        expect("H.264 profile", str(video.get("profile", "")).lower(), profile.video_profile)
+        expect("pixel format", video.get("pix_fmt"), profile.pix_fmt)
+        expect("size", (video.get("width"), video.get("height")), (profile.width, profile.height))
+        rate = f"{profile.fps}/1"
+        expect("frame rate", video.get("r_frame_rate"), rate)
+        expect("average frame rate (constant rate)", video.get("avg_frame_rate"), rate)
+    if audio is None:
+        problems.append("needs exactly one audio stream")
+    else:
+        expect("audio codec", audio.get("codec_name"), profile.audio_codec)
+        expect("sample rate", audio.get("sample_rate"), str(profile.sample_rate))
+        expect("channels", audio.get("channels"), profile.channels)
+        target = rate_bits(profile.audio_bitrate)
+        got = int(audio.get("bit_rate") or 0)
+        if abs(got - target) > target * AUDIO_BITRATE_TOLERANCE:
+            problems.append(f"audio bitrate is {got} bit/s, the profile needs about {target}")
+    names = str(info.get("format", {}).get("format_name", "")).split(",")
+    if profile.container not in names:
+        problems.append(f"container is {names}, the profile needs {profile.container}")
+    return problems
+
+
+def check_file(path: Path, profile: RenderProfile) -> list[str]:
+    """What only the file itself shows: faststart and the x264 rate control."""
+    problems: list[str] = []
+    boxes = top_level_boxes(path)
+    if "moov" not in boxes or "mdat" not in boxes:
+        problems.append(f"not a complete MP4 (top-level boxes: {boxes})")
+    elif boxes.index("moov") > boxes.index("mdat"):
+        problems.append("moov is after mdat: not faststart")
+    settings = x264_settings(path)
+    want = {
+        "bitrate": rate_bits(profile.video_bitrate) // 1000,
+        "vbv_maxrate": rate_bits(profile.maxrate) // 1000,
+        "vbv_bufsize": rate_bits(profile.bufsize) // 1000,
+    }
+    for key, value in want.items():
+        if settings.get(key) != value:
+            problems.append(f"x264 {key} is {settings.get(key)}, the profile needs {value}")
+    return problems
+
+
+def verify_output(path: Path, profile: RenderProfile, run: Runner = subprocess.run) -> list[str]:
+    """Every way the file at `path` differs from `profile`; empty when it matches exactly."""
+    return check_probe(probe(path, run), profile) + check_file(path, profile)

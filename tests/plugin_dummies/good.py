@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import ClassVar
+from pathlib import Path
+from typing import ClassVar, Literal
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict
 
 from vienna_daily.contracts import FactFile, validate
 from vienna_daily.contracts.overlay import OverlayText
+from vienna_daily.contracts.publish import PublishJob, PublishReceipt
+from vienna_daily.core.credentials import Credentials
 from vienna_daily.plugins.protocols import (
     FACT_SOURCE_INTERFACE,
     OVERLAY_TEMPLATE_INTERFACE,
+    PUBLISHER_INTERFACE,
     FactSourceContext,
 )
 
@@ -79,3 +83,32 @@ class DummyOverlay:
 
     def render(self, text: OverlayText) -> Image.Image:
         return Image.new("RGBA", self.canvas_size, (0, 0, 0, 0))
+
+
+class DummyPublisherSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    # ok: publishes; fail: raises with the credential in the message; leak: returns the
+    # credential in the receipt; bad_receipt: returns an invalid receipt.
+    mode: Literal["ok", "fail", "leak", "bad_receipt"] = "ok"
+
+
+class DummyPublisher:
+    name: ClassVar[str] = "dummy"
+    interface_version: ClassVar[int] = PUBLISHER_INTERFACE
+    settings_model: ClassVar[type[BaseModel]] = DummyPublisherSettings
+    credential_names: ClassVar[tuple[str, ...]] = ("DUMMY_TOKEN",)
+    calls: ClassVar[list[str]] = []  # job keys this class published (tests reset it)
+
+    def __init__(self, settings: BaseModel) -> None:
+        assert isinstance(settings, DummyPublisherSettings)
+        self.mode = settings.mode
+
+    def publish(self, job: PublishJob, video: Path, credentials: Credentials) -> PublishReceipt:
+        token = credentials["DUMMY_TOKEN"]
+        DummyPublisher.calls.append(f"{job.platform}:{job.profile}:{video.name}")
+        if self.mode == "fail":
+            raise RuntimeError(f"upload refused for token {token}")
+        if self.mode == "bad_receipt":
+            return PublishReceipt.model_construct(remote_id="")
+        remote = f"id-{token}" if self.mode == "leak" else f"id-{len(DummyPublisher.calls)}"
+        return PublishReceipt(remote_id=remote, url=f"https://example.invalid/{remote}")

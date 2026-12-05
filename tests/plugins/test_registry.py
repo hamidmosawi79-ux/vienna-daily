@@ -154,7 +154,7 @@ def test_bad_plugins_are_refused_at_load(target: str, message: str) -> None:
         ({"fact_sources": {"Bad-Name": entry(f"{GOOD}:DummyFactSource")}}, "lower-case"),
         ({"fact_sources": {"dummy": "text"}}, "must be a mapping"),
         ({"fact_sources": ["dummy"]}, "must map plugin names"),
-        ({"publishers": {}}, "Unknown plugin setting 'publishers'"),
+        ({"renderers": {}}, "Unknown plugin setting 'renderers'"),
         ({"active": {"fact_source": "nope"}}, "not an enabled fact_sources plugin"),
         ({"active": {"renderer": "x"}}, "'active.renderer'"),
         ({"active": ["dummy"]}, "'active' must map"),

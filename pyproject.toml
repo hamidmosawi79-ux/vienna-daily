@@ -19,6 +19,7 @@ dependencies = [
     # Stage contracts (docs/adr/0004). Pinned to the minor version: the committed JSON Schema
     # snapshots depend on it; a pydantic update regenerates them in the same PR.
     "pydantic>=2.14,<2.15",
+    "keyring>=25.0",  # credentials from the Windows Credential Manager (publish)
 ]
 
 [project.optional-dependencies]

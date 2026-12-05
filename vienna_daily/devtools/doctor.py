@@ -5,12 +5,14 @@
 Checks:
 - settings.yaml, ingest.yaml and content.yaml load;
 - plugins.yaml loads and every enabled plugin passes the registry's checks;
+- render.yaml and publish.yaml load; whether real publishing is ON (both switches);
 - ffmpeg and ffprobe are on PATH, with their versions;
 - the data folders and the ingest source folder exist;
 - each drive the data folders are on has at least --min-free-gb free;
 - GEMINI_API_KEY is set in .env (the value is never shown);
 - no fact data is left at its old place in work_dir (content runs refuse to start then);
-- content.db and clips.db are at the schema version this code needs.
+- content.db, clips.db and publish.db are at the schema version this code needs
+  (publish.db is created only by the first real publish).
 
 Each line is OK, WARN (works, but look at it) or FAIL (a run would fail). Exit code 1 if
 any check FAILs, else 0.
@@ -36,10 +38,14 @@ from vienna_daily.content.store import StoreError
 from vienna_daily.core import Config, ConfigError, load_config
 from vienna_daily.core.media_tools import TOOLS, Runner, ToolError, tool_version
 from vienna_daily.core.migrations import MIGRATE_COMMAND, Database, read_only_uri
+from vienna_daily.edit.profiles import RenderProfileError, load_render_profiles
 from vienna_daily.ingest.errors import IngestConfigError
 from vienna_daily.ingest.index import DATABASE as CLIPS_DB
 from vienna_daily.ingest.settings import load_ingest_settings
 from vienna_daily.plugins.registry import PluginError, Registry, load_plugins
+from vienna_daily.publish.core import PublishSettings, is_real, load_publish_settings
+from vienna_daily.publish.log import DATABASE as PUBLISH_DB
+from vienna_daily.publish.log import PublishError
 
 Status = Literal["OK", "WARN", "FAIL"]
 FreeBytes = Callable[[Path], int]  # free bytes on the drive holding the path
@@ -155,9 +161,12 @@ def check_credentials(config: Config) -> list[Check]:
     return [Check("FAIL", ENV_NAME, "not set in .env (content runs need it)")]
 
 
-def check_database(path: Path, database: Database) -> Check:
+def check_database(path: Path, database: Database, created_by: str = "") -> Check:
+    """`created_by`: when set, a missing database is expected (OK) until that happens."""
     name = database.name
     if not path.is_file():
+        if created_by:
+            return Check("OK", name, f"not created yet ({created_by} creates it)")
         return Check(
             "WARN", name, f"{path} not created yet (a run creates it at v{database.latest})"
         )
@@ -181,12 +190,35 @@ def check_database(path: Path, database: Database) -> Check:
     )
 
 
+def check_publishing(
+    config: Config,
+    load_settings: Callable[[], PublishSettings],
+    load_profiles: Callable[[], object],
+) -> list[Check]:
+    checks = []
+    try:
+        load_profiles()
+        checks.append(Check("OK", "render.yaml", "loads"))
+    except (RenderProfileError, OSError) as exc:
+        checks.append(Check("FAIL", "render.yaml", str(exc)))
+    try:
+        settings = load_settings()
+    except (PublishError, OSError) as exc:
+        return [*checks, Check("FAIL", "publish.yaml", str(exc))]
+    if is_real(config, settings):
+        detail = "REAL publishing is ON (dry_run false and real_publish true)"
+        return [*checks, Check("WARN", "publishing", detail)]
+    return [*checks, Check("OK", "publishing", "off (dry run; needs both switches)")]
+
+
 def run_checks(
     min_free_gb: float,
     load: Callable[[], Config] = load_config,
     load_source: Callable[[], Path] = lambda: load_ingest_settings().source,
     load_content: Callable[[], object] = load_content_settings,
     load_registry: Callable[[], Registry] = load_plugins,
+    load_publish: Callable[[], PublishSettings] = load_publish_settings,
+    load_profiles: Callable[[], object] = load_render_profiles,
     run: Runner = subprocess.run,
     free_bytes: FreeBytes = _free_bytes,
 ) -> list[Check]:
@@ -207,6 +239,7 @@ def run_checks(
     except (ContentConfigError, OSError) as exc:
         checks.append(Check("FAIL", "content.yaml", str(exc)))
     checks.append(check_plugins(load_registry))
+    checks += check_publishing(config, load_publish, load_profiles)
     checks += check_tools(run)
     checks += check_folders(config, source)
     checks += check_disk(config, min_free_gb, free_bytes)
@@ -214,6 +247,9 @@ def run_checks(
     checks += check_credentials(config)
     checks.append(check_database(config.store_dir / CONTENT_DB.name, CONTENT_DB))
     checks.append(check_database(config.work_dir / CLIPS_DB.name, CLIPS_DB))
+    checks.append(
+        check_database(config.store_dir / PUBLISH_DB.name, PUBLISH_DB, "the first real publish")
+    )
     return checks
 
 

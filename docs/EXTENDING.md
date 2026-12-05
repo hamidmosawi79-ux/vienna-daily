@@ -52,17 +52,46 @@ A plugin written for an older interface version is refused at start-up with
 
 ## Add an output profile (a new video size or length)
 
-Planned for Stage 7. Profiles are defined in `config/render.yaml` (`youtube_long`
-1920×1080 about 3 min; `vertical` 1080×1920 45–60 s). A new profile, for example a 4:5 feed
-format, is a config entry: size, target duration, safe zone, loudness target. Rules that
-apply to every profile: never upscale; text only inside the profile's safe zone (tested);
-faces and plates blurred; one end-to-end smoke test per profile in CI.
+Profiles are defined in `config/render.yaml` (contract `RenderProfile`,
+`vienna_daily/contracts/render.py`): `long_16x9` 1920×1080, 150–210 s, and `vertical_9x16`
+1080×1920, 45–60 s. Both are H.264 High, yuv420p, 30 fps constant, 12M video bitrate with
+maxrate 12M and bufsize 24M, AAC 48 kHz stereo 192k, and MP4 with faststart.
+
+A new profile, for example a 4:5 feed format, is one entry under `profiles:` (size, duration
+range, rate, bitrates). The codec fields accept only what the code can produce and check;
+another codec needs a contract version bump and code. `vienna_daily/edit/profiles.py` gives:
+- `encode_args(profile)`: the ffmpeg output options (no scaling: frames are already the
+  profile's size; we never upscale);
+- `verify_output(path, profile)`: the ffprobe gate after every render (codec and profile,
+  pixel format, size, constant frame rate, the x264 rate control used, AAC format, MP4,
+  faststart). `tests/test_render_profiles.py` encodes a test clip in every profile and
+  checks it; CI installs ffmpeg so this test runs there.
+
+Still to come (Stage 6/7): safe zones per profile (text only inside, tested), loudness
+target, faces and plates blurred, one end-to-end smoke test per profile in CI.
 
 ## Add a publishing platform
 
-Planned for Stage 8, as a publisher plugin (item 2). Official platform APIs only, never a
-username and password login. The publisher must do nothing with `dry_run: true` (tested:
-no network call), and needs a separate approval per output and per platform.
+Stage 8, as a publisher plugin (`vienna_daily/plugins/protocols.py` `Publisher`). Official
+platform APIs only, never a username and password login.
+
+1. A class in a new module under `vienna_daily/plugins/publish/` with `name`,
+   `interface_version = PUBLISHER_INTERFACE`, `settings_model` (no credential in it: such
+   names are refused), `credential_names` (e.g. `("YOUTUBE_REFRESH_TOKEN",)`) and
+   `publish(job, video, credentials) -> PublishReceipt`. Building it has no side effects.
+2. An entry under `publishers:` in `config/plugins.yaml` (`enabled: false` until ready).
+3. The credentials in `.env` or in the Windows Credential Manager (service `vienna-daily`,
+   user = the credential's name). Never in YAML.
+
+Core (`vienna_daily/publish/core.py`) does the rest; a plugin cannot change it:
+- publishing is off unless BOTH `dry_run: false` (settings.yaml) and `real_publish: true`
+  (`config/publish.yaml`); otherwise the publisher is never built or called;
+- the duplicate key (file SHA-256, platform, profile) in `data/store/publish.db`: a
+  succeeded key is skipped, an aborted or failed one may run again;
+- credential values are removed from logs, errors and publish.db.
+
+Run one publish process at a time. A publish also needs a separate approval per output and
+per platform (Stage 8).
 
 ## Configuration
 

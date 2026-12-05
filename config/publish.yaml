@@ -1,0 +1,7 @@
+# Publishing (Stage 5.5 item 2b). Real publishing is OFF by default.
+# A real publish needs BOTH: dry_run: false in settings.yaml AND real_publish: true here.
+# Anything else is a dry run: no publisher is called, no credential is read, publish.db is
+# not touched. Credentials never go in any YAML file: .env or the Windows Credential Manager.
+config_version: 1   # see vienna_daily/core/config_schema.py
+
+real_publish: false

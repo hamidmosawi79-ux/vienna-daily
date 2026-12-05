@@ -163,6 +163,14 @@ their own git worktree and log the commit SHA.
   (overlay); daily_fact uses them with unchanged behaviour. New contract OverlayText.
   Conformance tests per kind plus a test dummy. Item 2b (render profiles, publish contracts,
   publish log in data/store/publish.db) follows.
+- Stage 5.5 item 2b: render profiles (config/render.yaml: long_16x9 1920x1080, vertical_9x16
+  1080x1920; H.264 High yuv420p 30 fps CFR 12M/maxrate 12M/bufsize 24M, AAC 48 kHz stereo
+  192k, MP4 faststart) with an ffprobe gate tested on real encodes (CI installs ffmpeg).
+  Publish core: off unless dry_run false AND publish.yaml real_publish true; duplicate key
+  (video sha256 + platform + profile) in data/store/publish.db (created by the first real
+  publish, never auto-migrated); credentials only from .env or the Windows Credential
+  Manager (keyring added to requirements.lock). No platform code yet (Stage 8). After
+  merging, run `pip install -c requirements.lock -e ".[dev]"` in each clone's .venv.
 - Repo moved (2026-12-05): primary repo github.com/hamidmosawi79-ux/vienna-daily (every
   branch and the v0.1.0 tag, SHAs verified). The old repo hamidmosawi77-max/vienna-daily is
   kept read-only (remote old-origin; PRs #1-#14 stay there) until the lead archives it.
@@ -170,7 +178,7 @@ their own git worktree and log the commit SHA.
   protection is still unavailable (free plan, HTTP 403): the local pre-push guard stays.
 
 ## Next
-- Stage 5.5, in order, one PR each (items 1 and 5 done, 2a done): 2b -> 6 -> 7 -> 8 -> 9b;
+- Stage 5.5, in order, one PR each (items 1, 2 and 5 done): 6 -> 7 -> 8 -> 9b;
   checkpoint C: report, CHANGELOG, tag v0.2.0.
 - Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
   a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in

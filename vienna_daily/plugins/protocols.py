@@ -5,12 +5,18 @@ Every plugin class has three class attributes:
 - `interface_version`: the version of its kind's Protocol it was written for;
 - `settings_model`: a pydantic model of its own settings (the entry's `settings` mapping).
 
-Core builds a plugin as `cls(settings, context)`: `settings` is a validated `settings_model`
-instance; `context` is what core gives that kind (config, clock, store). Methods take and
+Core builds a plugin as `cls(settings)` or `cls(settings, context)` (fact sources):
+`settings` is a validated `settings_model` instance; `context` is what core gives that kind.
+Building a plugin must have no side effects (no API call, no file written). Methods take and
 return contract models (ADR 0004). A breaking change to a Protocol bumps its interface version,
 and every plugin of that kind is updated in the same PR.
 
-Renderer and Publisher follow with their contracts (render profiles, publish jobs) in item 2b.
+Plugin settings never hold credentials (the registry refuses credential-like names): a
+publisher names the credentials it needs in `credential_names`, and core reads them from .env
+or the Windows Credential Manager (core/credentials.py) only for a real publish.
+
+The Renderer Protocol comes with Stage 7, when there is rendering to plug in; the render
+profiles it will follow are config/render.yaml (vienna_daily/edit/profiles.py).
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Protocol, runtime_checkable
 
 from PIL import Image
@@ -25,13 +32,16 @@ from pydantic import BaseModel
 
 from vienna_daily.contracts.fact import FactFile
 from vienna_daily.contracts.overlay import OverlayText
+from vienna_daily.contracts.publish import PublishJob, PublishReceipt
 from vienna_daily.core.config import Config
+from vienna_daily.core.credentials import Credentials
 
 if TYPE_CHECKING:  # content imports the plugins: only the type, to avoid an import cycle
     from vienna_daily.content.store import FactStore
 
 FACT_SOURCE_INTERFACE = 1
 OVERLAY_TEMPLATE_INTERFACE = 1
+PUBLISHER_INTERFACE = 1
 
 
 class NoSettings(BaseModel):
@@ -76,3 +86,17 @@ class OverlayTemplate(Protocol):
     def canvas_size(self) -> tuple[int, int]: ...
 
     def render(self, text: OverlayText) -> Image.Image: ...
+
+
+@runtime_checkable
+class Publisher(Protocol):
+    """Uploads one rendered video to one platform through its official API. Core calls it only
+    for a real publish (dry_run false AND publish.yaml real_publish true), never twice for the
+    same duplicate key once it succeeded, and passes exactly the credentials it declared."""
+
+    name: ClassVar[str]
+    interface_version: ClassVar[int]
+    settings_model: ClassVar[type[BaseModel]]
+    credential_names: ClassVar[tuple[str, ...]]  # e.g. ("YOUTUBE_REFRESH_TOKEN",)
+
+    def publish(self, job: PublishJob, video: Path, credentials: Credentials) -> PublishReceipt: ...

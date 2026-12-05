@@ -19,3 +19,8 @@ overlay_templates:
     module: vienna_daily.plugins.overlay.default:DefaultOverlay
     enabled: true
     settings: {}
+
+# Publishers are chosen per job by name (no `active`). None until Stage 8: each platform is a
+# plugin using the platform's official API, with its credentials only in .env or the Windows
+# Credential Manager.
+publishers: {}

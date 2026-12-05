@@ -8,6 +8,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Render profiles and publish core (Stage 5.5 item 2b):
+  - `config/render.yaml` (contract `RenderProfile`): `long_16x9` 1920x1080 and
+    `vertical_9x16` 1080x1920; H.264 High, yuv420p, 30 fps constant, 12M (maxrate 12M,
+    bufsize 24M), AAC 48 kHz stereo 192k, MP4 + faststart. `edit/profiles.py` gives the
+    ffmpeg options and an ffprobe gate (`verify_output`), tested on a real encode of every
+    profile. CI now installs ffmpeg and requires these tests to run.
+  - Publishing is off by default: a real publish needs `dry_run: false` (settings.yaml) AND
+    `real_publish: true` (new `config/publish.yaml`). Otherwise no publisher is called.
+  - `Publisher` plugin interface (version 1) and contracts `PublishJob`, `PublishReceipt`,
+    `PublishResult`, `PublishRecord`. No platform yet (Stage 8).
+  - Duplicate guard: key = video SHA-256 + platform + profile in the new
+    `data/store/publish.db` (own migrations, never auto-migrated, created by the first real
+    publish). Succeeded keys are skipped; aborted or failed attempts may run again.
+  - Credentials only from `.env` or the Windows Credential Manager (`keyring`, new pinned
+    dependency with 5 transitive pins); never in YAML (credential-like plugin settings are
+    refused), never in logs, errors or publish.db.
+  - `doctor` checks render.yaml, publish.yaml, whether real publishing is on, and
+    publish.db; `migrate_db` covers publish.db.
 - Plugin registry (Stage 5.5 item 2a, docs/adr/0005):
   - `vienna_daily/plugins/protocols.py`: typed Protocols with an interface version each
     (FactSource 1, OverlayTemplate 1). Every plugin class declares `name`,

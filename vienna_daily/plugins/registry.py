@@ -8,10 +8,12 @@ For every ENABLED entry the loader checks, before anything runs:
 - the named attribute is a class with `name` equal to its key, `interface_version` and
   `settings_model`, and every member of its kind's Protocol;
 - the interface version is the one this code needs;
-- the entry's `settings` validate against the plugin's `settings_model`.
+- the entry's `settings` validate against the plugin's `settings_model`;
+- no setting (in plugins.yaml or in the settings model) looks like a credential: credentials
+  come only from .env or the Windows Credential Manager (core/credentials.py).
 Disabled entries are checked for shape only and never imported. New entries default to
-`enabled: false`. `active` names the plugin of each kind the pipeline uses: one for every kind,
-and it must be enabled.
+`enabled: false`. `active` names the plugin the pipeline uses for each kind that has one
+(fact source, overlay template); it must be enabled. Publishers are chosen per job by name.
 """
 
 from __future__ import annotations
@@ -32,14 +34,20 @@ from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
 from vienna_daily.plugins.protocols import (
     FACT_SOURCE_INTERFACE,
     OVERLAY_TEMPLATE_INTERFACE,
+    PUBLISHER_INTERFACE,
     FactSource,
     FactSourceContext,
     OverlayTemplate,
+    Publisher,
 )
 
 DEFAULT_PLUGINS = PROJECT_ROOT / "config" / "plugins.yaml"
 ALLOWED_PACKAGES = ("vienna_daily.plugins.",)
 ENTRY_KEYS = ("module", "enabled", "settings")
+# Setting names that suggest a credential; such settings are refused (see the docstring).
+CREDENTIAL_WORDS = re.compile(
+    r"token|secret|passw|api_?key|credential|private_?key|(^|_)auth(_|$)", re.IGNORECASE
+)
 _TARGET = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -50,7 +58,7 @@ class PluginError(Exception):
 @dataclass(frozen=True)
 class Kind:
     section: str  # key in plugins.yaml, e.g. "fact_sources"
-    active_key: str  # key under `active`, e.g. "fact_source"
+    active_key: str | None  # key under `active`, e.g. "fact_source"; None: chosen per job
     interface: int
     members: tuple[str, ...]  # what a plugin class must have besides the three class attributes
 
@@ -65,6 +73,9 @@ KINDS: Mapping[str, Kind] = MappingProxyType(
             "overlay_template",
             OVERLAY_TEMPLATE_INTERFACE,
             ("canvas_size", "render"),
+        ),
+        "publishers": Kind(
+            "publishers", None, PUBLISHER_INTERFACE, ("credential_names", "publish")
         ),
     }
 )
@@ -89,7 +100,8 @@ class Registry:
         return tuple(name for name, entry in self.entries[kind].items() if entry.enabled)
 
     def _entry(self, kind: str, name: str | None) -> tuple[Entry, Callable[..., Any]]:
-        chosen = name or self.active.get(KINDS[kind].active_key)
+        active_key = KINDS[kind].active_key
+        chosen = name or (self.active.get(active_key) if active_key else None)
         entry = self.entries[kind].get(chosen or "")
         if entry is None or not entry.enabled or entry.cls is None:
             raise PluginError(f"No enabled {kind} plugin named {chosen!r} in plugins.yaml")
@@ -107,6 +119,16 @@ class Registry:
         plugin = cls(entry.settings)
         if not (isinstance(plugin, OverlayTemplate) and _complete(plugin, "overlay_templates")):
             raise PluginError(f"overlay_templates plugin {entry.name!r} is not an OverlayTemplate")
+        return plugin
+
+    def publisher(self, name: str) -> Publisher:
+        entry, cls = self._entry("publishers", name)
+        plugin = cls(entry.settings)
+        if not (isinstance(plugin, Publisher) and _complete(plugin, "publishers")):
+            raise PluginError(f"publishers plugin {entry.name!r} is not a Publisher")
+        names = plugin.credential_names
+        if not (isinstance(names, tuple) and all(isinstance(n, str) and n for n in names)):
+            raise PluginError(f"publishers plugin {entry.name!r}: credential_names must be names")
         return plugin
 
 
@@ -151,7 +173,21 @@ def _check_class(obj: Any, name: str, kind: Kind, where: str) -> tuple[type, typ
     missing = [member for member in kind.members if not hasattr(obj, member)]
     if missing:
         raise PluginError(f"{where}: missing {', '.join(missing)} ({kind.section} interface)")
+    _no_credentials(model.model_fields, f"{where}: settings_model field")
     return obj, model
+
+
+def _no_credentials(names: Any, where: str) -> None:
+    """Refuse setting names that look like credentials (nested mappings too)."""
+    items = names.items() if isinstance(names, Mapping) else ((n, None) for n in names)
+    for key, value in items:
+        if isinstance(key, str) and CREDENTIAL_WORDS.search(key):
+            raise PluginError(
+                f"{where} {key!r} looks like a credential. Credentials never go in YAML or "
+                "settings: put them in .env or the Windows Credential Manager"
+            )
+        if isinstance(value, Mapping):
+            _no_credentials(value, where)
 
 
 def _entry(kind: Kind, name: Any, raw: Any, allowed: Sequence[str]) -> Entry:
@@ -170,6 +206,7 @@ def _entry(kind: Kind, name: Any, raw: Any, allowed: Sequence[str]) -> Entry:
     settings = raw.get("settings") or {}
     if not isinstance(settings, Mapping):
         raise PluginError(f"{where}: 'settings' must be a mapping")
+    _no_credentials(settings, f"{where}: setting")  # disabled entries too
     if not enabled:
         return Entry(kind.section, name, target, False)
     cls, model = _check_class(_import(target, allowed, where), name, kind, where)
@@ -184,7 +221,7 @@ def parse_plugins(
     data: Mapping[str, Any], allowed: Sequence[str] = ALLOWED_PACKAGES, where: str = ""
 ) -> Registry:
     data = upgrade("plugins", data, PluginError, where)
-    active_keys = {kind.active_key: kind for kind in KINDS.values()}
+    active_keys = {kind.active_key: kind for kind in KINDS.values() if kind.active_key}
     check_keys(data, ("active", *KINDS), "", PluginError, "plugin")
     entries: dict[str, Mapping[str, Entry]] = {}
     for section, kind in KINDS.items():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -17,9 +18,12 @@ from vienna_daily.content.store import DATABASE as CONTENT_DB
 from vienna_daily.core import Config, ConfigError
 from vienna_daily.core.migrations import Database
 from vienna_daily.devtools import doctor
+from vienna_daily.edit.profiles import RenderProfileError
 from vienna_daily.ingest.errors import IngestConfigError
 from vienna_daily.ingest.index import DATABASE as CLIPS_DB
 from vienna_daily.plugins.registry import PluginError, Registry
+from vienna_daily.publish.core import PublishSettings
+from vienna_daily.publish.log import PublishError
 
 GB = 1024**3
 
@@ -66,6 +70,8 @@ def run(tmp_path: Path, **overrides: Any) -> list[doctor.Check]:
         "load_source": lambda: source,
         "load_content": lambda: None,
         "load_registry": lambda: Registry({}, {"fact_source": "dummy"}),
+        "load_publish": lambda: PublishSettings(),
+        "load_profiles": lambda: None,
         "run": version_run,
         "free_bytes": lambda _: 100 * GB,
     }
@@ -219,3 +225,26 @@ def test_plugins_yaml_is_checked(tmp_path: Path) -> None:
     check = by_name(run(tmp_path, load_registry=broken))["plugins.yaml"]
     assert check.status == "FAIL" and "supports interface 0" in check.detail
     assert "active: none" in doctor.check_plugins(lambda: Registry({})).detail
+
+
+def test_publishing_switches_and_files(tmp_path: Path) -> None:
+    checks = by_name(run(tmp_path))
+    assert checks["publishing"].line() == "[  OK] publishing: off (dry run; needs both switches)"
+    assert checks["render.yaml"].status == "OK"
+    assert checks["publish.db"].line() == (
+        "[  OK] publish.db: not created yet (the first real publish creates it)"
+    )
+    real = dataclasses.replace(make_config(tmp_path), dry_run=False)
+    on = by_name(run(tmp_path, config=real, load_publish=lambda: PublishSettings(True)))
+    assert on["publishing"].status == "WARN" and "REAL publishing is ON" in on["publishing"].detail
+    assert by_name(run(tmp_path, config=real))["publishing"].status == "OK"  # one switch only
+
+    def bad_publish() -> PublishSettings:
+        raise PublishError("publish.yaml: 'real_publish' must be true or false")
+
+    def bad_render() -> None:
+        raise RenderProfileError("render.yaml broken")
+
+    checks = by_name(run(tmp_path, load_publish=bad_publish, load_profiles=bad_render))
+    assert checks["publish.yaml"].status == checks["render.yaml"].status == "FAIL"
+    assert "publishing" not in checks
