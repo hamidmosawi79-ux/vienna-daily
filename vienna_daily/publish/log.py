@@ -1,8 +1,9 @@
 """data/store/publish.db: what was published where, so nothing is published twice.
 
 One row per duplicate key (`<video sha256>:<platform>:<profile>`). A key whose row is
-`succeeded` is never published again. `started` (the run stopped mid-attempt) and `failed`
-rows may run again; `attempts` counts every try.
+`succeeded` is never published again, nor one that `needs_review` (the plugin returned but
+something is wrong: the upload may exist). `started` (the run stopped mid-attempt) and
+`failed` rows may run again; `attempts` counts every try.
 
 publish.db is precious (data/store, auto_migrate=False, docs/adr/0006): an older database is
 refused and migrated only by `migrate_db --apply`. It is created only by the first real
@@ -32,6 +33,13 @@ class PublishError(Exception):
 
 class AlreadyPublishedError(PublishError):
     """The duplicate key is already recorded as succeeded."""
+
+
+class NeedsReviewError(PublishError):
+    """The duplicate key needs a person's review before anything is published for it."""
+
+
+FINISHED = ("succeeded", "failed", "needs_review")
 
 
 class PublishLog:
@@ -77,6 +85,8 @@ class PublishLog:
             current = self.get(record.key)
             if current is not None and current.status == "succeeded":
                 raise AlreadyPublishedError(f"{record.key} is already published")
+            if current is not None and current.status == "needs_review":
+                raise NeedsReviewError(f"{record.key} needs review: {current.error}")
             attempts = (current.attempts if current else 0) + 1
             self._conn.execute(
                 "INSERT INTO publish_log (key, video_sha256, platform, profile, fact_date, "
@@ -102,7 +112,9 @@ class PublishLog:
     def finish(
         self, key: str, status: str, at: str, remote_id: str = "", url: str = "", error: str = ""
     ) -> None:
-        """Close the started attempt of `key` as succeeded or failed."""
+        """Close the started attempt of `key` as succeeded, failed or needs_review."""
+        if status not in FINISHED:
+            raise PublishError(f"{status!r} is not a finished status")
         cursor = self._conn.execute(
             "UPDATE publish_log SET status = ?, finished_at = ?, remote_id = ?, url = ?, "
             "error = ? WHERE key = ? AND status = 'started'",

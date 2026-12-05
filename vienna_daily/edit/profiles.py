@@ -6,10 +6,16 @@ with ffprobe that a finished file is exactly what its profile says.
     problems = verify_output(path, profiles["vertical_9x16"])   # [] when the file matches
 
 encode_args() does not scale: frames must already have the profile's size (we never
-upscale; Stage 7 composes them). verify_output() is the gate after every render: codec and
-H.264 profile, pixel format, size, constant frame rate, the x264 rate control actually used
-(bitrate / maxrate / bufsize, read from the encoder settings x264 writes into the stream),
-AAC sample rate, channels and bitrate, MP4 container, and faststart (moov before mdat).
+upscale; Stage 7 composes them). verify_output() is the gate after every render. It checks
+exactly these properties:
+- video: codec and H.264 profile, pixel format, size, square pixels (SAR 1:1), constant
+  frame rate, and the x264 rate control actually used (bitrate / maxrate / bufsize, read
+  from the encoder settings x264 writes into the stream);
+- audio: AAC, sample rate, channels, and the whole file's average bitrate within 15 % of the
+  target (AAC varies with the content: a track that is silent throughout fails, which a
+  finished video should not have);
+- container: an MP4 brand in the ftyp box (not QuickTime), faststart (moov before mdat),
+  and the duration within the profile's range (check_duration=False for short test clips).
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ from vienna_daily.core.media_tools import Runner, ToolError, find_tool
 DEFAULT_RENDER = PROJECT_ROOT / "config" / "render.yaml"
 PROBE_TIMEOUT = 60.0  # seconds
 AUDIO_BITRATE_TOLERANCE = 0.15  # AAC is not exactly constant: +-15 % of the target
+MP4_BRANDS = frozenset({"isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42"})
 _X264_SETTING = re.compile(rb"\b(bitrate|vbv_maxrate|vbv_bufsize)=(\d+)")
 
 
@@ -97,6 +104,14 @@ def top_level_boxes(path: Path) -> list[str]:
     return boxes
 
 
+def major_brand(path: Path) -> str:
+    """The major brand of the file's leading ftyp box ("isom" for MP4, "qt  " for QuickTime),
+    or "" if the file does not start with one."""
+    with path.open("rb") as handle:
+        header = handle.read(12)
+    return header[8:12].decode("latin-1") if header[4:8] == b"ftyp" else ""
+
+
 def x264_settings(path: Path) -> dict[str, int]:
     """bitrate / vbv_maxrate / vbv_bufsize (kbit/s) from the settings x264 writes into the
     stream (an SEI message near the start). Empty if the stream has none."""
@@ -130,7 +145,9 @@ def _stream(info: Mapping[str, Any], kind: str) -> Mapping[str, Any] | None:
     return streams[0] if len(streams) == 1 else None
 
 
-def check_probe(info: Mapping[str, Any], profile: RenderProfile) -> list[str]:
+def check_probe(
+    info: Mapping[str, Any], profile: RenderProfile, check_duration: bool = True
+) -> list[str]:
     """What in ffprobe's `info` differs from `profile` (empty: it matches)."""
     problems: list[str] = []
 
@@ -146,6 +163,7 @@ def check_probe(info: Mapping[str, Any], profile: RenderProfile) -> list[str]:
         expect("H.264 profile", str(video.get("profile", "")).lower(), profile.video_profile)
         expect("pixel format", video.get("pix_fmt"), profile.pix_fmt)
         expect("size", (video.get("width"), video.get("height")), (profile.width, profile.height))
+        expect("sample aspect ratio", video.get("sample_aspect_ratio", "1:1"), "1:1")
         rate = f"{profile.fps}/1"
         expect("frame rate", video.get("r_frame_rate"), rate)
         expect("average frame rate (constant rate)", video.get("avg_frame_rate"), rate)
@@ -162,12 +180,25 @@ def check_probe(info: Mapping[str, Any], profile: RenderProfile) -> list[str]:
     names = str(info.get("format", {}).get("format_name", "")).split(",")
     if profile.container not in names:
         problems.append(f"container is {names}, the profile needs {profile.container}")
+    if check_duration:
+        try:
+            seconds = float(info.get("format", {}).get("duration"))
+        except (TypeError, ValueError):
+            seconds = -1.0
+        if not profile.min_seconds <= seconds <= profile.max_seconds:
+            problems.append(
+                f"duration is {seconds:.1f} s, the profile needs "
+                f"{profile.min_seconds:g}-{profile.max_seconds:g} s"
+            )
     return problems
 
 
 def check_file(path: Path, profile: RenderProfile) -> list[str]:
-    """What only the file itself shows: faststart and the x264 rate control."""
+    """What only the file itself shows: the MP4 brand, faststart and the x264 rate control."""
     problems: list[str] = []
+    brand = major_brand(path)
+    if brand not in MP4_BRANDS:
+        problems.append(f"major brand is {brand!r}: not an MP4 file (QuickTime?)")
     boxes = top_level_boxes(path)
     if "moov" not in boxes or "mdat" not in boxes:
         problems.append(f"not a complete MP4 (top-level boxes: {boxes})")
@@ -185,6 +216,12 @@ def check_file(path: Path, profile: RenderProfile) -> list[str]:
     return problems
 
 
-def verify_output(path: Path, profile: RenderProfile, run: Runner = subprocess.run) -> list[str]:
-    """Every way the file at `path` differs from `profile`; empty when it matches exactly."""
-    return check_probe(probe(path, run), profile) + check_file(path, profile)
+def verify_output(
+    path: Path,
+    profile: RenderProfile,
+    run: Runner = subprocess.run,
+    check_duration: bool = True,
+) -> list[str]:
+    """How the file at `path` differs from `profile` in the properties listed in the module
+    docstring; empty when it matches them all."""
+    return check_probe(probe(path, run), profile, check_duration) + check_file(path, profile)

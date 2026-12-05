@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import date
 from pathlib import Path
 from typing import ClassVar, Literal
+from urllib.parse import quote
 
 from PIL import Image
 from pydantic import BaseModel, ConfigDict
@@ -87,9 +89,13 @@ class DummyOverlay:
 
 class DummyPublisherSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    # ok: publishes; fail: raises with the credential in the message; leak: returns the
-    # credential in the receipt; bad_receipt: returns an invalid receipt.
-    mode: Literal["ok", "fail", "leak", "bad_receipt"] = "ok"
+    # ok: publishes; fail: raises with the credential in the message; fail_encoded: raises
+    # with it URL-encoded and in base64; leak: returns it in the receipt; bad_receipt:
+    # returns an invalid receipt; not_a_receipt: returns a dict; change_file: rewrites the
+    # video during the upload.
+    mode: Literal[
+        "ok", "fail", "fail_encoded", "leak", "bad_receipt", "not_a_receipt", "change_file"
+    ] = "ok"
 
 
 class DummyPublisher:
@@ -108,7 +114,14 @@ class DummyPublisher:
         DummyPublisher.calls.append(f"{job.platform}:{job.profile}:{video.name}")
         if self.mode == "fail":
             raise RuntimeError(f"upload refused for token {token}")
+        if self.mode == "fail_encoded":
+            encoded = base64.b64encode(token.encode()).decode()
+            raise RuntimeError(f"GET /upload?access_token={quote(token, safe='')} auth={encoded}")
         if self.mode == "bad_receipt":
-            return PublishReceipt.model_construct(remote_id="")
+            return PublishReceipt.model_construct(remote_id=f"x-{token}" * 0)
+        if self.mode == "not_a_receipt":
+            return {"id": token}  # type: ignore[return-value]  # a broken plugin, on purpose
+        if self.mode == "change_file":
+            video.write_bytes(b"changed while uploading")
         remote = f"id-{token}" if self.mode == "leak" else f"id-{len(DummyPublisher.calls)}"
         return PublishReceipt(remote_id=remote, url=f"https://example.invalid/{remote}")

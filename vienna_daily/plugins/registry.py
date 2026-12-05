@@ -45,8 +45,12 @@ DEFAULT_PLUGINS = PROJECT_ROOT / "config" / "plugins.yaml"
 ALLOWED_PACKAGES = ("vienna_daily.plugins.",)
 ENTRY_KEYS = ("module", "enabled", "settings")
 # Setting names that suggest a credential; such settings are refused (see the docstring).
+# A heuristic on names only: a credential under a harmless name is not detected, so the rule
+# is also stated in docs/EXTENDING.md and checked in review.
 CREDENTIAL_WORDS = re.compile(
-    r"token|secret|passw|api_?key|credential|private_?key|(^|_)auth(_|$)", re.IGNORECASE
+    r"token|secret|passw|api_?key|access_?key|credential|private_?key|bearer|cookie|"
+    r"(^|_)auth(_|$)",
+    re.IGNORECASE,
 )
 _TARGET = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$")
 

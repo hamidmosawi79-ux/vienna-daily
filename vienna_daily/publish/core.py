@@ -12,9 +12,16 @@
    already recorded as succeeded is skipped (status "skipped_duplicate"); a started (aborted)
    or failed attempt runs again.
 4. The publisher's credentials are read from .env or the Windows Credential Manager, the
-   attempt is recorded as started, the plugin is called, and the attempt is closed as
-   succeeded or failed. Credential values are removed from everything stored, logged or
-   raised.
+   attempt is recorded as started, the plugin is called, and the attempt is closed:
+   - failed: the plugin raised (nothing uploaded, as far as we know): may run again;
+   - needs_review: the plugin returned, but its receipt is invalid or the file changed
+     during the upload. The upload may exist, so the key is blocked until a person checks;
+   - succeeded.
+   Credential values are removed from everything stored, logged or raised.
+
+Publishing is at-least-once only in one case: if publish.db cannot record a success after a
+successful upload (the error names the upload id), or the process dies during the upload,
+the row stays `started` and the next run uploads again.
 
 Run one publish process at a time: a started row cannot tell a crashed attempt from one
 still running in another process (the Stage 8 scheduler runs publishes one by one).
@@ -24,11 +31,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+from pydantic import BaseModel
 
 from vienna_daily.contracts import ContractError, validate
 from vienna_daily.contracts.publish import (
@@ -43,7 +53,13 @@ from vienna_daily.core.config import PROJECT_ROOT, Config
 from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
 from vienna_daily.core.credentials import CredentialError, Credentials, read_credential
 from vienna_daily.plugins.registry import Registry
-from vienna_daily.publish.log import DATABASE, AlreadyPublishedError, PublishError, PublishLog
+from vienna_daily.publish.log import (
+    DATABASE,
+    AlreadyPublishedError,
+    NeedsReviewError,
+    PublishError,
+    PublishLog,
+)
 
 DEFAULT_PUBLISH = PROJECT_ROOT / "config" / "publish.yaml"
 logger = logging.getLogger(__name__)
@@ -103,6 +119,8 @@ def publish(
     if job.profile not in profiles:
         raise PublishError(f"Unknown render profile {job.profile!r} (render.yaml)")
     video = Path(job.video)
+    if not video.is_absolute():  # relative to the project, not to the current folder
+        video = config.project_root / video
     if not video.is_file():
         raise PublishError(f"Video not found: {video}")
     sha = file_sha256(video)
@@ -118,23 +136,20 @@ def publish(
 
     with PublishLog(config.store_dir / DATABASE.name) as log:
         done = log.get(key)
+        if done is not None and done.status == "needs_review":
+            raise PublishError(_review_text(key, done.error))
         if done is not None and done.status == "succeeded":
             logger.info("Already published, skipped: %s (%s)", key, done.remote_id)
-            return validate(
-                PublishResult,
-                {
-                    **result,
-                    "status": "skipped_duplicate",
-                    "remote_id": done.remote_id,
-                    "url": done.url,
-                },
-                "publish result",
-            )
+            return _skipped(result, done)
         publisher = registry.publisher(job.platform)
         try:
             credentials = Credentials({n: read(config, n) for n in publisher.credential_names})
         except CredentialError as exc:
-            raise PublishError(str(exc)) from None  # before anything is recorded
+            missing = str(exc)  # names the credential only, never a value
+        else:
+            missing = ""
+        if missing:
+            raise PublishError(missing)  # before anything is recorded
         record = validate(
             PublishRecord,
             {
@@ -148,36 +163,92 @@ def publish(
         )
         try:
             attempt = log.begin(record)
+        except NeedsReviewError as exc:
+            raise PublishError(str(exc)) from None
         except AlreadyPublishedError:
-            done = log.get(key)
-            return validate(
-                PublishResult,
-                {
-                    **result,
-                    "status": "skipped_duplicate",
-                    "remote_id": done.remote_id if done else "",
-                    "url": done.url if done else "",
-                },
-                "publish result",
-            )
+            return _skipped(result, log.get(key))
         logger.info("Publishing %s to %s (attempt %d): %s", video.name, job.platform, attempt, key)
+
+        # The upload. Raised outside the except block, so the plugin's exception (which may
+        # hold a credential) is neither chained nor kept as __context__.
+        failure = ""
         try:
-            receipt = publisher.publish(job, video, credentials)
-            receipt = validate(PublishReceipt, receipt.model_dump(), "publish receipt")
-        except Exception as exc:  # any plugin failure is recorded, then raised as PublishError
-            text = exc.args[0] if isinstance(exc, ContractError) and exc.args else str(exc)
-            message = credentials.redact(f"{type(exc).__name__}: {text}")
-            log.finish(key, "failed", _now(clock), error=message)
-            logger.error("Publish failed (attempt %d) %s: %s", attempt, key, message)
-            raise PublishError(
-                f"{job.platform} publish failed (attempt {attempt}): {message}"
-            ) from None
+            returned: Any = publisher.publish(job, video, credentials)
+        except Exception as exc:  # any plugin failure: recorded, then raised as PublishError
+            failure = describe(exc, credentials)
+        if failure:
+            _record(log, key, "failed", clock, error=failure)
+            logger.error("Publish failed (attempt %d) %s: %s", attempt, key, failure)
+            raise PublishError(f"{job.platform} publish failed (attempt {attempt}): {failure}")
+
+        # The plugin returned: the platform may hold the upload now. From here an attempt is
+        # never "failed" (that would upload again); a problem means "needs_review".
+        problem = ""
+        data = returned.model_dump() if isinstance(returned, BaseModel) else returned
+        try:
+            receipt = validate(PublishReceipt, data, "publish receipt")
+        except ContractError as exc:
+            problem = credentials.redact(f"invalid receipt: {exc}")[:MAX_ERROR]
+        if not problem and file_sha256(video) != sha:
+            problem = "the video file changed during the upload"
+        if problem:
+            _record(log, key, "needs_review", clock, error=problem)
+            logger.error("Publish needs review (attempt %d) %s: %s", attempt, key, problem)
+            raise PublishError(_review_text(key, problem))
         remote_id = credentials.redact(receipt.remote_id)
         url = credentials.redact(receipt.url)
-        log.finish(key, "succeeded", _now(clock), remote_id=remote_id, url=url)
+        _record(log, key, "succeeded", clock, remote_id=remote_id, url=url)
     logger.info("Published %s: %s %s", key, remote_id, url)
     return validate(
         PublishResult,
         {**result, "status": "published", "remote_id": remote_id, "url": url},
         "publish result",
+    )
+
+
+MAX_ERROR = 500  # characters of an error kept in publish.db and messages
+
+
+def describe(exc: BaseException, credentials: Credentials) -> str:
+    """`Type: message` of a plugin's exception, credentials removed, length capped."""
+    return credentials.redact(f"{type(exc).__name__}: {exc}")[:MAX_ERROR]
+
+
+def _skipped(result: Mapping[str, str], done: PublishRecord | None) -> PublishResult:
+    return validate(
+        PublishResult,
+        {
+            **result,
+            "status": "skipped_duplicate",
+            "remote_id": done.remote_id if done else "",
+            "url": done.url if done else "",
+        },
+        "publish result",
+    )
+
+
+def _review_text(key: str, problem: str) -> str:
+    return (
+        f"{key} needs review: {problem}. The upload may exist on the platform. Nothing is "
+        "published again for this key until a person checks the platform and resolves the "
+        "publish.db row (Stage 8 adds a command for it)."
+    )
+
+
+def _record(
+    log: PublishLog, key: str, status: str, clock: Callable[[], datetime], **fields: str
+) -> None:
+    """Close the attempt; one retry if the database fails (e.g. locked). If it still fails
+    after a successful upload, the row stays 'started' and the next run would upload again:
+    the error says so, with the upload id, so a person can record it."""
+    last = ""
+    for _ in range(2):
+        try:
+            log.finish(key, status, _now(clock), **fields)
+            return
+        except sqlite3.Error as exc:
+            last = f"{type(exc).__name__}: {exc}"
+    raise PublishError(
+        f"Could not record {status!r} for {key} in publish.db ({last}). The row stays "
+        f"'started', so the next run would publish again. {fields or ''}"
     )

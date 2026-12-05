@@ -7,7 +7,7 @@ CREATE TABLE publish_log (
     platform TEXT NOT NULL,
     profile TEXT NOT NULL,
     fact_date TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('started', 'succeeded', 'failed')),
+    status TEXT NOT NULL CHECK (status IN ('started', 'succeeded', 'failed', 'needs_review')),
     attempts INTEGER NOT NULL,
     started_at TEXT NOT NULL,
     finished_at TEXT NOT NULL DEFAULT '',

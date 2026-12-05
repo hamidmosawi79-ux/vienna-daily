@@ -7,8 +7,11 @@ them, and redact() removes them from any text core is about to store or show.
 
 from __future__ import annotations
 
+import base64
+import json
 from collections.abc import Callable, Iterable, Mapping
 from types import MappingProxyType
+from urllib.parse import quote, quote_plus
 
 from vienna_daily.core.config import Config
 
@@ -71,8 +74,28 @@ class Credentials:
         return redact(text, self._values.values())
 
 
+def secret_forms(secret: str) -> set[str]:
+    """The ways a secret may show up in an error or a URL: as is, URL-encoded, escaped as in
+    a repr or JSON string, and base64 (standard and URL-safe, with and without padding)."""
+    raw = secret.encode("utf-8")
+    forms = {
+        secret,
+        quote(secret, safe=""),
+        quote(secret),
+        quote_plus(secret),
+        repr(secret)[1:-1],
+        json.dumps(secret)[1:-1],
+    }
+    for encoded in (base64.b64encode(raw), base64.urlsafe_b64encode(raw)):
+        text = encoded.decode("ascii")
+        forms |= {text, text.rstrip("=")}
+    return {form for form in forms if form}
+
+
 def redact(text: str, secrets: Iterable[str]) -> str:
-    """`text` with every secret value replaced by ***."""
-    for secret in sorted((s for s in secrets if s), key=len, reverse=True):
-        text = text.replace(secret, "***")
+    """`text` with every secret value, in any form of secret_forms, replaced by ***.
+    A safety net only: core also never logs or stores what a plugin was given."""
+    forms = set().union(*(secret_forms(s) for s in secrets if s))
+    for form in sorted(forms, key=len, reverse=True):
+        text = text.replace(form, "***")
     return text

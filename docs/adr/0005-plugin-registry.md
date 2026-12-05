@@ -66,7 +66,9 @@ registry. Two other approaches were rejected:
     cannot be rebuilt.
   - The duplicate key is (SHA-256 of the output file, platform, render profile). A key
     recorded as succeeded is never published again; core reports the existing upload id.
-    A `started` (aborted) or `failed` attempt may run again; `attempts` counts them.
+    A `started` (aborted) or `failed` attempt may run again; `attempts` counts them. If the
+    plugin returned but the receipt is invalid or the file changed, the key is
+    `needs_review` and never retried automatically (the upload may exist).
   - Dry runs are never recorded and never open publish.db.
   - Tests: a second publish of the same output to the same platform and profile does not
     call the plugin; another profile, platform or file does.

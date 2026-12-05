@@ -72,8 +72,10 @@ class PublishRecord(Contract):
     platform: Platform
     profile: ProfileName
     fact_date: IsoDate
-    # started: an attempt began and did not finish (crash); it may run again.
-    status: Literal["started", "succeeded", "failed"]
+    # started: an attempt began and did not finish (crash): it may run again.
+    # needs_review: the plugin returned but its receipt was invalid or the file changed:
+    # the upload may exist, so nothing runs again until a person checks.
+    status: Literal["started", "succeeded", "failed", "needs_review"]
     attempts: int = Field(ge=1)
     started_at: str = Field(min_length=1)
     finished_at: str = ""

@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
-            choco install ffmpeg -y --no-progress
+            choco install ffmpeg --version 9.1.0 -y --no-progress  # as on the dev PC
           }
           ffmpeg -hide_banner -version | Select-Object -First 1
           ffprobe -hide_banner -version | Select-Object -First 1

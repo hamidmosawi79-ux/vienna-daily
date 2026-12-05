@@ -24,6 +24,7 @@ from vienna_daily.edit.profiles import (
     check_probe,
     encode_args,
     load_render_profiles,
+    major_brand,
     parse_render_profiles,
     probe,
     top_level_boxes,
@@ -159,7 +160,7 @@ def good_probe(profile: RenderProfile) -> dict[str, Any]:
                 "bit_rate": "190123",
             },
         ],
-        "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+        "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "50.000000"},
     }
 
 
@@ -176,6 +177,7 @@ def test_a_matching_probe_has_no_problems() -> None:
         (0, {"width": 1920, "height": 1080}, "size is (1920, 1080)"),
         (0, {"r_frame_rate": "60/1"}, "frame rate is '60/1'"),
         (0, {"avg_frame_rate": "2997/100"}, "average frame rate (constant rate)"),
+        (0, {"sample_aspect_ratio": "2:1"}, "sample aspect ratio is '2:1'"),
         (1, {"codec_name": "mp3"}, "audio codec"),
         (1, {"sample_rate": "44100"}, "sample rate is '44100'"),
         (1, {"channels": 1}, "channels is 1"),
@@ -198,7 +200,18 @@ def test_missing_streams_and_container() -> None:
         "needs exactly one video stream",
         "needs exactly one audio stream",
         "container is ['matroska', 'webm'], the profile needs mp4",
+        "duration is -1.0 s, the profile needs 45-60 s",
     ]
+    assert check_probe(info, VERTICAL, check_duration=False)[-1].startswith("container")
+
+
+@pytest.mark.parametrize(
+    ("seconds", "ok"), [("44.9", False), ("45", True), ("60.0", True), ("61", False)]
+)
+def test_duration_must_be_in_the_profile_range(seconds: str, ok: bool) -> None:
+    info = good_probe(VERTICAL)
+    info["format"]["duration"] = seconds
+    assert (check_probe(info, VERTICAL) == []) is ok
 
 
 def box(kind: bytes, payload: bytes = b"") -> bytes:
@@ -220,16 +233,19 @@ def test_top_level_boxes(tmp_path: Path) -> None:
 def test_check_file_reports_faststart_and_rate_control(tmp_path: Path) -> None:
     path = tmp_path / "a.mp4"
     sei = b"x264 - core 165 - options: rc=abr bitrate=8000 vbv_maxrate=12000 vbv_bufsize=24000"
-    path.write_bytes(box(b"ftyp") + box(b"mdat", sei) + box(b"moov"))
+    path.write_bytes(box(b"ftyp", b"isom") + box(b"mdat", sei) + box(b"moov"))
     assert x264_settings(path) == {"bitrate": 8000, "vbv_maxrate": 12000, "vbv_bufsize": 24000}
     assert check_file(path, VERTICAL) == [
         "moov is after mdat: not faststart",
         "x264 bitrate is 8000, the profile needs 12000",
     ]
-    path.write_bytes(box(b"ftyp") + box(b"mdat"))
+    path.write_bytes(box(b"ftyp", b"qt  ") + box(b"mdat"))
     assert x264_settings(path) == {}
     problems = check_file(path, VERTICAL)
-    assert problems[0].startswith("not a complete MP4")
+    assert problems[0] == "major brand is 'qt  ': not an MP4 file (QuickTime?)"
+    assert problems[1].startswith("not a complete MP4")
+    path.write_bytes(box(b"mdat"))
+    assert major_brand(path) == ""
     assert "x264 vbv_maxrate is None, the profile needs 12000" in problems
 
 
@@ -275,7 +291,9 @@ def test_each_profile_delivers_exactly_its_settings(tmp_path: Path, name: str) -
     needs_ffmpeg()
     profile = PROFILES[name]
     out = encode(tmp_path / f"{name}.mp4", profile)
-    assert verify_output(out, profile) == []
+    assert verify_output(out, profile, check_duration=False) == []  # a 2 s clip
+    (duration,) = [p for p in verify_output(out, profile) if p.startswith("duration")]
+    assert duration.startswith("duration is 2.0 s")
 
 
 def test_the_gate_catches_a_wrong_file(tmp_path: Path) -> None:
@@ -286,7 +304,15 @@ def test_the_gate_catches_a_wrong_file(tmp_path: Path) -> None:
         VERTICAL,
         ["-movflags", "0", "-b:v", "4M", "-maxrate", "4M", "-bufsize", "8M", "-r", "25"],
     )
-    problems = verify_output(out, VERTICAL)
+    problems = verify_output(out, VERTICAL, check_duration=False)
     assert "moov is after mdat: not faststart" in problems
     assert "x264 bitrate is 4000, the profile needs 12000" in problems
     assert any(p.startswith("frame rate is '25/1'") for p in problems)
+
+
+def test_the_gate_catches_quicktime_and_non_square_pixels(tmp_path: Path) -> None:
+    needs_ffmpeg()
+    out = encode(tmp_path / "qt.mov", VERTICAL, ["-f", "mov", "-vf", "setsar=2/1"])
+    problems = verify_output(out, VERTICAL, check_duration=False)
+    assert "major brand is 'qt  ': not an MP4 file (QuickTime?)" in problems
+    assert any(p.startswith("sample aspect ratio is '2:1'") for p in problems)

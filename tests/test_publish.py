@@ -24,6 +24,7 @@ from vienna_daily.core.credentials import (
     Credentials,
     read_credential,
     redact,
+    secret_forms,
 )
 from vienna_daily.edit.profiles import load_render_profiles
 from vienna_daily.plugins.registry import PluginError, Registry, parse_plugins
@@ -271,10 +272,26 @@ def test_a_key_published_meanwhile_is_skipped(
     assert len(DummyPublisher.calls) == 1
 
 
-def test_an_invalid_receipt_is_a_failed_attempt(tmp_path: Path, video: Path) -> None:
-    with pytest.raises(PublishError, match="ContractError: publish receipt"):
-        run(tmp_path, video, registry=registry("bad_receipt"))
-    assert db_rows(tmp_path)[0]["status"] == "failed"
+@pytest.mark.parametrize(
+    ("mode", "problem"),
+    [
+        ("bad_receipt", "invalid receipt: publish receipt"),
+        ("not_a_receipt", "invalid receipt: publish receipt"),
+        ("change_file", "the video file changed during the upload"),
+    ],
+)
+def test_a_returned_upload_with_a_problem_is_never_retried(
+    tmp_path: Path, video: Path, mode: str, problem: str
+) -> None:
+    """The plugin returned, so the upload may exist: needs_review blocks every later run."""
+    with pytest.raises(PublishError, match=f"needs review: {problem}"):
+        run(tmp_path, video, registry=registry(mode))
+    (row,) = db_rows(tmp_path)
+    assert row["status"] == "needs_review" and problem in row["error"]
+    video.write_bytes(b"rendered video bytes")  # the original file again (change_file)
+    with pytest.raises(PublishError, match="needs review"):
+        run(tmp_path, video)  # a healthy plugin is not called either
+    assert len(DummyPublisher.calls) == 1
 
 
 def test_the_log_refuses_misuse(tmp_path: Path) -> None:
@@ -418,7 +435,7 @@ def test_a_credential_never_reaches_logs_db_or_errors(
     except PublishError as exc:
         errors.append(exc)
         assert "token ***" in str(exc)
-        assert exc.__cause__ is None and exc.__suppress_context__
+        assert exc.__cause__ is None and exc.__context__ is None  # nothing chained
     assert len(errors) == (mode == "fail")
     assert len(DummyPublisher.calls) == 1  # it did get the real credential
     assert caplog.records
@@ -428,6 +445,65 @@ def test_a_credential_never_reaches_logs_db_or_errors(
     assert FAKE_TOKEN not in str(errors)
 
 
+def test_encoded_credentials_are_redacted_too(
+    tmp_path: Path, video: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    token = "a b/c+d=e"  # changes under URL encoding
+    config = make_config(tmp_path, token=token)
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(PublishError) as error:
+        run(tmp_path, video, config=config, registry=registry("fail_encoded"))
+    assert str(error.value).endswith("access_token=*** auth=***")
+    stored = db_rows(tmp_path)[0]["error"]
+    for form in secret_forms(token):
+        assert form not in str(error.value) and form not in caplog.text and form not in stored
+
+
+def test_secret_forms() -> None:
+    assert secret_forms("a b/c") >= {"a b/c", "a%20b%2Fc", "a%20b/c", "a+b%2Fc", "YSBiL2M="}
+    assert secret_forms("pass\n'") >= {"pass\\n'", "pass\\n'"[:9]}
+
+
+def test_a_long_error_is_cut(tmp_path: Path) -> None:
+    assert len(core.describe(RuntimeError("x" * 2000), Credentials({}))) == core.MAX_ERROR
+
+
+def test_a_relative_video_is_found_in_the_project(
+    tmp_path: Path, video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(video.parent)  # the current folder does not matter
+    relative = video.relative_to(tmp_path)
+    assert run(tmp_path, video, job=job(relative)).status == "published"
+
+
+def test_a_success_that_cannot_be_recorded_is_reported(
+    tmp_path: Path, video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_finish = PublishLog.finish
+    failures = {"left": 1}
+
+    def flaky_finish(self: PublishLog, *args: Any, **kwargs: Any) -> None:
+        if failures["left"]:
+            failures["left"] -= 1
+            raise sqlite3.OperationalError("database is locked")
+        real_finish(self, *args, **kwargs)
+
+    monkeypatch.setattr(PublishLog, "finish", flaky_finish)
+    assert run(tmp_path, video).status == "published"  # one retry is enough
+    assert db_rows(tmp_path)[0]["status"] == "succeeded"
+
+    failures["left"] = 2
+    video.write_bytes(b"another video")
+    with pytest.raises(PublishError, match=r"Could not record 'succeeded'.*'remote_id': 'id-2'"):
+        run(tmp_path, video)
+    assert sorted(r["status"] for r in db_rows(tmp_path)) == ["started", "succeeded"]
+
+
+def test_finish_takes_only_a_finished_status(tmp_path: Path) -> None:
+    with PublishLog(tmp_path / "publish.db") as log, pytest.raises(PublishError, match="not a"):
+        log.finish("k", "started", "t")
+
+
 def test_credentials_hide_their_values() -> None:
     credentials = Credentials({"B": "bbb", "A": "aaa"})
     assert repr(credentials) == str(credentials) == "Credentials(A, B; values hidden)"
@@ -435,6 +511,7 @@ def test_credentials_hide_their_values() -> None:
     with pytest.raises(CredentialError, match="'C' was not declared"):
         credentials["C"]
     assert redact("x aaab bbb", ["aaa", "aaab", ""]) == "x *** bbb"  # longest first
+    assert redact("nothing", []) == "nothing"
 
 
 @pytest.mark.parametrize(
@@ -480,3 +557,22 @@ def test_publisher_instance_must_satisfy_its_protocol(monkeypatch: pytest.Monkey
 
 def test_module_names_the_core_logger() -> None:
     assert core.logger.name == "vienna_daily.publish.core"
+
+
+def test_a_key_marked_for_review_meanwhile_is_refused(
+    tmp_path: Path, video: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process marked the key needs_review between the check and the start."""
+    with pytest.raises(PublishError):
+        run(tmp_path, video, registry=registry("bad_receipt"))
+    real_get = PublishLog.get
+    seen: list[str] = []
+
+    def get_once_stale(self: PublishLog, key: str) -> Any:
+        seen.append(key)
+        return None if len(seen) == 1 else real_get(self, key)
+
+    monkeypatch.setattr(PublishLog, "get", get_once_stale)
+    with pytest.raises(PublishError, match="needs review: invalid receipt"):
+        run(tmp_path, video)
+    assert len(DummyPublisher.calls) == 1

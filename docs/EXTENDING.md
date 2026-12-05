@@ -87,10 +87,16 @@ Core (`vienna_daily/publish/core.py`) does the rest; a plugin cannot change it:
 - publishing is off unless BOTH `dry_run: false` (settings.yaml) and `real_publish: true`
   (`config/publish.yaml`); otherwise the publisher is never built or called;
 - the duplicate key (file SHA-256, platform, profile) in `data/store/publish.db`: a
-  succeeded key is skipped, an aborted or failed one may run again;
-- credential values are removed from logs, errors and publish.db.
+  succeeded key is skipped, an aborted (`started`) or `failed` one may run again;
+- if the plugin returned but its receipt is invalid or the file changed during the upload,
+  the key becomes `needs_review`: the upload may exist, so nothing runs again for it until
+  a person checks the platform (Stage 8 adds a command to resolve such rows);
+- credential values (also URL-encoded, escaped or base64) are removed from logs, errors and
+  publish.db, and a plugin's exception is never chained into the error core raises.
 
-Run one publish process at a time. A publish also needs a separate approval per output and
+Publishing is at-least-once in two cases only: the process dies during the upload, or
+publish.db cannot record a success (the error then names the upload id). Run one publish
+process at a time. A publish also needs a separate approval per output and
 per platform (Stage 8).
 
 ## Configuration
