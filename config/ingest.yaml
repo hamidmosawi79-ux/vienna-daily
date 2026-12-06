@@ -8,7 +8,9 @@
 # the source path is set; nothing ever creates it.
 config_version: 3   # see vienna_daily/core/config_schema.py
 
-source: 'D:\DShorts_Core\assets\dji_raw'   # old project's raw DJI clips (read only)
+# The one footage folder (read only; ingest scans its subfolders too). New footage goes into a
+# new date subfolder (YYYY-MM-DD, the shooting date), COPIED, never moved (README).
+source: 'E:\used'
 
 extensions: [.mp4, .mov]               # matched case-insensitively (.MP4 counts)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import runpy
+import shutil
 import sqlite3
 import sys
 from collections.abc import Sequence
@@ -19,6 +20,7 @@ from vienna_daily.core.run_manifest import read_manifest
 from vienna_daily.ingest import cli
 from vienna_daily.ingest import hwaccel as hwaccel_module
 from vienna_daily.ingest.errors import IngestError, ProbeError
+from vienna_daily.ingest.index import ClipIndex
 from vienna_daily.ingest.settings import IngestSettings
 
 
@@ -658,3 +660,28 @@ def test_scan_holds_the_heavy_job_lock_and_list_does_not(
     lock.unlink()
     assert cli.main(["--scan", "--allow-partial"]) == 0  # the fixture has one corrupt clip
     assert not lock.exists()  # released after the scan
+
+
+def test_footage_copied_into_a_date_folder_is_indexed_again_without_errors(
+    project: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The same bytes at a new path (a date subfolder): new rows whose proxies are made again
+    (a proxy is trusted only for the row it was confirmed for: the fingerprint covers just the
+    first and last MiB), and the old rows kept as missing, with no errors."""
+    assert cli.main(["--scan", "--proxies", "--allow-partial"]) == 0
+    dated = project["source"] / "2026-11-30"
+    dated.mkdir()
+    for path in project["files"]:
+        shutil.copy2(path, dated / path.name)
+        path.unlink()
+    capsys.readouterr()
+    assert cli.main(["--scan", "--proxies", "--allow-partial"]) == 0
+    out = capsys.readouterr().out
+    assert out.count("(no longer in the source; row kept)") == len(project["files"])
+    assert "made in" in out
+    with ClipIndex(tmp_path / "data" / "work" / "clips.db") as index:
+        rows = index.all()
+    new = [r for r in rows if Path(r.path).parent == dated]
+    assert len(new) == len(project["files"])
+    assert {r.proxy_status for r in new if r.status == "ok"} == {"ok"}
+    assert {r.status for r in rows if Path(r.path).parent != dated} == {"missing"}

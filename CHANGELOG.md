@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Footage source: one standalone folder, `E:\used` (`config/ingest.yaml`); the old
+  project's folder is no longer used. README "Adding footage": copy (never move) into a new
+  date subfolder, then scan and proxies. Test: footage copied into a date subfolder gets new
+  rows, the old rows are kept as missing, with no errors.
 - Stage 6e: the contact sheet (`scenes/sheet.py`, PNG in `data/output/shot_plans/`): one
   tile per shot with its middle frame, the usable area (outside darkened, yellow border), the
   16:9 (green) and 9:16 (cyan) windows and the centre tick, offsets, the 9:16 upscale factor
