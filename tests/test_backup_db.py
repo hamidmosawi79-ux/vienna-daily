@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from vienna_daily.core.config import ConfigError
-from vienna_daily.core.migrations import table_checksums
+from vienna_daily.core.migrations import MigrationError, backup_database, table_checksums
 from vienna_daily.core.safe_files import SUMS_FILE, sha256
 from vienna_daily.devtools import backup_db
 from vienna_daily.devtools.restore_db import restore
@@ -17,10 +17,11 @@ from vienna_daily.devtools.restore_db import restore
 NOW = datetime(2026, 12, 7, 9, 0, 0)
 
 
-def make_db(path: Path, rows: int = 3) -> Path:
+def make_db(path: Path, rows: int = 3, journal: str = "delete") -> Path:
+    """The project's databases use SQLite's default rollback journal ("delete")."""
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
-    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute(f"PRAGMA journal_mode={journal}")
     conn.execute("CREATE TABLE facts (id INTEGER PRIMARY KEY, text TEXT)")
     conn.executemany("INSERT INTO facts (text) VALUES (?)", [(f"f{i}",) for i in range(rows)])
     conn.commit()
@@ -49,6 +50,37 @@ def test_a_backup_is_verified_restorable_and_leaves_the_source_alone(tmp_path: P
     assert checksums(restored.path) == checksums(source)
 
 
+@pytest.mark.parametrize("journal", ["delete", "wal"])
+def test_a_write_during_the_backup_never_mixes_into_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal: str
+) -> None:
+    """The whole backup reads one snapshot: a concurrent commit either waits (rollback journal)
+    or lands after the snapshot (WAL); the file and the printed checksums agree."""
+    source = make_db(tmp_path / "content.db", journal=journal)
+    real = backup_database
+    outcome: list[str] = []
+
+    def write_then_backup(conn: sqlite3.Connection, *args: object) -> Path:
+        writer = sqlite3.connect(source, timeout=0)
+        try:
+            writer.execute("INSERT INTO facts (text) VALUES ('late')")
+            writer.commit()
+            outcome.append("committed")
+        except sqlite3.OperationalError:  # the backup's read lock: the writer must wait
+            outcome.append("waits")
+        finally:
+            writer.close()
+        return real(conn, *args)  # type: ignore[arg-type]  # reason: passes the real args through
+
+    monkeypatch.setattr("vienna_daily.devtools.backup_db.backup_database", write_then_backup)
+    saved = backup_db.backup_one(source, tmp_path / "backups", lambda: NOW)
+    assert outcome == (["waits"] if journal == "delete" else ["committed"])
+    assert checksums(saved.backup) == saved.checksums
+    assert saved.checksums["facts"][0] == 3  # the snapshot from before the write
+    sidecars = {p.name for p in tmp_path.iterdir()} - {"content.db", "backups"}
+    assert sidecars <= ({"content.db-wal", "content.db-shm"} if journal == "wal" else set())
+
+
 def test_a_second_backup_in_the_same_second_is_refused(tmp_path: Path) -> None:
     source = make_db(tmp_path / "content.db")
     backup_db.backup_one(source, tmp_path / "backups", lambda: NOW)
@@ -64,24 +96,17 @@ def test_a_damaged_database_is_not_backed_up(tmp_path: Path) -> None:
     assert not (tmp_path / "backups").exists()
 
 
-def test_a_failed_integrity_check_stops_the_backup(
+def test_a_copy_that_fails_its_checks_is_reported_plainly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source = make_db(tmp_path / "content.db")
 
-    class Conn:
-        def __init__(self, real: sqlite3.Connection) -> None:
-            self.real = real
+    def fails(*args: object) -> Path:
+        cause = ValueError("the backup copy fails its integrity check")
+        raise MigrationError("Backup before migrating failed (...)") from cause
 
-        def execute(self, sql: str) -> sqlite3.Cursor:
-            return self.real.execute("SELECT 'bad'" if "integrity" in sql else sql)
-
-        def close(self) -> None:
-            self.real.close()
-
-    real_connect = sqlite3.connect
-    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: Conn(real_connect(*a, **k)))
-    with pytest.raises(backup_db.BackupError, match="fails its integrity check"):
+    monkeypatch.setattr("vienna_daily.devtools.backup_db.backup_database", fails)
+    with pytest.raises(backup_db.BackupError, match=r"^content.db: the backup copy fails its"):
         backup_db.backup_one(source, tmp_path / "backups", lambda: NOW)
 
 
@@ -100,6 +125,20 @@ def test_main_backs_up_every_database_that_exists(
     assert len(list((tmp_path / "backups").glob("db-*"))) == 2
     assert backup_db.main([]) == 1  # same second: both refused, nothing overwritten
     assert "already exists" in capsys.readouterr().err
+
+
+def test_main_refuses_missing_data_folders_or_no_database_at_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store, work = tmp_path / "data" / "store", tmp_path / "data" / "work"
+    monkeypatch.setattr(backup_db, "load_config", lambda: Config(tmp_path))
+    monkeypatch.setattr(backup_db, "build_paths", lambda config, create: Paths(store, work))
+    assert backup_db.main([]) == 1  # e.g. a drive that is not there
+    assert "data folder not found" in capsys.readouterr().err
+    store.mkdir(parents=True)
+    work.mkdir(parents=True)
+    assert backup_db.main([]) == 1
+    assert "no database was found, so nothing was backed up" in capsys.readouterr().err
 
 
 def test_main_needs_a_backup_folder_and_a_config(

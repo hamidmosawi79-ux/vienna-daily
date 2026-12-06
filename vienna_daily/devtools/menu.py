@@ -260,7 +260,11 @@ def safety_backup(ctx: Context) -> None:
         "Copies the fact files and run records (data/store runs/, content/) and the databases "
         "(content.db, publish.db, clips.db) to the backup folder and checks every copy."
     )
-    run_all(ctx, backup_commands(ctx))
+    # Both run even if the first fails: they are independent (before rollback / migrate, a
+    # failed backup stops everything instead: run_all).
+    codes = [execute(ctx, command) for command in backup_commands(ctx)]
+    if any(codes):
+        ctx.screen.say("The backup is NOT complete: see the failed step above.")
 
 
 def backups(ctx: Context) -> list[Path]:
@@ -269,7 +273,11 @@ def backups(ctx: Context) -> list[Path]:
     if not ctx.backup_dir.is_dir():
         return []
     return sorted(
-        p for p in ctx.backup_dir.iterdir() if p.is_dir() and p.name.startswith(BACKUP_PREFIXES)
+        p
+        for p in ctx.backup_dir.iterdir()
+        if p.is_dir()
+        and p.name.startswith(BACKUP_PREFIXES)
+        and not p.name.endswith(".incomplete")  # an unfinished backup
     )
 
 
