@@ -84,6 +84,16 @@ def test_fast_motion_at_the_side_keeps_the_window_centred() -> None:
     assert place(edges, rushing, 0.25, no_bias) == pytest.approx(0.75)
 
 
+@pytest.mark.parametrize("width", [0.71, 0.2245])  # the 16:9 and 9:16 windows above a dashboard
+def test_both_windows_weigh_motion_alike(width: float) -> None:
+    centred = (1 - width) / 2
+    detail_left = tuple([0.7 / 32] * 32 + [0.3 / 32] * 32)  # 70 % of the detail on the left
+    slow = tuple([0.1] * 32 + [0.0] * 32)  # a little fast motion there
+    assert place(detail_left, slow, width, CROP) < centred - 0.05  # both move left
+    rushing = tuple([1.0] * 32 + [0.0] * 32)  # the left side is all roadside motion
+    assert place(detail_left, rushing, width, CROP) >= centred  # neither moves left
+
+
 def test_4k_with_the_dashboard_rule() -> None:
     framing = frame(candidate(tuple([0.0] * 48 + [1 / 16] * 16)), info(), DASHBOARD, FACES, CROP)
     wide, tall = framing.crop_16x9, framing.crop_9x16

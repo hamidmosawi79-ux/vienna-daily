@@ -9,8 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - Crop placement (lead's review of 6b/6c): a centre prior. A window's position scores its
-  share of the shot's edges, minus `crop.fast_motion_penalty` (1.0) x its share of fast
-  motion (roadside objects rushing past, blurred), minus `crop.center_bias` (0.5) x its
+  share of the shot's edges, minus `crop.fast_motion_penalty` (1.0) x the fast
+  motion it holds (roadside objects rushing past, blurred), minus `crop.center_bias` (0.5) x its
   distance from the centre; it leaves the centre only when one side clearly holds more
   detail. The analysis keeps separate edge and fast-motion profiles (cache layout 3,
   ANALYSIS_VERSION 3).

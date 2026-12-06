@@ -32,9 +32,11 @@ crop:
   # above 1.0 is flagged in the plan and on the contact sheet with its factor.
   max_upscale_9x16: 1.26
   # Placement of both windows, fixed per shot. Score of a position = share of the shot's edges
-  # (detail) inside the window - fast_motion_penalty x the window's mean fast-motion share -
-  # center_bias x the window centre's distance from the frame centre (fractions of the usable
-  # width). On driving footage the most motion is at the sides (roadside objects, blurred)
+  # (detail) inside the window - fast_motion_penalty x the fast motion inside it (integrated
+  # like the edges: the same weight for the wide and the narrow window) - center_bias x the
+  # window centre's distance from the frame centre (fractions of the usable width). Check on
+  # real footage in 6e: at 2 samples/s forward driving changes most pixels, so the motion
+  # profile may come out flat (then it changes nothing). On driving footage the most motion is at the sides (roadside objects, blurred)
   # while the subject is near the centre, so motion counts against a position and the window
   # leaves the centre only when one side clearly holds more detail.
   center_bias: 0.5

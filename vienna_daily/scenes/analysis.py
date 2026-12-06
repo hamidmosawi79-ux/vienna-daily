@@ -535,7 +535,9 @@ def candidates(measures: ClipMeasures, analysis: Analysis) -> list[Candidate]:
         )
         face_share = per_sample[1]
         edges = np.array([measures.edges[i] for i in rows], dtype=np.float64).mean(axis=0)
-        moving = [measures.fast[i] for i in rows if i > 0]  # sample 0 has no motion
+        # the first row compares with the frame before the candidate (sample 0: none; else
+        # across a cut, where nearly everything changes): not part of the shot's motion
+        moving = [measures.fast[i] for i in rows[1:]]
         fast = np.array(moving, dtype=np.float64).mean(axis=0) if moving else np.zeros(1)
         sharp = median(s[1] for s in inside)
         bright = median(s[2] for s in inside)

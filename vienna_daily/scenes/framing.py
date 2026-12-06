@@ -69,9 +69,10 @@ def face_penalty(share: float, faces: Faces) -> tuple[float, bool, bool]:
 
 def place(edges: Sequence[float], fast: Sequence[float], width: float, crop: Crop) -> float:
     """Start (0..1 - width) of the window of `width` (a share of the usable width) with the
-    best score: its share of the edges - crop.fast_motion_penalty x its mean fast-motion
-    share - crop.center_bias x its centre's distance from the frame centre. Ties: nearest the
-    centre. No edge profile: centred."""
+    best score: its share of the edges - crop.fast_motion_penalty x the fast motion it holds
+    - crop.center_bias x its centre's distance from the frame centre. Edges and fast motion
+    are both integrated over the window (shares of the whole width), so they weigh the same
+    for a wide and a narrow window. Ties: nearest the centre. No edge profile: centred."""
     free = 1.0 - width
     if free <= 0:
         return 0.0
@@ -89,7 +90,7 @@ def place(edges: Sequence[float], fast: Sequence[float], width: float, crop: Cro
 
     def score(start: float) -> float:
         detail = held(start + width) - held(start)
-        blur = (moving(start + width) - moving(start)) / width
+        blur = moving(start + width) - moving(start)  # same units as `detail`
         off = abs(start + width / 2 - 0.5)
         return detail - crop.fast_motion_penalty * blur - crop.center_bias * off
 
