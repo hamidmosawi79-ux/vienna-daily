@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Launcher menu for Hamid: `vienna.bat` starts `python -m vienna_daily.devtools.menu`
+  (numbered, grouped tasks; each shows its command and exit code; typed confirmations for
+  risky ones; one heavy job at a time via `<work_dir>/menu-job.lock` and publish.lock;
+  update only on a clean main; restore only into a new folder; desktop shortcut on request).
+  `daily_fact --pending` lists the drafts waiting for review.
+- `devtools/backup_db`: verified backup of content.db, publish.db and clips.db at any time
+  (read-only source; integrity and row checksums; SHA256SUMS; create-only). The menu's backup,
+  and the backup before rollback / migrate apply, now take files AND databases.
+
 - Stage 6a: contract `shot_plan` v1 (plus `shot_plan_decision`), `config/scenes.yaml`
   (look-back, analysis, scoring, faces, variety, `crop.max_upscale_9x16` 1.26, usable-area
   rules by file name), the YuNet face model (`assets/models`, MIT, checked by SHA-256), new
