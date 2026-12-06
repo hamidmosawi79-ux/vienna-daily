@@ -279,7 +279,8 @@ their own git worktree and log the commit SHA.
   Stage 6 render.
 
 ## Next
-- Stage 6 (plan approved 2026-12-06): 6a done (PR #23); the launcher menu PR; then 6b
-  (candidates + measures), 6c (faces + 9:16 crop), 6d (selection + plan writer + CLI), 6e
+- Stage 6 (plan approved 2026-12-06): 6a done (PR #23); launcher menu (#24-#26); 6b done
+  (this PR: scenes/analysis.py, candidates + raw measures from the proxies, cache in
+  <work_dir>/scenes keyed by versions; not yet run on the real proxies: that is 6e); then 6c (faces + 9:16 crop), 6d (selection + plan writer + CLI), 6e
   (contact sheet, approve/reject, backup, real plan + a 10 s 9:16 upscale test) -> stop for
   the lead's review.
