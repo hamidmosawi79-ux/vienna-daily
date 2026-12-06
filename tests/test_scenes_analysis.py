@@ -61,7 +61,8 @@ def measures(
         "key": "k", "clip": "D:/footage/a.MP4", "fingerprint": "f", "proxy": "p.mp4",
         "duration": 20.0, "sample_fps": 2.0, "box": (0, 0, 960, 540), "samples": samples,
         "cuts": [], "loudness": None,
-        "energy": [[1 / 64] * 64 for _ in samples], "faces": [[] for _ in samples],
+        "edges": [[1 / 64] * 64 for _ in samples], "fast": [[0.0] * 64 for _ in samples],
+        "faces": [[] for _ in samples],
         "face_confidence": None,
     }  # fmt: skip
     fields.update(changes)
@@ -133,8 +134,10 @@ def test_measure_on_synthetic_frames() -> None:
     found = measure([flat, board.astype(np.uint8), np.zeros((54, 96), np.uint8)], fps=2)
     (t0, sharp0, bright0, clip0, motion0), (t1, sharp1, _, clip1, motion1), last = found.samples
     assert found.faces == [[], [], []]  # gray frames: no face detection
-    assert all(len(p) == analysis.PROFILE_BINS and abs(sum(p) - 1) < 1e-3 for p in found.energy)
-    assert found.energy[0] == [round(1 / analysis.PROFILE_BINS, 5)] * analysis.PROFILE_BINS
+    assert all(len(p) == analysis.PROFILE_BINS and abs(sum(p) - 1) < 1e-3 for p in found.edges)
+    assert found.edges[0] == [round(1 / analysis.PROFILE_BINS, 5)] * analysis.PROFILE_BINS
+    assert found.fast[0] == [0.0] * analysis.PROFILE_BINS  # no motion before the 2nd sample
+    assert found.fast[1] == [1.0] * analysis.PROFILE_BINS  # flat -> board: all changed
     assert (t0, t1, last[0]) == (0.0, 0.5, 1.0)
     assert sharp0 == 0 and round(bright0, 3) == round(115 / 255, 3) and clip0 == 0 and motion0 == 0
     assert sharp1 > 1000 and clip1 == 1.0 and motion1 > 0.3
@@ -393,13 +396,17 @@ def test_a_proxy_that_starts_late_is_measured_from_its_start(
     assert found.samples[0][0] == 0.0 and found.samples[8][4] > 0.05  # the cut at sample 8
 
 
-def test_energy_follows_the_edges_and_faces_are_kept_as_fractions() -> None:
+def test_profiles_follow_edges_and_fast_motion_and_faces_are_fractions() -> None:
     frame = np.zeros((40, 80, 3), np.uint8)
     frame[:, 60:70] = 255  # a bright bar on the right: its edges
+    later = frame.copy()
+    later[:, :8] = 200  # something rushing past on the left edge
     boxes = [(8.0, 4.0, 16.0, 20.0)]  # x, y, w, h in pixels
-    found = measure([frame, frame], fps=2, detect=lambda f: boxes)
-    profile = found.energy[0]
+    found = measure([frame, later], fps=2, detect=lambda f: boxes)
+    profile = found.edges[0]
     assert max(range(len(profile)), key=profile.__getitem__) >= len(profile) * 0.7
+    fast = found.fast[1]
+    assert fast[0] == 1.0 and fast[5] == 1.0 and sum(fast[7:]) == 0.0  # the left 8 px only
     assert found.faces[0] == [(0.1, 0.1, 0.2, 0.5)]
 
 
@@ -407,11 +414,13 @@ def test_candidates_carry_the_largest_face_and_the_mean_profile() -> None:
     samples = [(t / 2, 100.0, 0.45, 0.0, 0.03) for t in range(12)]
     left, right = [1.0] + [0.0] * 63, [0.0] * 63 + [1.0]
     seen = [[(0.0, 0.0, 0.1, 0.2)] if i in (3, 5) else [] for i in range(12)]
-    energy = [left if i % 2 else right for i in range(12)]
-    data = measures(samples, duration=6.0, energy=energy, faces=seen)
+    edges = [left if i % 2 else right for i in range(12)]
+    fast = [[1.0] * 64 if i == 0 else [0.5] * 64 for i in range(12)]  # sample 0 not counted
+    data = measures(samples, duration=6.0, edges=edges, fast=fast, faces=seen)
     (only,) = candidates(data, ANALYSIS)
     assert only.face_share == 0.02  # seen in 2 samples
-    assert only.energy[0] == 0.5 and only.energy[-1] == 0.5
+    assert only.edges[0] == 0.5 and only.edges[-1] == 0.5
+    assert only.fast == tuple([0.5] * 64)
 
 
 def test_the_cache_key_follows_the_face_settings(tmp_path: Path) -> None:
@@ -446,4 +455,4 @@ def test_face_boxes_are_cut_to_the_frame() -> None:
 
 def test_the_cache_needs_one_entry_per_sample() -> None:
     with pytest.raises(ValueError, match="one entry per sample"):
-        measures([(0.0, 1.0, 0.5, 0.0, 0.0)], energy=[])
+        measures([(0.0, 1.0, 0.5, 0.0, 0.0)], edges=[])

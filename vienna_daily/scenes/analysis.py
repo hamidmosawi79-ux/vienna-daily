@@ -57,9 +57,11 @@ from vienna_daily.core.media_tools import Runner, find_tool, tool_version
 from vienna_daily.scenes.faces import create_detector, face_boxes, versions
 from vienna_daily.scenes.settings import Analysis, Faces, Scoring
 
-CACHE_VERSION = 2  # the layout of the cache file (2: energy profiles and faces)
-PROFILE_BINS = 64  # columns of the horizontal energy profile (where the crop goes)
-MOTION_WEIGHT = 1.0  # motion's share of the energy profile, next to edges
+CACHE_VERSION = 3  # the layout of the cache file (3: edge and fast-motion profiles)
+PROFILE_BINS = 64  # columns of the horizontal profiles (where the crop goes)
+# A pixel that changes by at least this much (of 255) between two samples counts as fast
+# motion (roadside objects rushing past, usually blurred); it counts AGAINST a crop position.
+FAST_DIFF = 40
 SHARP_FULL = 400.0  # Laplacian variance at 540p that counts as fully sharp
 BRIGHT_BEST = 0.45  # mean luma (0..1) that scores 1
 CLIP_LOW, CLIP_HIGH = 8, 247  # 8-bit luma at or beyond these counts as crushed / blown
@@ -94,16 +96,18 @@ class ClipMeasures(BaseModel):
     box: tuple[int, int, int, int]  # the usable area in proxy pixels (x, y, w, h)
     # (time, sharpness, brightness, clipped share, motion); motion of the first sample is 0
     samples: list[tuple[float, float, float, float, float]]
-    # per sample: where the edges and the motion are across the usable width (PROFILE_BINS
-    # values summing to 1), and the faces found (x, y, w, h as fractions of the usable area)
-    energy: list[list[float]]
+    # per sample, across the usable width in PROFILE_BINS columns: where the edges are
+    # (shares summing to 1), and how much of each column moves fast (0..1; the first sample
+    # has no motion: all 0); and the faces found (x, y, w, h as fractions of the usable area)
+    edges: list[list[float]]
+    fast: list[list[float]]
     faces: list[list[tuple[float, float, float, float]]]
     face_confidence: float | None  # the detector's threshold; None: faces were not looked for
 
     @model_validator(mode="after")
     def _one_entry_per_sample(self) -> ClipMeasures:
-        if not len(self.samples) == len(self.energy) == len(self.faces):
-            raise ValueError("samples, energy and faces must have one entry per sample")
+        if not len(self.samples) == len(self.edges) == len(self.fast) == len(self.faces):
+            raise ValueError("samples, edges, fast and faces must have one entry per sample")
         return self
 
     cuts: list[float]
@@ -144,7 +148,7 @@ def cache_key(
         "proxy": [proxy.name, stat.st_size, stat.st_mtime_ns],
         "ffmpeg": tools.version,  # scene scores and loudness may change between versions
         "clipped": [CLIP_LOW, CLIP_HIGH],
-        "energy": [PROFILE_BINS, MOTION_WEIGHT],
+        "profiles": [PROFILE_BINS, FAST_DIFF],
         "face_confidence": None if faces is None else faces.min_confidence,
         "sample_fps": analysis.sample_fps,
         "scene_threshold": analysis.scene_threshold,
@@ -305,23 +309,32 @@ Detect = Callable[[np.ndarray], list[tuple[float, float, float, float]]]  # BGR 
 @dataclass(frozen=True)
 class Measured:
     samples: list[tuple[float, float, float, float, float]]
-    energy: list[list[float]]
+    edges: list[list[float]]
+    fast: list[list[float]]
     faces: list[list[tuple[float, float, float, float]]]
 
 
-def energy_profile(gray: np.ndarray, diff: np.ndarray | None) -> list[float]:
-    """Where the edges (and the motion) are across the width: PROFILE_BINS values, sum 1."""
+def _columns(values: np.ndarray) -> np.ndarray:
+    """The mean of each of PROFILE_BINS column bands."""
+    columns = values.mean(axis=0, dtype=np.float64).reshape(1, -1)
+    return cv2.resize(columns, (PROFILE_BINS, 1), interpolation=cv2.INTER_AREA).ravel()
+
+
+def edge_profile(gray: np.ndarray) -> list[float]:
+    """Where the detail (edges) is across the width: PROFILE_BINS shares summing to 1."""
     edges = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0)) + np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1))
-    energy = edges / (float(edges.mean()) + 1e-6)
-    if diff is not None:
-        moving = diff.astype(np.float32)
-        energy += MOTION_WEIGHT * moving / (float(moving.mean()) + 1e-6)
-    columns = energy.sum(axis=0, dtype=np.float64).reshape(1, -1)
-    bins = cv2.resize(columns, (PROFILE_BINS, 1), interpolation=cv2.INTER_AREA).ravel()
+    bins = _columns(edges)
     total = float(bins.sum())
     if total <= 0:
         return [round(1 / PROFILE_BINS, 5)] * PROFILE_BINS
     return [round(float(v) / total, 5) for v in bins]
+
+
+def fast_profile(diff: np.ndarray | None) -> list[float]:
+    """How much of each column band moves fast (0..1) since the previous sample."""
+    if diff is None:
+        return [0.0] * PROFILE_BINS
+    return [round(float(v), 5) for v in _columns((diff >= FAST_DIFF).astype(np.float32))]
 
 
 def _inside(
@@ -342,8 +355,8 @@ def _inside(
 
 def measure(frames: Iterable[np.ndarray], fps: float, detect: Detect | None = None) -> Measured:
     """Per sampled frame (BGR, or gray in tests): (time, sharpness, brightness, clipped
-    share, motion), the energy profile and the faces (fractions of the frame)."""
-    samples, energy, faces = [], [], []
+    share, motion), the edge and fast-motion profiles and the faces (fractions of the frame)."""
+    samples, edges, fast, faces = [], [], [], []
     previous: np.ndarray | None = None
     for index, frame in enumerate(frames):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
@@ -353,12 +366,13 @@ def measure(frames: Iterable[np.ndarray], fps: float, detect: Detect | None = No
         diff = None if previous is None else cv2.absdiff(gray, previous)
         motion = 0.0 if diff is None else float(diff.mean()) / 255.0
         samples.append((round(index / fps, 3), sharpness, brightness, clipped, motion))
-        energy.append(energy_profile(gray, diff))
+        edges.append(edge_profile(gray))
+        fast.append(fast_profile(diff))
         height, width = gray.shape
         found = detect(frame) if detect is not None and frame.ndim == 3 else []
         faces.append([_inside(box, width, height) for box in found])
         previous = gray
-    return Measured(samples, energy, faces)
+    return Measured(samples, edges, fast, faces)
 
 
 def analyse(
@@ -405,7 +419,8 @@ def analyse(
         sample_fps=analysis.sample_fps,
         box=box,
         samples=measured.samples,
-        energy=measured.energy,
+        edges=measured.edges,
+        fast=measured.fast,
         faces=measured.faces,
         face_confidence=None if faces is None else faces.min_confidence,
         cuts=scene_cuts(proxy, analysis.scene_threshold, box, tools),
@@ -487,7 +502,8 @@ class Candidate:
     motion_score: float
     audio_lufs: float | None
     face_share: float = 0.0  # the largest face seen, as a share of the usable area
-    energy: tuple[float, ...] = ()  # the mean energy profile over the candidate's samples
+    edges: tuple[float, ...] = ()  # the mean edge profile over the candidate's samples
+    fast: tuple[float, ...] = ()  # the mean fast-motion profile (motion samples only)
 
     def total(self, scoring: Scoring, face_penalty: float = 0.0) -> float:
         """Weighted mean of the part scores minus the weighted face penalty."""
@@ -518,7 +534,11 @@ def candidates(measures: ClipMeasures, analysis: Analysis) -> list[Candidate]:
             reverse=True,
         )
         face_share = per_sample[1]
-        profiles = np.array([measures.energy[i] for i in rows], dtype=np.float64)
+        edges = np.array([measures.edges[i] for i in rows], dtype=np.float64).mean(axis=0)
+        # the first row compares with the frame before the candidate (sample 0: none; else
+        # across a cut, where nearly everything changes): not part of the shot's motion
+        moving = [measures.fast[i] for i in rows[1:]]
+        fast = np.array(moving, dtype=np.float64).mean(axis=0) if moving else np.zeros(1)
         sharp = median(s[1] for s in inside)
         bright = median(s[2] for s in inside)
         clipped = median(s[3] for s in inside)
@@ -537,7 +557,8 @@ def candidates(measures: ClipMeasures, analysis: Analysis) -> list[Candidate]:
                 motion_score=round(motion_score(motion), 4),
                 audio_lufs=shot_loudness(measures.loudness, start, end),
                 face_share=round(face_share, 4),
-                energy=tuple(round(float(v), 5) for v in profiles.mean(axis=0)),
+                edges=tuple(round(float(v), 5) for v in edges),
+                fast=tuple(round(float(v), 5) for v in fast) if moving else (),
             )
         )
     return found

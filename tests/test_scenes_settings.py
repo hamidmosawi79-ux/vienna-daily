@@ -33,6 +33,7 @@ def test_the_committed_file_loads_with_the_agreed_values() -> None:
     settings = load_scenes_settings()
     assert settings.look_back_days == 30 and settings.warn_below_plans == 7
     assert settings.crop.max_upscale_9x16 == 1.26
+    assert (settings.crop.center_bias, settings.crop.fast_motion_penalty) == (0.5, 1.0)
     assert settings.variety.max_same_clip_in_a_row >= 1
     dashboard = settings.usable_area_for(Path("D:/raw/DJI_20261112081549_0010_D.MP4"))
     assert dashboard.bottom == 0.29 and dashboard.rule == "DJI_20261112*"
@@ -64,6 +65,8 @@ def test_the_first_matching_rule_wins_case_insensitive() -> None:
         ("look_back_days", True, "look_back_days"),
         ("crop.max_upscale_9x16", 0.9, "max_upscale_9x16"),
         ("crop.max_upscale_9x16", 2.5, "max_upscale_9x16"),
+        ("crop.center_bias", -0.1, "center_bias"),
+        ("crop.fast_motion_penalty", 11, "fast_motion_penalty"),
         ("analysis.min_shot_seconds", 30, "min_shot_seconds must not be longer"),
         ("faces.exclude_area", 0.01, "exclude_area must not be smaller"),
         ("analysis.sample_fps", 0, "sample_fps"),
