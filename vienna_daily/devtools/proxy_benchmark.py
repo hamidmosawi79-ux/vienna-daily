@@ -15,6 +15,7 @@ data/ (clips.db, proxies) is touched.
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -27,7 +28,7 @@ from vienna_daily.ingest import hwaccel
 from vienna_daily.ingest.encode import run_encode
 from vienna_daily.ingest.errors import IngestError
 from vienna_daily.ingest.probe import find_tool, probe_file
-from vienna_daily.ingest.proxy import Encode, proxy_command
+from vienna_daily.ingest.proxy import Encode, proxy_command, qsv_supports
 from vienna_daily.ingest.safety import ensure_outside, list_source_files
 from vienna_daily.ingest.settings import ProxySettings, load_ingest_settings
 
@@ -76,7 +77,9 @@ def time_one(
 ) -> Timing:
     output.unlink(missing_ok=True)
     size = (info.width, info.height)
-    command = proxy_command(ffmpeg, clip, output, settings, info.has_audio, info.fps, method, size)
+    command = proxy_command(
+        ffmpeg, clip, output, settings, info.has_audio, info.fps, method, size, info.rotation
+    )
     started = clock()
     encode(segment_command(command, seconds), clip.name, settings.stall_minutes * 60)
     wall = clock() - started
@@ -111,7 +114,8 @@ def run_benchmark(
     before = replace(settings, max_fps=10_000.0)  # no fps cap: the old spec (CPU, native fps)
     timings = []
     for number, clip in enumerate(clips, 1):
-        for spec, used, mode in ((before, None, BEFORE), (settings, method, AFTER)):
+        after = method if method != "qsv" or qsv_supports(infos[clip].rotation) else None
+        for spec, used, mode in ((before, None, BEFORE), (settings, after, AFTER)):
             output = out_dir / f"{number:02d}_{clip.stem}.{mode}.mp4"  # unique per clip
             try:
                 timing = time_one(
@@ -146,6 +150,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seconds", type=float, default=120.0, help="seconds per clip")
     parser.add_argument("--out", type=Path, help="output folder (default <project>-bench)")
     args = parser.parse_args(argv)
+    # Show the auto choice's timings (ingest.hwaccel logs them at INFO).
+    logging.basicConfig(level=logging.WARNING, format="%(message)s", stream=sys.stdout)
+    logging.getLogger("vienna_daily.ingest.hwaccel").setLevel(logging.INFO)
     try:
         config = load_config()
         settings = load_ingest_settings()

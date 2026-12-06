@@ -221,10 +221,16 @@ their own git worktree and log the commit SHA.
   logged. A stall sends "q", kills after 10 s, removes only the partial proxy, and names the
   clip and the last progress time. A finished proxy is still checked with ffprobe.
 - Proxy performance (2026-12-06): config/ingest.yaml v3 adds proxy.max_fps (30: faster
-  sources get an fps filter before the scale) and proxy.hwaccel (auto: once per run, a 5 s
-  sample decode of the first clip is timed on the CPU and every listed method (d3d11va, qsv,
-  cuda, d3d12va); the fastest clean one wins; a clip whose hardware encode fails is redone on
-  the CPU). A proxy above max_fps is no longer valid, so the NEXT proxy run rebuilds every
+  sources get an even fps step, 119.88/59.94 -> 29.97, before the scale) and proxy.hwaccel
+  (auto: once per run, the real proxy pipeline is timed for 5 s of the most demanding clip on
+  the CPU and every listed method (d3d11va, qsv, cuda, d3d12va); the fastest clean one wins).
+  qsv keeps frames on the GPU (fps + vpp_qsv scale; a 180-degree clip, as all DJI clips are,
+  is turned on the GPU and its tag cleared, like the CPU proxy; 90-degree clips use the CPU).
+  A clip whose hardware encode or check fails is redone on the CPU; rebuilds and take-overs
+  are printed. The run manifest (contract run_manifest v2: `details`) records the auto choice,
+  its sample timings and each clip's decoder (and why the CPU took over). CPU and QSV proxies
+  match (ffprobe fields identical; SSIM 0.966 DJI SDR, 0.985 synthetic HLG). HLG proxies stay
+  8-bit HLG-tagged, not tone-mapped, on both paths (as before). A proxy above max_fps is no longer valid, so the NEXT proxy run rebuilds every
   existing proxy (not run yet: waits for the lead's OK). devtools/proxy_benchmark times
   before/after on real clips; timings in the PR.
 

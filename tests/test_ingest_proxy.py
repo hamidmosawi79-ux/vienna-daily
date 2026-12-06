@@ -21,6 +21,7 @@ from vienna_daily.ingest.proxy import (
     proxy_problem,
     proxy_rate,
     proxy_width,
+    qsv_supports,
     remove_stale_partials,
 )
 from vienna_daily.ingest.settings import ProxySettings
@@ -514,6 +515,23 @@ def test_a_rotated_clip_is_not_sent_to_the_qsv_gpu_path(tmp_path: Path) -> None:
     assert "-hwaccel" not in calls[0]
 
 
+def test_a_180_degree_clip_is_turned_on_the_gpu_and_its_tag_cleared() -> None:
+    command = proxy_command(
+        "f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, 119.88, "qsv", (3840, 2160), -180
+    )
+    assert command[command.index("-display_rotation") + 1] == "0"
+    assert command.index("-display_rotation") < command.index("-i")
+    assert "vpp_qsv=w=960:h=540:format=nv12:transpose=reversal" in command[command.index("-vf") + 1]
+    upright = proxy_command(
+        "f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, 119.88, "qsv", (3840, 2160)
+    )
+    assert "-display_rotation" not in upright and "transpose" not in ",".join(upright)
+    with pytest.raises(ValueError, match="90-degree"):
+        proxy_command("f", Path("i"), Path("o"), SETTINGS, False, 30.0, "qsv", (1, 1), 90)
+    assert qsv_supports(0) and qsv_supports(180) and qsv_supports(-180)
+    assert not qsv_supports(90) and not qsv_supports(-90) and not qsv_supports(270)
+
+
 def test_a_cpu_failure_is_not_retried(tmp_path: Path) -> None:
     ffmpeg = FakeFfmpeg("ffmpeg failed for {name}: Conversion failed!")
     with pytest.raises(ProxyError, match="Conversion failed"):
@@ -528,3 +546,30 @@ def test_a_cpu_failure_is_not_retried(tmp_path: Path) -> None:
             ffmpeg="f",
         )
     assert len(ffmpeg.calls) == 1
+
+
+def test_the_decoder_used_is_reported(tmp_path: Path) -> None:
+    used: list[tuple[str, str | None]] = []
+
+    def encode(command: list[str], name: str, stall_seconds: float) -> None:
+        Path(command[-1]).write_bytes(b"proxy")
+        if "-hwaccel" in command and "d3d11va" in command:
+            raise ProxyError("ffmpeg failed for s.mp4: boom")
+
+    def make(info: MediaInfo, method: str | None, name: str) -> None:
+        build_proxy(
+            tmp_path / "s.mp4", info, tmp_path / name, SETTINGS, [],
+            probe=lambda p: proxy_info(info), encode=encode, ffmpeg="f", hwaccel=method,
+            decoded=lambda d, why: used.append((d, why)),
+        )  # fmt: skip
+
+    make(SOURCE_1080P, "qsv", "a.mp4")
+    make(SOURCE_1080P, None, "b.mp4")
+    make(SOURCE_1080P, "d3d11va", "c.mp4")
+    make(SOURCE_1080P.model_copy(update={"rotation": 90}), "qsv", "d.mp4")
+    assert used == [
+        ("qsv", None),
+        ("cpu", None),
+        ("cpu", "d3d11va failed: ffmpeg failed for s.mp4: boom"),
+        ("cpu", "qsv does not handle a 90-degree rotation"),
+    ]

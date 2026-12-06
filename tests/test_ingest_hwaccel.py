@@ -110,10 +110,12 @@ def test_a_harmless_warning_with_error_in_it_is_not_a_fallback() -> None:
     assert pick(ffmpeg) == "d3d11va"
 
 
-def test_qsv_is_not_tried_on_a_rotated_clip() -> None:
+def test_qsv_is_not_tried_on_a_90_degree_clip() -> None:
     ffmpeg = FakeFfmpeg({"cpu": 6.0, "d3d11va": 2.0, "qsv": 0.5, "cuda": 9.0})
     assert pick(ffmpeg, info=INFO.model_copy(update={"rotation": 90})) == "d3d11va"
     assert "qsv" not in ffmpeg.sampled
+    ffmpeg = FakeFfmpeg({"cpu": 6.0, "d3d11va": 2.0, "qsv": 0.5, "cuda": 9.0})
+    assert pick(ffmpeg, info=INFO.model_copy(update={"rotation": -180})) == "qsv"  # DJI
 
 
 def test_nothing_works_means_the_cpu(caplog: pytest.LogCaptureFixture) -> None:

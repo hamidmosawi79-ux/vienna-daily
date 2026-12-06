@@ -28,7 +28,7 @@ from pathlib import Path
 
 from vienna_daily.contracts import MediaInfo
 from vienna_daily.core.media_tools import Runner
-from vienna_daily.ingest.proxy import proxy_command
+from vienna_daily.ingest.proxy import proxy_command, qsv_supports
 from vienna_daily.ingest.settings import HWACCELS, ProxySettings
 
 SAMPLE_SECONDS = 5
@@ -74,7 +74,15 @@ def sample_command(
 ) -> list[str]:
     """The real proxy command for the first SAMPLE_SECONDS, with warnings shown."""
     command = proxy_command(
-        ffmpeg, clip, output, settings, info.has_audio, info.fps, method, (info.width, info.height)
+        ffmpeg,
+        clip,
+        output,
+        settings,
+        info.has_audio,
+        info.fps,
+        method,
+        (info.width, info.height),
+        info.rotation,
     )
     command[command.index("-v") + 1] = "warning"
     return [*command[:-1], "-t", str(SAMPLE_SECONDS), command[-1]]
@@ -121,13 +129,15 @@ def choose(
     settings: ProxySettings,
     run: Runner = subprocess.run,
     clock: Callable[[], float] = time.monotonic,
+    report: dict[str, float | None] | None = None,
 ) -> str | None:
-    """The hwaccel to use for this run (None: the CPU). See the module docstring."""
+    """The hwaccel to use for this run (None: the CPU). See the module docstring. With "auto",
+    `report` (if given) receives each method's sample seconds (None: not usable)."""
     if setting == "none":
         return None
     if setting != "auto":
         return setting
-    methods = [m for m in available(ffmpeg, run) if not (m == "qsv" and info.rotation)]
+    methods = [m for m in available(ffmpeg, run) if m != "qsv" or qsv_supports(info.rotation)]
     timings: dict[str | None, float] = {}
     with tempfile.TemporaryDirectory(prefix="vienna-hwaccel-") as folder:
         output = Path(folder) / "sample.mp4"
@@ -137,6 +147,8 @@ def choose(
         for method in (None, *methods):
             command = sample_command(ffmpeg, sample, info, settings, method, output)
             seconds = measure(command, method, run, clock)
+            if report is not None:
+                report[method or CPU] = None if seconds is None else round(seconds, 2)
             if seconds is not None:
                 timings[method] = seconds
     if not timings:

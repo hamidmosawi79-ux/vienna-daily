@@ -261,7 +261,23 @@ def test_a_manifest_on_disk_must_match_the_contract(tmp_path: Path) -> None:
         validate(RunManifest, data, "x")
     del data["schema_version"]
     data["status"] = "ok"
-    assert validate(RunManifest, data, "x").schema_version == 1  # version 0 -> 1
+    del data["details"]
+    upgraded = validate(RunManifest, data, "x")  # version 0 -> 1 -> 2
+    assert upgraded.schema_version == 2 and upgraded.details == {}
+
+
+def test_a_version_1_manifest_still_reads_and_details_are_written(tmp_path: Path) -> None:
+    run = recorder(tmp_path)
+    with run:
+        run.detail("proxy_decode", {"chosen": "qsv", "sample_seconds": {"cpu": 9.5, "qsv": None}})
+    data = json.loads(run.path.read_text(encoding="utf-8"))
+    assert data["schema_version"] == 2
+    assert data["details"] == {
+        "proxy_decode": {"chosen": "qsv", "sample_seconds": {"cpu": 9.5, "qsv": None}}
+    }
+    data["schema_version"] = 1
+    del data["details"]
+    assert validate(RunManifest, data, "x").details == {}
 
 
 # ----------------------------------------------------------------- code version (git)

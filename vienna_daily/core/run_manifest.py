@@ -168,6 +168,7 @@ class RunRecorder:
         self._inputs: list[FileRef] = []
         self._outputs: list[FileRef] = []
         self._summary: dict[str, int] = {}
+        self._details: dict[str, Any] = {}
         self.exit_code: int | None = None
         self.partial = False  # set by a stage that allowed failures but still exits 0
         # The exit code the stage's main() returns for an exception (first match wins).
@@ -200,6 +201,7 @@ class RunRecorder:
             "inputs": (),
             "outputs": (),
             "summary": {},
+            "details": {},
             "error": None,
         }
 
@@ -217,6 +219,10 @@ class RunRecorder:
 
     def count(self, name: str, value: int) -> None:
         self._summary[name] = value
+
+    def detail(self, name: str, value: Any) -> None:
+        """A structured note (JSON values only), written under "details"."""
+        self._details[name] = value
 
     # ------------------------------------------------------------------------- lifecycle
 
@@ -319,6 +325,7 @@ class RunRecorder:
             "inputs": tuple(self._inputs),
             "outputs": tuple(self._outputs),
             "summary": dict(self._summary),
+            "details": dict(self._details),
         }
         manifest = validate(RunManifest, _plain(data), f"run manifest {self.path.name}")
         return json.dumps(manifest.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"

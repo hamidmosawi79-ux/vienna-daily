@@ -67,6 +67,12 @@ def proxy_rate(source_fps: float | None, max_fps: float) -> str | None:
     return f"{rate.numerator}/{rate.denominator}"
 
 
+def qsv_supports(rotation: int) -> bool:
+    """The qsv path handles no rotation and 180 degrees (checked against the CPU path on DJI
+    footage); 90/270 stay on the CPU."""
+    return rotation % 180 == 0
+
+
 def proxy_width(source_size: tuple[int, int], height: int) -> int:
     """The even proxy width that keeps the source's aspect ratio (as scale=-2 does)."""
     width, source_height = source_size
@@ -82,12 +88,22 @@ def proxy_command(
     source_fps: float | None = None,
     hwaccel: str | None = None,
     source_size: tuple[int, int] | None = None,
+    rotation: int = 0,
 ) -> list[str]:
     """`source_fps` above settings.max_fps adds an fps filter first, so only the kept frames
     are scaled. `hwaccel`: decode with that method (None: the CPU). "qsv" keeps the frames on
     the GPU for the fps drop and the scale (vpp_qsv) and needs `source_size` (width, height);
-    the others hand every decoded frame back to memory for the CPU filters."""
+    the others hand every decoded frame back to memory for the CPU filters.
+
+    Rotation (the source's display matrix, degrees): the CPU path turns the pixels itself
+    (ffmpeg autorotate) and writes no rotation tag. On the qsv path ffmpeg would only copy the
+    tag, so a 180-degree source is turned on the GPU (transpose=reversal) and its tag is
+    cleared (-display_rotation 0): the same pixels, no tag, as the CPU proxy. Other rotations
+    are not supported on qsv (qsv_supports)."""
     gpu = hwaccel == "qsv"
+    turn = gpu and rotation % 360 == 180
+    if gpu and not qsv_supports(rotation):
+        raise ValueError(f"hwaccel qsv does not handle a {rotation}-degree rotation")
     command = [
         ffmpeg,
         "-hide_banner",
@@ -98,6 +114,7 @@ def proxy_command(
     ]
     if gpu:
         command += ["-hwaccel", "qsv", "-hwaccel_output_format", "qsv"]
+        command += ["-display_rotation", "0"] if turn else []  # turned below instead
     elif hwaccel is not None:
         command += ["-hwaccel", hwaccel]
     command += [
@@ -118,7 +135,8 @@ def proxy_command(
         width = proxy_width(source_size, settings.height)
         # Scaled and made 8-bit (nv12) on the GPU; only the small frames come back.
         filters += [
-            f"vpp_qsv=w={width}:h={settings.height}:format=nv12",
+            f"vpp_qsv=w={width}:h={settings.height}:format=nv12"
+            + (":transpose=reversal" if turn else ""),
             "hwdownload",
             "format=nv12",
         ]
@@ -190,11 +208,14 @@ def build_proxy(
     ffmpeg: str | None = None,
     hwaccel: str | None = None,
     notify: Callable[[str], None] | None = None,
+    decoded: Callable[[str, str | None], None] | None = None,
 ) -> bool:
     """Make the proxy unless a valid one exists. Returns True if a new proxy was written.
     `hwaccel`: decode with that method; if that fails (encode error, stall or a proxy that
     fails its check), the clip is encoded again on the CPU. `notify` receives one line when an
-    existing proxy is rebuilt (and why) or the CPU takes over."""
+    existing proxy is rebuilt (and why) or the CPU takes over. `decoded` receives, for a proxy
+    that was made, the decoder used ("cpu" or the hwaccel) and the reason the CPU took over
+    (None if it did not)."""
 
     def tell(message: str) -> None:
         log.warning(message)
@@ -209,13 +230,15 @@ def build_proxy(
         tell(f"{source.name}: rebuilding the proxy ({problem})")
     partial = ensure_outside(output.with_name(output.stem + PARTIAL_SUFFIX), sources)
     tool = ffmpeg or find_tool("ffmpeg")
-    if hwaccel == "qsv" and info.rotation:
-        hwaccel = None  # the GPU path does not rotate; the CPU path does (autorotate)
+    fallback: str | None = None
+    if hwaccel == "qsv" and not qsv_supports(info.rotation):
+        hwaccel = None  # the CPU path rotates any angle (autorotate)
+        fallback = f"qsv does not handle a {info.rotation}-degree rotation"
     size = (info.width, info.height)
 
     def attempt(method: str | None) -> None:
         command = proxy_command(
-            tool, source, partial, settings, info.has_audio, info.fps, method, size
+            tool, source, partial, settings, info.has_audio, info.fps, method, size, info.rotation
         )
         encode(command, source.name, settings.stall_minutes * 60)
         partial.replace(output)
@@ -232,6 +255,8 @@ def build_proxy(
                 raise
             _discard(partial)
             tell(f"{source.name}: {hwaccel} failed ({exc}); encoding on the CPU")
+            fallback = f"{hwaccel} failed: {exc}"
+            hwaccel = None
             attempt(None)
     except OSError as exc:  # folder, ffmpeg start or rename failed: this clip fails, not the run
         _discard(partial)
@@ -242,6 +267,8 @@ def build_proxy(
         # on raising.
         _discard(partial)
         raise
+    if decoded is not None:
+        decoded(hwaccel or "cpu", fallback)
     return True
 
 

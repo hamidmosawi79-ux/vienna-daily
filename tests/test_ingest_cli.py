@@ -56,6 +56,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         probe: Any,
         hwaccel: str | None = None,
         notify: Any = None,
+        decoded: Any = None,
     ) -> bool:
         state["proxy_calls"].append(source_file)
         if notify is not None and source_file.name == "a_1080p.MP4":
@@ -65,6 +66,11 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             return False
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(b"p" * 2048)
+        if decoded is not None:  # the .mov "fails" on the hardware and is redone on the CPU
+            if hwaccel is not None and source_file.suffix == ".mov":
+                decoded("cpu", f"{hwaccel} failed: boom")
+            else:
+                decoded(hwaccel or "cpu", None)
         return True
 
     monkeypatch.setattr(cli, "load_config", lambda: config)
@@ -75,7 +81,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(cli, "tool_version", lambda name: f"{name} 9.1-test")
     monkeypatch.setattr(cli, "find_tool", lambda name: name)
     monkeypatch.setattr(
-        hwaccel_module, "choose", lambda setting, ffmpeg, sample, info, settings: "d3d11va"
+        hwaccel_module, "choose", lambda setting, ffmpeg, sample, info, settings, report: "d3d11va"
     )
     return state
 
@@ -552,7 +558,10 @@ def test_the_decode_method_is_chosen_once_and_passed_to_every_proxy(
 ) -> None:
     samples: list[Path] = []
 
-    def choose(setting: str, ffmpeg: str, sample: Path, info: object, spec: object) -> str:
+    def choose(
+        setting: str, ffmpeg: str, sample: Path, info: object, spec: object, report: Any
+    ) -> str:
+        report["cpu"], report["qsv"] = 9.5, 1.25
         samples.append(sample)
         return "qsv"
 
@@ -590,3 +599,37 @@ def test_rebuild_and_fallback_notes_are_printed(
     cli.main(["--scan", "--proxies"])
     out = capsys.readouterr().out
     assert "note     a_1080p.MP4: rebuilding the proxy (59.94 fps, more than" in out
+
+
+def test_the_decode_choice_and_each_clips_decoder_go_into_the_run_manifest(
+    project: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def choose(
+        setting: str, ffmpeg: str, sample: Path, info: object, spec: object, report: Any
+    ) -> str:
+        report["cpu"], report["qsv"], report["cuda"] = 9.5, 1.25, None
+        return "qsv"
+
+    monkeypatch.setattr(hwaccel_module, "choose", choose)
+    cli.main(["--scan", "--proxies"])
+    (path,) = (project["source"].parent / "data" / "work" / "runs").glob("ingest_*.json")
+    decode = read_manifest(path).details["proxy_decode"]
+    assert decode["setting"] == "auto" and decode["chosen"] == "qsv"
+    assert decode["sample"] == "b_hlg4k.mov"
+    assert decode["sample_seconds"] == {"cpu": 9.5, "qsv": 1.25, "cuda": None}
+    clips = {Path(k).name: v for k, v in decode["clips"].items()}
+    assert clips["a_1080p.MP4"] == {"decoder": "qsv"}
+    assert clips["b_hlg4k.mov"] == {"decoder": "cpu", "fell_back_to_cpu": "qsv failed: boom"}
+
+
+def test_a_missing_ffmpeg_is_recorded_in_the_decode_details(
+    project: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_ffmpeg(name: str) -> str:
+        raise ProbeError("ffmpeg not found")
+
+    monkeypatch.setattr(cli, "find_tool", no_ffmpeg)
+    cli.main(["--scan", "--proxies"])
+    (path,) = (project["source"].parent / "data" / "work" / "runs").glob("ingest_*.json")
+    decode = read_manifest(path).details["proxy_decode"]
+    assert decode["chosen"] == "cpu" and decode["error"] == "ffmpeg not found"

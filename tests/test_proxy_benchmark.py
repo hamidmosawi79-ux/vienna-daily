@@ -16,7 +16,9 @@ from vienna_daily.ingest.proxy import Encode
 from vienna_daily.ingest.settings import ProxySettings
 
 SETTINGS = ProxySettings(height=540, crf=28, preset="veryfast", audio_bitrate="96k")
-SOURCE = parse_probe(PROBE_HLG_4K).model_copy(update={"fps": 119.88, "duration": 1500.0})
+SOURCE = parse_probe(PROBE_HLG_4K).model_copy(
+    update={"fps": 119.88, "duration": 1500.0, "rotation": -180}  # like the DJI clips
+)
 
 
 class Clock:
@@ -131,3 +133,16 @@ def test_cli_uses_the_source_folder_and_reports_errors(
     monkeypatch.setattr(bench, "run_benchmark", broken)
     assert bench.main([]) == 1
     assert "error: disk full" in capsys.readouterr().err
+
+
+def test_a_90_degree_clip_is_timed_on_the_cpu_when_qsv_was_chosen(tmp_path: Path) -> None:
+    clock, commands, encode, probe = fakes({"before": 2.0, "after": 1.0})
+    turned = SOURCE.model_copy(update={"rotation": 90})
+    timings = bench.run_benchmark(
+        [tmp_path / "src" / "a.MP4"], SETTINGS, tmp_path / "bench", 10.0, [tmp_path / "src"],
+        lambda p: turned if p.suffix == ".MP4" else probe(p), tmp_path / "proj",
+        choose=lambda setting, ffmpeg, sample, info, spec: "qsv",
+        encode=encode, clock=clock, ffmpeg="ffmpeg",
+    )  # fmt: skip
+    assert [t.decode for t in timings] == ["cpu", "cpu"]
+    assert "-hwaccel" not in commands[1]

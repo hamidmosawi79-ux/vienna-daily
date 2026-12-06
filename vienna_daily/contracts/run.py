@@ -55,12 +55,17 @@ def _manifest_0_to_1(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "schema_version": 1}
 
 
+def _manifest_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 2 adds `details` (the stage's own structured notes); v1 had none."""
+    return {**data, "schema_version": 2, "details": {}}
+
+
 class RunManifest(Contract):
     CONTRACT: ClassVar[str] = "run_manifest"
-    VERSION: ClassVar[int] = 1
-    UPGRADES = (_manifest_0_to_1,)
+    VERSION: ClassVar[int] = 2  # 2: details
+    UPGRADES = (_manifest_0_to_1, _manifest_1_to_2)
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
     run_id: str = Field(pattern=r"^[0-9a-f]{32}$")
     stage: str = Field(pattern=STAGE_NAME)
     command: tuple[str, ...]
@@ -80,4 +85,6 @@ class RunManifest(Contract):
     inputs: tuple[FileRef, ...]
     outputs: tuple[FileRef, ...]
     summary: dict[str, int]  # the stage's own counts, e.g. {"indexed": 3, "skipped": 120}
+    # The stage's own structured notes (JSON values), e.g. ingest's decode choice per clip.
+    details: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None  # the error that ended a failed run
