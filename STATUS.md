@@ -198,7 +198,8 @@ their own git worktree and log the commit SHA.
   First real backup: D:\ViennaDaily-backups\store-files-20261206-094828 (5 files, verified).
 - SHA256SUMS LF-only (2026-12-06): safe_files writes SHA256SUMS with LF line ends on
   Windows too, so a plain `sha256sum -c` works. Readers still accept older CRLF files
-  (tested; the 2026-12-06 backup still verifies, unchanged).
+  (tests use a CRLF backup; the real 2026-12-06 backup, CRLF and unchanged, was checked
+  read only with read_sums + sha256: 5/5 OK).
 - Repo moved (2026-12-05): primary repo github.com/hamidmosawi79-ux/vienna-daily (every
   branch and the v0.1.0 tag, SHAs verified). The old repo hamidmosawi77-max/vienna-daily is
   kept read-only (remote old-origin; PRs #1-#14 stay there) until the lead archives it.

@@ -138,6 +138,7 @@ def test_a_crlf_sums_file_from_older_backups_still_verifies(tmp_path: Path) -> N
     made = backup(make_store(tmp_path / "project"), tmp_path / "backups")
     sums_file = made.folder / SUMS_FILE
     sums_file.write_bytes(sums_file.read_bytes().replace(b"\n", b"\r\n"))
+    assert b"\r\n" in sums_file.read_bytes()
     assert read_sums(made.folder) == made.sums
     result = restore(made.folder, tmp_path / "restored")
     assert sorted(result.copied) == sorted(made.sums)

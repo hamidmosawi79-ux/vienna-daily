@@ -114,8 +114,8 @@ def test_v1_database_is_migrated_to_latest_without_data_loss(tmp_path: Path) -> 
     backup = connect(report.backup)
     assert version(backup) == 1 and table_checksums(backup) == before
     backup.close()
-    sums = (report.backup.parent / SUMS_FILE).read_text()
-    assert sums == f"{sha256(report.backup)}  toy.db\n"
+    sums = (report.backup.parent / SUMS_FILE).read_bytes()  # bytes: LF only, also on Windows
+    assert sums == f"{sha256(report.backup)}  toy.db\n".encode()
     conn.close()
 
 
