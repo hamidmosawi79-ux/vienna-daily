@@ -66,7 +66,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "brand": Schema("brand.yaml", 1, {0: _unchanged}),
     "plugins": Schema("plugins.yaml", 1, {0: _unchanged}),
     "render": Schema("render.yaml", 1, {0: _unchanged}),
-    "publish": Schema("publish.yaml", 1, {0: _unchanged}),
+    "flags": Schema("flags.yaml", 1, {0: _unchanged}),
 }
 
 
@@ -113,13 +113,16 @@ def check_keys(
         raise error(f"Unknown {what} setting {names} (allowed here: {', '.join(sorted(allowed))})")
 
 
-def read_yaml(path: Path, what: str, error: type[Exception]) -> Mapping[str, Any]:
+def read_yaml(
+    path: Path, what: str, error: type[Exception], loader: type[yaml.SafeLoader] = yaml.SafeLoader
+) -> Mapping[str, Any]:
     """Read a YAML config file (a mapping at the top level). `what` names the file in errors,
-    e.g. "Ingest settings". The parser then calls upgrade() on the result."""
+    e.g. "Ingest settings". The parser then calls upgrade() on the result. `loader`: a
+    stricter SafeLoader for files that need one (core/flags.py)."""
     if not path.is_file():
         raise error(f"{what} file not found: {path}")
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)  # a SafeLoader
     except yaml.YAMLError as exc:
         raise error(f"Invalid YAML in {path}: {exc}") from exc
     if not isinstance(data, Mapping):

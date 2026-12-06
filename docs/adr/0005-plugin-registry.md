@@ -73,9 +73,10 @@ registry. Two other approaches were rejected:
   - Tests: a second publish of the same output to the same platform and profile does not
     call the plugin; another profile, platform or file does.
 - **Core rules stay in core, not in plugins:**
-  - Publishing is off unless BOTH `dry_run: false` (settings.yaml) and `real_publish: true`
-    (publish.yaml). Otherwise core never builds or calls a publisher (amended in item 2b:
-    stricter than passing `dry_run` to the plugin, which a plugin could ignore).
+  - Publishing is off unless BOTH `dry_run: false` (settings.yaml) and the feature flag
+    `real_publish` is on (config/flags.yaml, item 6). Otherwise core never builds or calls
+    a publisher (amended in item 2b: stricter than passing `dry_run` to the plugin, which a
+    plugin could ignore).
   - Credentials: a publisher declares the names it needs (`credential_names`); core reads
     them from `.env` or the Windows Credential Manager (keyring) only for a real publish,
     and removes their values from everything it logs, stores or raises. A plugin setting

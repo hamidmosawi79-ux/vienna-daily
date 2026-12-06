@@ -26,16 +26,11 @@ from vienna_daily.core.credentials import (
     redact,
     secret_forms,
 )
+from vienna_daily.core.flags import Flags, load_flags
 from vienna_daily.edit.profiles import load_render_profiles
 from vienna_daily.plugins.registry import PluginError, Registry, parse_plugins
 from vienna_daily.publish import core
-from vienna_daily.publish.core import (
-    PublishSettings,
-    is_real,
-    load_publish_settings,
-    parse_publish_settings,
-    publish,
-)
+from vienna_daily.publish.core import is_real, publish
 from vienna_daily.publish.log import (
     AlreadyPublishedError,
     PublishError,
@@ -45,8 +40,8 @@ from vienna_daily.publish.log import (
 FAKE_TOKEN = "fake-token-7f3a9c"  # not a real credential
 DUMMIES = ("vienna_daily.plugins.", "plugin_dummies.")
 PROFILES = load_render_profiles()
-ON = PublishSettings(real_publish=True)
-OFF = PublishSettings(real_publish=False)
+ON = Flags({"real_publish": True})
+OFF = Flags()
 
 
 def make_config(tmp_path: Path, dry_run: bool = False, token: str | None = FAKE_TOKEN) -> Config:
@@ -147,14 +142,14 @@ def db_rows(tmp_path: Path) -> list[dict[str, Any]]:
     [
         (True, OFF, "dry_run is true"),
         (True, ON, "dry_run is true"),
-        (False, OFF, "real_publish is false"),
+        (False, OFF, "the real_publish flag is off"),
     ],
 )
 def test_without_both_switches_no_publisher_is_ever_called(
     tmp_path: Path,
     video: Path,
     dry_run: bool,
-    settings: PublishSettings,
+    settings: Flags,
     reason: str,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -177,24 +172,11 @@ def test_without_both_switches_no_publisher_is_ever_called(
 
 def test_publishing_is_off_by_default() -> None:
     assert Config(Path(), Path(), Path(), Path(), Path(), "Europe/Vienna").dry_run is True
-    assert PublishSettings().real_publish is False
-    assert load_publish_settings().real_publish is False  # the committed publish.yaml
+    assert not Flags().is_on("real_publish")
+    assert not load_flags().is_on("real_publish")  # the committed config/flags.yaml
     assert not is_real(make_config(Path(), dry_run=False), OFF)
     assert not is_real(make_config(Path(), dry_run=True), ON)
     assert is_real(make_config(Path(), dry_run=False), ON)
-
-
-def test_publish_yaml_is_strict(tmp_path: Path) -> None:
-    assert parse_publish_settings({"config_version": 1}) == OFF
-    with pytest.raises(PublishError, match="true or false"):
-        parse_publish_settings({"config_version": 1, "real_publish": "yes"})
-    with pytest.raises(PublishError, match="youtube_token"):
-        parse_publish_settings({"config_version": 1, "youtube_token": "x"})
-    with pytest.raises(PublishError, match="config_version 2"):
-        parse_publish_settings({"config_version": 2})
-    path = tmp_path / "publish.yaml"
-    path.write_text("config_version: 1\nreal_publish: true\n", encoding="utf-8")
-    assert load_publish_settings(path) == ON
 
 
 # ------------------------------------------------------------------------ duplicate guard

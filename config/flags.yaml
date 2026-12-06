@@ -1,0 +1,10 @@
+# Feature flags (Stage 5.5 item 6): the one place that switches capabilities on.
+# Every flag is OFF unless set to true here. Only flags known in code may be listed
+# (vienna_daily/core/flags.py, FLAGS); a known flag left out is off. doctor lists the flags
+# that are on. Every new capability gets a flag here, set to false.
+config_version: 1   # see vienna_daily/core/config_schema.py
+
+flags:
+  # Publish for real through the publisher plugins. Also needs dry_run: false in
+  # settings.yaml: with either switch off, no publisher is called (vienna_daily/publish).
+  real_publish: false

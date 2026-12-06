@@ -1,13 +1,13 @@
 """Publish one rendered video to one platform: the rules every publisher plugin runs under.
 
-    result = publish(job, config, settings, registry, profiles)
+    result = publish(job, config, flags, registry, profiles)
 
 1. The job is checked first (enabled publisher, known profile, the video exists) and the
    video's SHA-256 gives the duplicate key `<sha256>:<platform>:<profile>`.
-2. Publishing is OFF unless BOTH settings.yaml has dry_run: false AND publish.yaml has
-   real_publish: true. Otherwise it is a dry run: it logs what it would do and returns
-   status "dry_run". No publisher is built or called, no credential is read, publish.db is not
-   opened.
+2. Publishing is OFF unless BOTH settings.yaml has dry_run: false AND the feature flag
+   real_publish is on (config/flags.yaml, vienna_daily/core/flags.py). Otherwise it is a dry
+   run: it logs what it would do and returns status "dry_run". No publisher is built or
+   called, no credential is read, publish.db is not opened.
 3. A real publish takes data/store/publish.lock for the whole run (lock.py: a second run is
    refused; a lock left by a crash is reported, never removed automatically), then opens
    data/store/publish.db (created on the first real publish). A key
@@ -35,7 +35,6 @@ import hashlib
 import logging
 import sqlite3
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -51,9 +50,9 @@ from vienna_daily.contracts.publish import (
     publish_key,
 )
 from vienna_daily.contracts.render import RenderProfile
-from vienna_daily.core.config import PROJECT_ROOT, Config
-from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
+from vienna_daily.core.config import Config
 from vienna_daily.core.credentials import CredentialError, Credentials, read_credential
+from vienna_daily.core.flags import Flags
 from vienna_daily.plugins.registry import Registry
 from vienna_daily.publish.lock import LOCK_NAME, PublishLock
 from vienna_daily.publish.log import (
@@ -64,34 +63,14 @@ from vienna_daily.publish.log import (
     PublishLog,
 )
 
-DEFAULT_PUBLISH = PROJECT_ROOT / "config" / "publish.yaml"
 logger = logging.getLogger(__name__)
 
 ReadCredential = Callable[[Config, str], str]
 
 
-@dataclass(frozen=True)
-class PublishSettings:
-    real_publish: bool = False  # the second switch; dry_run (settings.yaml) is the first
-
-
-def parse_publish_settings(data: Mapping[str, Any], where: str = "publish.yaml") -> PublishSettings:
-    data = upgrade("publish", data, PublishError, where)
-    check_keys(data, ("real_publish",), "", PublishError, "publish.yaml")
-    real = data.get("real_publish", False)
-    if not isinstance(real, bool):
-        raise PublishError(f"{where}: 'real_publish' must be true or false, got {real!r}")
-    return PublishSettings(real_publish=real)
-
-
-def load_publish_settings(path: Path | str | None = None) -> PublishSettings:
-    path = Path(path) if path else DEFAULT_PUBLISH
-    return parse_publish_settings(read_yaml(path, "Publish", PublishError), path.name)
-
-
-def is_real(config: Config, settings: PublishSettings) -> bool:
-    """True only when both switches are on."""
-    return config.dry_run is False and settings.real_publish is True
+def is_real(config: Config, flags: Flags) -> bool:
+    """True only when both switches are on: dry_run false and the real_publish flag."""
+    return config.dry_run is False and flags.is_on("real_publish")
 
 
 def file_sha256(path: Path) -> str:
@@ -109,7 +88,7 @@ def _now(clock: Callable[[], datetime]) -> str:
 def publish(
     job: PublishJob,
     config: Config,
-    settings: PublishSettings,
+    flags: Flags,
     registry: Registry,
     profiles: Mapping[str, RenderProfile],
     clock: Callable[[], datetime] = lambda: datetime.now().astimezone(),
@@ -130,8 +109,8 @@ def publish(
     key = publish_key(sha, job.platform, job.profile)
     result = {"key": key, "video_sha256": sha, "platform": job.platform, "profile": job.profile}
 
-    if not is_real(config, settings):
-        reason = "dry_run is true" if config.dry_run else "real_publish is false (publish.yaml)"
+    if not is_real(config, flags):
+        reason = "dry_run is true" if config.dry_run else "the real_publish flag is off"
         logger.info(
             "DRY RUN (%s): would publish %s to %s as %s", reason, video.name, job.platform, key
         )
