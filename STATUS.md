@@ -189,6 +189,12 @@ their own git worktree and log the commit SHA.
   ffprobe/ffmpeg versions, every source (size + mtime), clips.db (SHA-256), every proxy,
   counts and status (running / ok / partial / failed / interrupted). Re-runs stay idempotent
   and resume (tested). code_version moved from ingest/cli.py to core/run_manifest.py.
+- Stage 5.5 item 7b (2026-12-06): `daily_fact --date` records a run manifest in
+  data/store/runs/daily_fact/ (create-only: <name>.started.json at the start, <name>.json at
+  the end; nothing there is ever overwritten, renamed or deleted). Fact JSON and content.db
+  are written exactly as before (tested byte for byte / row for row). devtools/store_files:
+  verified backup + create-only restore of data/store/runs and content/ (drill tested).
+  No real Gemini call and no real write into data/store during development.
 - Repo moved (2026-12-05): primary repo github.com/hamidmosawi79-ux/vienna-daily (every
   branch and the v0.1.0 tag, SHAs verified). The old repo hamidmosawi77-max/vienna-daily is
   kept read-only (remote old-origin; PRs #1-#14 stay there) until the lead archives it.
@@ -208,8 +214,7 @@ their own git worktree and log the commit SHA.
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 
 ## Next
-- Stage 5.5, in order, one PR each (items 1, 2, 5, 6 and 7a done): 7b (Daily Fact
-  manifest; its location in data/store needs the lead's decision) -> 8 -> 9b;
+- Stage 5.5, in order, one PR each (items 1, 2, 5, 6 and 7 done): 8 -> 9b;
   checkpoint C: report, CHANGELOG, tag v0.2.0.
 - Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
   a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in
