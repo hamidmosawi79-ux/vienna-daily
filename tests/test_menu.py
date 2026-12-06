@@ -452,8 +452,8 @@ def test_the_real_runner_and_git_helpers(tmp_path: Path) -> None:
     assert run([sys.executable, "-c", "import sys; sys.exit(4)"]) == 4
     with pytest.raises(menu.MenuError, match="could not start"):
         run([str(tmp_path / "missing.exe")])
-    git = menu._git_in(tmp_path)  # not a repository: git fails -> ""
-    assert git(["rev-parse", "HEAD"]) == ""
+    git = menu._git_in(tmp_path)  # not a repository: git fails -> None
+    assert git(["rev-parse", "HEAD"]) is None
 
 
 def test_the_real_context_builds_from_the_project_config() -> None:
@@ -511,3 +511,78 @@ def test_vienna_bat_refuses_a_missing_venv(tmp_path: Path) -> None:
         capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False,
     )  # fmt: skip
     assert result.returncode == 1 and "The .venv folder is missing" in result.stdout
+
+
+# ------------------------------------------------------------------- review fixes (PR #24)
+
+
+@pytest.mark.parametrize(
+    ("answers", "message"),
+    [
+        ({"branch --show-current": None}, "git does not answer here"),
+        ({"status --porcelain": None}, "git status failed"),
+    ],
+)
+def test_update_refuses_when_git_fails(
+    tmp_path: Path, answers: dict[str, Any], message: str
+) -> None:
+    ctx, screen, fake = context(tmp_path)
+    fake.git_answers.update(answers)
+    ctx.git = lambda args: fake.git_answers.get(" ".join(args), "")
+    menu.perform(ctx, by_label(ctx, "Update"))
+    assert fake.ran == [] and message in screen.text
+
+
+def test_a_lock_taken_by_another_menu_during_takeover_is_respected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, screen, fake = context(tmp_path)
+    ctx.work_dir.mkdir(parents=True)
+    (ctx.work_dir / menu.LOCK_NAME).write_text(json.dumps({"pid": 99}))  # gone
+    monkeypatch.setattr(menu, "_link", lambda temp, path: False)  # the other menu always wins
+    menu.perform(ctx, by_label(ctx, "Scan the footage"))
+    assert fake.ran == [] and "Another menu has just started a job" in screen.text
+    assert not list(ctx.work_dir.glob("*.tmp"))  # the temp file is always removed
+
+
+def test_the_lock_never_appears_empty(tmp_path: Path) -> None:
+    ctx, _, _ = context(tmp_path)
+    with menu.job_lock(ctx):
+        assert json.loads((ctx.work_dir / menu.LOCK_NAME).read_text()) == {"pid": 1111}
+        assert not list(ctx.work_dir.glob("*.tmp"))
+
+
+def test_the_shortcut_quotes_a_path_with_an_apostrophe() -> None:
+    command = menu.shortcut_command(Path("D:/Hamid's/ViennaDaily"))
+    expected = str(Path("D:/Hamid's/ViennaDaily")).replace("'", "''")
+    assert f"$s.WorkingDirectory = '{expected}'" in command[3]
+    assert "Hamid's" not in command[3]
+
+
+@pytest.mark.parametrize("error", [EOFError, KeyboardInterrupt])
+def test_ctrl_c_or_end_of_input_at_the_pause_leaves_quietly(
+    tmp_path: Path, error: type[BaseException]
+) -> None:
+    class PauseFails(Screen):
+        def ask(self, prompt: str) -> str:
+            if prompt.startswith("\nPress Enter"):
+                raise error
+            return super().ask(prompt)
+
+    ctx, _, fake = context(tmp_path)
+    ctx.screen = PauseFails(["1"])
+    assert menu.loop(ctx) == 0
+    assert fake.modules() == ["-m vienna_daily.devtools.doctor"]
+
+
+def test_the_backup_says_the_databases_are_not_in_it(tmp_path: Path) -> None:
+    ctx, screen, _ = context(tmp_path, ["MIGRATE"])
+    menu.perform(ctx, by_label(ctx, "Back up fact files"))
+    assert "The databases (content.db) are NOT in it." in screen.text
+    menu.perform(ctx, by_label(ctx, "migration: APPLY"))
+    assert "migrate_db backs up the databases itself" in screen.text
+
+
+def test_vienna_bat_pauses_after_an_error() -> None:
+    text = (Path(menu.__file__).parents[2] / "vienna.bat").read_text(encoding="ascii")
+    assert 'if not "%code%"=="0" pause' in text and "exit /b %code%" in text

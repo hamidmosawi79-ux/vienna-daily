@@ -63,7 +63,7 @@ class Console:
 
 
 Run = Callable[[Sequence[str]], int]  # run a command in the project folder, return exit code
-Git = Callable[[Sequence[str]], str]  # git <args> output (stripped); "" if git fails
+Git = Callable[[Sequence[str]], "str | None"]  # git <args> output (stripped); None if git fails
 
 
 @dataclass
@@ -155,24 +155,37 @@ def job_lock(ctx: Context) -> Iterator[None]:
         raise MenuError(f"publish.lock is {publish.status} ({publish.detail}); doctor shows it.")
     path = ctx.work_dir / LOCK_NAME
     path.parent.mkdir(parents=True, exist_ok=True)
+    # The lock appears with its content in one step (a hard link to a finished temp file), so
+    # another menu never sees it empty.
+    temp = path.with_name(f"{LOCK_NAME}.{ctx.pid}.tmp")
+    temp.write_text(json.dumps({"pid": ctx.pid}), encoding="utf-8")
     try:
-        handle = path.open("x", encoding="utf-8")
-    except FileExistsError:
-        owner = _owner(path)
-        if owner is not None and ctx.alive(owner):
-            raise MenuError(
-                f"Another menu is running a job (process {owner}); wait until it ends."
-            ) from None
-        log.warning("Taking over %s from process %s, which is gone", path, owner)
-        path.unlink(missing_ok=True)
-        handle = path.open("x", encoding="utf-8")
-    with handle:
-        handle.write(json.dumps({"pid": ctx.pid}))
+        if not _link(temp, path):
+            owner = _owner(path)
+            if owner is not None and ctx.alive(owner):
+                raise MenuError(
+                    f"Another menu is running a job (process {owner}); wait until it ends."
+                )
+            log.warning("Taking over %s from process %s, which is gone", path, owner)
+            if _owner(path) == owner:  # not replaced by another menu meanwhile
+                path.unlink(missing_ok=True)
+            if not _link(temp, path):
+                raise MenuError("Another menu has just started a job; wait until it ends.")
+    finally:
+        temp.unlink(missing_ok=True)
     try:
         yield
     finally:
         if _owner(path) == ctx.pid:
             path.unlink(missing_ok=True)
+
+
+def _link(temp: Path, path: Path) -> bool:
+    try:
+        os.link(temp, path)
+    except FileExistsError:
+        return False
+    return True
 
 
 def _owner(path: Path) -> int | None:
@@ -239,7 +252,10 @@ def backup_command(ctx: Context) -> list[str]:
 
 
 def safety_backup(ctx: Context) -> None:
-    ctx.screen.say("Copies data/store to the backup folder and checks every copy (SHA-256).")
+    ctx.screen.say(
+        "Copies the fact files and run records of data/store (runs/, content/) to the backup "
+        "folder and checks every copy (SHA-256). The databases (content.db) are NOT in it."
+    )
     execute(ctx, backup_command(ctx))
 
 
@@ -290,9 +306,14 @@ def maint_tests(ctx: Context) -> None:
 
 def maint_update(ctx: Context) -> None:
     branch = ctx.git(["branch", "--show-current"])
+    if branch is None:
+        raise MenuError("git does not answer here (is git installed?); nothing was changed.")
     if branch != "main":
         raise MenuError(f"Update runs only on main; this folder is on '{branch or 'no branch'}'.")
-    if ctx.git(["status", "--porcelain"]):
+    status = ctx.git(["status", "--porcelain"])
+    if status is None:
+        raise MenuError("git status failed (e.g. a leftover .git/index.lock); nothing was changed.")
+    if status:
         raise MenuError("Update needs a clean folder: there are uncommitted changes.")
     run_all(
         ctx,
@@ -319,7 +340,11 @@ def maint_rollback_apply(ctx: Context) -> None:
     tag = ask_tag(ctx)
     if execute(ctx, ctx.py("-m", "vienna_daily.devtools.rollback", tag)) != 0:
         raise MenuError("The rollback plan refused; nothing was changed.")
-    if typed(ctx, tag, f"This switches the project to {tag}; a fresh backup is made first."):
+    if typed(
+        ctx,
+        tag,
+        f"This switches the project to {tag}; a fresh file backup (no databases) is made first.",
+    ):
         run_all(
             ctx,
             [backup_command(ctx), ctx.py("-m", "vienna_daily.devtools.rollback", tag, "--apply")],
@@ -333,17 +358,26 @@ def maint_migrate_plan(ctx: Context) -> None:
 def maint_migrate_apply(ctx: Context) -> None:
     if execute(ctx, ctx.py("-m", "vienna_daily.devtools.migrate_db")) != 0:
         raise MenuError("The migration plan failed; nothing was changed.")
-    if typed(ctx, "MIGRATE", "This migrates the real databases; a fresh backup is made first."):
+    if typed(
+        ctx,
+        "MIGRATE",
+        "This migrates the real databases. A fresh file backup is made first; migrate_db backs up "
+        "the databases itself before it changes them.",
+    ):
         run_all(
             ctx, [backup_command(ctx), ctx.py("-m", "vienna_daily.devtools.migrate_db", "--apply")]
         )
 
 
 def shortcut_command(root: Path) -> list[str]:
+    def quoted(value: object) -> str:  # a PowerShell single-quoted string
+        return "'" + str(value).replace("'", "''") + "'"
+
     script = (
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut("
         "[Environment]::GetFolderPath('Desktop') + '\\Vienna Daily.lnk'); "
-        f"$s.TargetPath = '{root / 'vienna.bat'}'; $s.WorkingDirectory = '{root}'; $s.Save()"
+        f"$s.TargetPath = {quoted(root / 'vienna.bat')}; "
+        f"$s.WorkingDirectory = {quoted(root)}; $s.Save()"
     )
     return ["powershell", "-NoProfile", "-Command", script]
 
@@ -375,7 +409,9 @@ def actions(ctx: Context) -> list[Action]:
         ),
         Action("3 Daily fact", "List facts waiting for review", fact_pending),
         Action("3 Daily fact", "Approve or reject a fact", fact_review, heavy=True),
-        Action("4 Safety", "Back up data/store (and check the copy)", safety_backup, heavy=True),
+        Action(
+            "4 Safety", "Back up fact files + run records (no databases)", safety_backup, heavy=True
+        ),
         Action("4 Safety", "List backups", safety_list),
         Action("4 Safety", "Restore a backup into a NEW folder", safety_restore, heavy=True),
         Action("5 Maintenance", "Run the tests", maint_tests, heavy=True),
@@ -466,7 +502,10 @@ def loop(ctx: Context) -> int:
         item = items[number - 1]
         ctx.screen.say(f"\n--- {item.label} ---")
         perform(ctx, item)
-        ctx.screen.ask("\nPress Enter to return to the menu...")
+        try:
+            ctx.screen.ask("\nPress Enter to return to the menu...")
+        except (EOFError, KeyboardInterrupt):
+            return 0
 
 
 def _run_in(root: Path) -> Run:
@@ -480,14 +519,14 @@ def _run_in(root: Path) -> Run:
 
 
 def _git_in(root: Path) -> Git:
-    def git(args: Sequence[str]) -> str:
+    def git(args: Sequence[str]) -> str | None:
         try:
             result = subprocess.run(
                 ["git", *args], cwd=root, capture_output=True, text=True, check=False
             )
         except OSError:
-            return ""
-        return result.stdout.strip() if result.returncode == 0 else ""
+            return None
+        return result.stdout.strip() if result.returncode == 0 else None
 
     return git
 

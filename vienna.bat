@@ -11,7 +11,10 @@ if not exist ".venv\Scripts\python.exe" (
   exit /b 1
 )
 ".venv\Scripts\python.exe" -m vienna_daily.devtools.menu
-exit /b %errorlevel%
+set code=%errorlevel%
+rem Keep the window open after an error so the message can be read.
+if not "%code%"=="0" pause
+exit /b %code%
 
 :wrongplace
 echo vienna.bat must stay in the Vienna Daily project folder (next to pyproject.toml).

@@ -906,7 +906,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     action.add_argument("--approve", type=_parse_date, metavar="YYYY-MM-DD", help="approve")
     action.add_argument("--reject", type=_parse_date, metavar="YYYY-MM-DD", help="reject")
     action.add_argument(
-        "--pending", action="store_true", help="list the drafts waiting for review (read only)"
+        "--pending",
+        action="store_true",
+        help="list the drafts waiting for review (changes no data)",
     )
     parser.add_argument("--preview", type=Path, help="video file for a PNG preview (read only)")
     parser.add_argument("--at", type=float, help="preview frame time in seconds")
@@ -928,6 +930,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         db_path = paths.store_dir / "content.db"
         if args.pending:
             _utf8_stdout()
+            if not db_path.is_file():  # never create content.db just to list it
+                print("Facts waiting for review: 0 (no content.db yet)")
+                return 0
             with FactStore(db_path, settings.repeat_similarity_threshold) as store:
                 drafts = [row for row in store.all() if row.status == STATUS_DRAFT]
             print(f"Facts waiting for review: {len(drafts)}")

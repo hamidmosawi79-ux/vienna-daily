@@ -1453,3 +1453,11 @@ def test_one_line_shortens_long_text() -> None:
 
     assert _one_line("a  b\nc", 10) == "a b c"
     assert _one_line("x" * 20, 10) == "xxxxxxx..."
+
+
+def test_cli_pending_never_creates_content_db(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["--pending"]) == 0
+    assert "Facts waiting for review: 0 (no content.db yet)" in capsys.readouterr().out
+    assert not (tmp_path / "data" / "store" / "content.db").exists()
