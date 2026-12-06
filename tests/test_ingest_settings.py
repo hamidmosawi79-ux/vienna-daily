@@ -25,7 +25,7 @@ def _raw() -> dict[str, Any]:
 
 def test_project_ingest_settings() -> None:
     settings = load_ingest_settings()
-    assert settings.source == Path(r"D:\DShorts_Core\assets\dji_raw")
+    assert settings.source == Path(r"E:\used")
     assert settings.sources == (settings.source,)  # the one folder, for safety checks
     assert settings.extensions == (".mov", ".mp4")
     assert settings.probe_timeout == 60.0

@@ -37,6 +37,21 @@ comes back. `0` exits.
   the menu reports a STALE lock; item "Clear a stale job lock" removes it (type `CLEAR`). Update works only on `main` with no uncommitted changes.
 - Errors are shown in plain words; the details go to `data/output/logs/menu.log`.
 
+## Adding footage
+
+The footage folder is `E:\used` (`source` in `config/ingest.yaml`); the pipeline only reads it.
+
+1. COPY (never move) the new clips into a new subfolder named by the shooting date, e.g.
+   `E:\used\2026-12-08\`. Keep the camera's file names: usable-area rules
+   (`config/scenes.yaml`) match by file name.
+2. Menu: Footage -> scan, then Footage -> proxies (or `python -m vienna_daily.ingest --scan
+   --proxies`).
+
+A clip that disappears from the folder keeps its row (status `missing`, never an error). A
+clip at a new path gets its proxy made again: a proxy is trusted only for the row it was
+made for (the fingerprint covers just the first and last MiB), so moving footage costs a
+proxy rebuild (about 4x real time for 4K 120 fps, 19x for 1080p).
+
 ## Shot plans (Stage 6)
 
 ```powershell
