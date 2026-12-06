@@ -1,0 +1,49 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bottom": {
+      "exclusiveMaximum": 0.5,
+      "minimum": 0,
+      "title": "Bottom",
+      "type": "number"
+    },
+    "left": {
+      "exclusiveMaximum": 0.5,
+      "minimum": 0,
+      "title": "Left",
+      "type": "number"
+    },
+    "right": {
+      "exclusiveMaximum": 0.5,
+      "minimum": 0,
+      "title": "Right",
+      "type": "number"
+    },
+    "rule": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Rule"
+    },
+    "top": {
+      "exclusiveMaximum": 0.5,
+      "minimum": 0,
+      "title": "Top",
+      "type": "number"
+    }
+  },
+  "required": [
+    "top",
+    "bottom",
+    "left",
+    "right",
+    "rule"
+  ],
+  "title": "UsableArea",
+  "type": "object"
+}

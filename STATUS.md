@@ -231,9 +231,22 @@ their own git worktree and log the commit SHA.
   are printed. The run manifest (contract run_manifest v2: `details`) records the auto choice,
   its sample timings and each clip's decoder (and why the CPU took over). CPU and QSV proxies
   match (ffprobe fields identical; SSIM 0.966 DJI SDR, 0.985 synthetic HLG). HLG proxies stay
-  8-bit HLG-tagged, not tone-mapped, on both paths (as before). A proxy above max_fps is no longer valid, so the NEXT proxy run rebuilds every
-  existing proxy (not run yet: waits for the lead's OK). devtools/proxy_benchmark times
-  before/after on real clips; timings in the PR.
+  8-bit HLG-tagged, not tone-mapped, on both paths (as before). devtools/proxy_benchmark
+  times before/after on real clips (PR #21: 4K 0.44x -> 3.95x realtime with qsv).
+- Proxy rebuild (2026-12-06, lead's OK): `ingest --scan --proxies` at 49b22ac (clean),
+  detached, sleep blocked, 927 s, exit 0. 3 rebuilt (59.94/119.88 fps > 30), 0 failed, 0 CPU
+  fallbacks, all decoded with qsv; every proxy passes the check (960x540, 29.97 fps, full
+  duration, 8-bit, audio); spot frames upright; 380 MiB total. Manifest
+  data/work/runs/ingest_20261206T154832_81be7bfb.json, log
+  D:\ViennaDaily-logs\proxy-rebuild-49b22ac.log.
+- Stage 6a (2026-12-06): contract shot_plan v1 + shot_plan_decision (create-only plan files in
+  data/store/shot_plans; only approved plans count for the 30-day no-reuse history; render
+  refuses an unapproved plan). config/scenes.yaml v1. numpy + opencv-python-headless and the
+  YuNet face model (MIT, SHA-256 checked) run on this PC (Smart App Control did not block
+  them; ~8 ms per 540p frame). Dashboard measured on real frames: 0010/0011 bottom 29 % not
+  usable (rule DJI_20261112*), 0009 none. Decision: full-bleed 9:16, upscale up to 1.26x
+  (flagged per shot); 16:9 never upscales; 1080p is 16:9 only. docs/FOOTAGE.md: mount the
+  camera so the dashboard is out of frame.
 
 ## Releases
 - v0.2.0 (2026-12-06, tag on 13e3d96, GitHub Release): Stage 5.5 complete, accepted at
@@ -255,5 +268,7 @@ their own git worktree and log the commit SHA.
   Stage 6 render.
 
 ## Next
-- Rebuild all proxies once with the final proxy spec (`ingest --scan --proxies`, in its own
-  worktree), after the lead's OK. Then Stage 6.
+- Stage 6 (plan approved 2026-12-06): 6a done (this PR); then the launcher menu PR; then 6b
+  (candidates + measures), 6c (faces + 9:16 crop), 6d (selection + plan writer + CLI), 6e
+  (contact sheet, approve/reject, backup, real plan + a 10 s 9:16 upscale test) -> stop for
+  the lead's review.

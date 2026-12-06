@@ -20,6 +20,9 @@ dependencies = [
     # snapshots depend on it; a pydantic update regenerates them in the same PR.
     "pydantic>=2.14,<2.15",
     "keyring>=25.0",  # credentials from the Windows Credential Manager (publish)
+    "numpy>=2.5",  # scene analysis (Stage 6): frame measures
+    # Stage 6: YuNet face detector (assets/models) and image measures. Headless: no GUI libs.
+    "opencv-python-headless>=5.1",
 ]
 
 [project.optional-dependencies]

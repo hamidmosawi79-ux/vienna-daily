@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "height": {
+      "exclusiveMinimum": 0,
+      "title": "Height",
+      "type": "integer"
+    },
+    "seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Seconds",
+      "type": "number"
+    },
+    "shots": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Shots",
+      "type": "array"
+    },
+    "width": {
+      "exclusiveMinimum": 0,
+      "title": "Width",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "width",
+    "height",
+    "shots",
+    "seconds"
+  ],
+  "title": "ProfilePick",
+  "type": "object"
+}

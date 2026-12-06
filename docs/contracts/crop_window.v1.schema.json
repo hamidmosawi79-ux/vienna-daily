@@ -1,0 +1,40 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "height": {
+      "exclusiveMinimum": 0,
+      "title": "Height",
+      "type": "integer"
+    },
+    "upscale": {
+      "exclusiveMinimum": 0,
+      "maximum": 2.0,
+      "title": "Upscale",
+      "type": "number"
+    },
+    "width": {
+      "exclusiveMinimum": 0,
+      "title": "Width",
+      "type": "integer"
+    },
+    "x": {
+      "minimum": 0,
+      "title": "X",
+      "type": "integer"
+    },
+    "y": {
+      "minimum": 0,
+      "title": "Y",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "x",
+    "y",
+    "width",
+    "height",
+    "upscale"
+  ],
+  "title": "CropWindow",
+  "type": "object"
+}

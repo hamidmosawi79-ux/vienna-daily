@@ -71,6 +71,16 @@ Rules: coverage ≥ 90%, ruff + mypy clean, CI green, small logical commits.
   the source (4K) frame, chosen per shot rather than a fixed centre crop.
 - **Contact sheet:** shows both the 16:9 and the 9:16 framing for each shot.
 - **Privacy:** shots with close-up faces get a score penalty.
+- **Decided 2026-12-06 (plan approval):** analysis on proxies only (cache keyed by numpy /
+  OpenCV / model / analysis versions); YuNet face model; plans in `data/store/shot_plans/`
+  (create-only), approved by a separate decision file, and only approved plans count for the
+  no-reuse look-back (30 days, config); "date" is the publication date; each plan reports the
+  unused footage per clip and warns below one week of plans; variety rule (max consecutive
+  shots per clip, min gap between picks in a clip); usable area per camera mount by
+  file-name pattern (dashboard excluded from scoring, crops and render); 9:16 full-bleed with
+  an upscale up to `crop.max_upscale_9x16` (1.26), flagged per shot; 16:9 never upscales;
+  1080p sources are 16:9 only. Contract: `shot_plan` v1 (`vienna_daily/contracts/scenes.py`).
+  PRs 6a-6e; a verified store backup before the first real plan.
 
 ### Stage 7 additions
 

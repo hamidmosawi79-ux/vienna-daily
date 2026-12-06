@@ -175,6 +175,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "plugins": Schema("plugins.yaml", 1, {0: _unchanged}),
     "render": Schema("render.yaml", 1, {0: _unchanged}),
     "flags": Schema("flags.yaml", 1, {0: _unchanged}),
+    "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
 }
 
 
