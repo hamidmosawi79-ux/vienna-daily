@@ -6,8 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+Stage 5.5 (foundations) complete: every item of docs/PLAN.md is done. Second rollback point.
+Nothing is published (`dry_run: true`, flag `real_publish` off).
+
+After updating a clone: `pip install -c requirements.txt -e ".[dev]"` (the lock was renamed).
+
 ### Added
 
+- Run manifests (Stage 5.5 item 7a): contract `run_manifest` v1 and `core/run_manifest.py`;
+  every `ingest --scan` writes `data/work/runs/ingest_<started>_<id>.json` (commit, config
+  hashes, contract and DB versions, tool versions, inputs, outputs, counts, status).
+- Daily Fact run manifests (Stage 5.5 item 7b): `daily_fact --date` records a create-only
+  manifest in `data/store/runs/daily_fact/` (fact JSON and content.db written exactly as
+  before). `python -m vienna_daily.devtools.store_files backup|restore`: verified backup and
+  create-only restore of `data/store/runs` and `content/`.
 - One-command rollback (Stage 5.5 item 9b): `python -m vienna_daily.devtools.rollback <tag>`
   shows the plan and checks; `--apply` switches to the tag and reinstalls from its lock file.
   Refuses if a database is newer than the tag's code (docs/EXTENDING.md).
@@ -113,6 +127,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Every config file is read as strict YAML: only `true` / `false` are booleans (`yes`, `no`,
+  `on`, `off`, ... are refused with file, line and key), and a key given twice is refused.
+- `SHA256SUMS` in backups is written with LF line ends on Windows too, so a plain
+  `sha256sum -c` works; older CRLF files still verify.
 - The real-publish switch is now the feature flag `real_publish` in `config/flags.yaml`;
   `config/publish.yaml` is removed (it held only that switch). A real publish still also
   needs `dry_run: false`.
@@ -170,5 +188,6 @@ Baseline release and first rollback point: Stages 0–5. Nothing is published (`
 - **Stage 5:** the logged code version ignores `GIT_*` variables inherited from a git hook
   (it reported the wrong repository's commit; PR #3).
 
-[Unreleased]: https://github.com/hamidmosawi77-max/vienna-daily/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/hamidmosawi77-max/vienna-daily/releases/tag/v0.1.0
+[Unreleased]: https://github.com/hamidmosawi79-ux/vienna-daily/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/hamidmosawi79-ux/vienna-daily/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/hamidmosawi79-ux/vienna-daily/releases/tag/v0.1.0
