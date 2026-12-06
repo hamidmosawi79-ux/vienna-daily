@@ -581,11 +581,25 @@ def test_ctrl_c_or_end_of_input_at_the_pause_leaves_quietly(
     assert fake.modules() == ["-m vienna_daily.devtools.doctor"]
 
 
-def test_the_backup_covers_files_and_databases_and_stops_on_a_failure(tmp_path: Path) -> None:
+def test_the_backup_runs_both_parts_and_says_when_one_failed(tmp_path: Path) -> None:
     ctx, screen, fake = context(tmp_path, codes={"store_files backup": 1})
     menu.perform(ctx, by_label(ctx, "Back up"))
     assert "content.db, publish.db, clips.db" in screen.text
-    assert fake.modules() == ["-m vienna_daily.devtools.store_files backup"]  # stopped
+    assert fake.modules() == [
+        "-m vienna_daily.devtools.store_files backup",
+        "-m vienna_daily.devtools.backup_db",  # independent: still attempted
+    ]
+    assert "The backup is NOT complete" in screen.text
+    ctx, screen, _ = context(tmp_path)
+    menu.perform(ctx, by_label(ctx, "Back up"))
+    assert "NOT complete" not in screen.text
+
+
+def test_an_unfinished_backup_folder_is_not_listed(tmp_path: Path) -> None:
+    ctx, screen, _ = context(tmp_path)
+    make_backups(ctx, "db-content-20261207-090000", "db-content-20261207-090100.incomplete")
+    menu.perform(ctx, by_label(ctx, "List backups"))
+    assert "db-content-20261207-090000" in screen.text and ".incomplete" not in screen.text
 
 
 def test_a_database_backup_is_restored_with_restore_db(tmp_path: Path) -> None:
