@@ -222,8 +222,9 @@ def backup_commands(ctx: Context) -> list[list[str]]:
 
 def safety_backup(ctx: Context) -> None:
     ctx.screen.say(
-        "Copies the fact files and run records (data/store runs/, content/) and the databases "
-        "(content.db, publish.db, clips.db) to the backup folder and checks every copy."
+        "Copies the fact files, run records and shot plans (data/store runs/, content/, "
+        "shot_plans/) and the databases (content.db, publish.db, clips.db) to the backup "
+        "folder and checks every copy."
     )
     # Both run even if the first fails: they are independent (before rollback / migrate, a
     # failed backup stops everything instead: run_all).

@@ -20,6 +20,9 @@ def make_store(root: Path) -> Path:
     (runs / "daily_fact_20261206T090000_aaaaaaaa.json").write_text('{"s": 1}\n', "utf-8")
     (store / "content").mkdir()
     (store / "content" / "2026-12-02_daily_fact.json").write_text('{"f": 1}\n', "utf-8")
+    (store / "shot_plans").mkdir()
+    (store / "shot_plans" / "shot-plan-2026-12-07-01.json").write_text('{"p": 1}\n', "utf-8")
+    (store / "shot_plans" / "shot-plan-2026-12-07-01.decision.json").write_text("{}\n", "utf-8")
     (store / "content.db").write_bytes(b"database: not part of this backup")
     return store
 
@@ -31,6 +34,8 @@ def test_backup_then_restore_drill(tmp_path: Path) -> None:
         "runs/daily_fact/daily_fact_20261206T090000_aaaaaaaa.started.json",
         "runs/daily_fact/daily_fact_20261206T090000_aaaaaaaa.json",
         "content/2026-12-02_daily_fact.json",
+        "shot_plans/shot-plan-2026-12-07-01.json",  # plans and decisions are precious too
+        "shot_plans/shot-plan-2026-12-07-01.decision.json",
     }
     assert b"\r" not in (made.folder / SUMS_FILE).read_bytes()  # LF only
     # Drill: restore into a new folder; every file comes back identical.
@@ -99,10 +104,10 @@ def test_cli(
     )
     monkeypatch.setattr(store_files, "load_config", lambda: config)
     assert store_files.main(["backup"]) == 0
-    assert "BACKED UP 3 files" in capsys.readouterr().out
+    assert "BACKED UP 5 files" in capsys.readouterr().out
     (folder,) = (tmp_path / "backups").iterdir()
     assert store_files.main(["restore", str(folder), str(tmp_path / "copy")]) == 0
-    assert "RESTORED 3 files" in capsys.readouterr().out
+    assert "RESTORED 5 files" in capsys.readouterr().out
     (store / "content" / "2026-12-02_daily_fact.json").write_text("other", "utf-8")
     assert store_files.main(["restore", str(folder), str(store)]) == 1
     assert "CONFLICT content/2026-12-02_daily_fact.json" in capsys.readouterr().err
