@@ -23,7 +23,7 @@ import logging
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from vienna_daily.contracts import MediaInfo
@@ -106,7 +106,13 @@ def measure(
     name = method or CPU
     started = clock()
     try:
-        result = run(command, capture_output=True, timeout=SAMPLE_TIMEOUT, check=False)
+        result = run(
+            command,
+            capture_output=True,
+            stdin=subprocess.DEVNULL,  # a key press (or a parent's pipe) must not reach ffmpeg
+            timeout=SAMPLE_TIMEOUT,
+            check=False,
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         log.info("hwaccel %s: sample failed (%s)", name, exc)
         return None
@@ -119,6 +125,13 @@ def measure(
         return None
     log.info("hwaccel %s: %.2f s for a %d s sample", name, elapsed, SAMPLE_SECONDS)
     return elapsed
+
+
+def demanding(clips: Mapping[Path, MediaInfo]) -> Path:
+    """The sample clip for "auto": the most pixels per second, preferring clips that every
+    method can take (a 90-degree clip would leave qsv out of the measurement)."""
+    usable = [clip for clip, info in clips.items() if qsv_supports(info.rotation)] or list(clips)
+    return max(usable, key=lambda c: clips[c].width * clips[c].height * (clips[c].fps or 0))
 
 
 def choose(
@@ -143,7 +156,12 @@ def choose(
         output = Path(folder) / "sample.mp4"
         # Only a cache warm-up: the timings below report real problems.
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            run(warm_up_command(ffmpeg, sample), capture_output=True, timeout=SAMPLE_TIMEOUT)
+            run(
+                warm_up_command(ffmpeg, sample),
+                capture_output=True,
+                timeout=SAMPLE_TIMEOUT,
+                stdin=subprocess.DEVNULL,
+            )
         for method in (None, *methods):
             command = sample_command(ffmpeg, sample, info, settings, method, output)
             seconds = measure(command, method, run, clock)

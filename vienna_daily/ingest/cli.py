@@ -241,9 +241,9 @@ def _choose_hwaccel(
     ]
     method: str | None = None
     if setting != "none" and indexed:
-        sample, info = max(
-            indexed, key=lambda item: item[1].width * item[1].height * (item[1].fps or 0)
-        )
+        infos = dict(indexed)
+        sample = hwaccel.demanding(infos)
+        info = infos[sample]
         if setting == "auto":
             decode["sample"] = sample.name
         try:

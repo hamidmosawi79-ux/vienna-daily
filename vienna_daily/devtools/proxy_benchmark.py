@@ -109,7 +109,7 @@ def run_benchmark(
     infos = {clip: probe(clip) for clip in clips}
     method = None
     if infos:  # measured on the most demanding clip, as ingest does
-        sample = max(infos, key=lambda c: infos[c].width * infos[c].height * (infos[c].fps or 0))
+        sample = hwaccel.demanding(infos)
         method = choose(settings.hwaccel, tool, sample, infos[sample], settings)
     before = replace(settings, max_fps=10_000.0)  # no fps cap: the old spec (CPU, native fps)
     timings = []

@@ -573,3 +573,18 @@ def test_the_decoder_used_is_reported(tmp_path: Path) -> None:
         ("cpu", "d3d11va failed: ffmpeg failed for s.mp4: boom"),
         ("cpu", "qsv does not handle a 90-degree rotation"),
     ]
+
+
+def test_a_failed_cpu_retry_still_reports_why_the_cpu_was_tried(tmp_path: Path) -> None:
+    used: list[tuple[str, str | None]] = []
+
+    def encode(command: list[str], name: str, stall_seconds: float) -> None:
+        raise ProxyError("ffmpeg failed for s.mp4: broken")
+
+    with pytest.raises(ProxyError):
+        build_proxy(
+            tmp_path / "s.mp4", SOURCE_1080P, tmp_path / "x.mp4", SETTINGS, [],
+            probe=lambda p: proxy_info(SOURCE_1080P), encode=encode, ffmpeg="f",
+            hwaccel="d3d11va", decoded=lambda d, why: used.append((d, why)),
+        )  # fmt: skip
+    assert used == [("cpu", "d3d11va failed: ffmpeg failed for s.mp4: broken")]

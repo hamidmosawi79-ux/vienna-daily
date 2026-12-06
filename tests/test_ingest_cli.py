@@ -567,7 +567,8 @@ def test_the_decode_method_is_chosen_once_and_passed_to_every_proxy(
 
     monkeypatch.setattr(hwaccel_module, "choose", choose)
     cli.main(["--scan", "--proxies"])
-    assert [p.name for p in samples] == ["b_hlg4k.mov"]  # the most pixels per second, once
+    # b_hlg4k.mov has more pixels per second but is turned 90 degrees (qsv cannot take it)
+    assert [p.name for p in samples] == ["a_1080p.MP4"]
     assert project["hwaccel"] == "qsv"
     assert "decode   qsv (proxy.hwaccel: auto)" in capsys.readouterr().out
 
@@ -615,7 +616,7 @@ def test_the_decode_choice_and_each_clips_decoder_go_into_the_run_manifest(
     (path,) = (project["source"].parent / "data" / "work" / "runs").glob("ingest_*.json")
     decode = read_manifest(path).details["proxy_decode"]
     assert decode["setting"] == "auto" and decode["chosen"] == "qsv"
-    assert decode["sample"] == "b_hlg4k.mov"
+    assert decode["sample"] == "a_1080p.MP4"  # b_hlg4k.mov is turned 90 degrees
     assert decode["sample_seconds"] == {"cpu": 9.5, "qsv": 1.25, "cuda": None}
     clips = {Path(k).name: v for k, v in decode["clips"].items()}
     assert clips["a_1080p.MP4"] == {"decoder": "qsv"}

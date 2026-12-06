@@ -140,3 +140,26 @@ def test_a_failed_warm_up_or_sample_is_survived() -> None:
     assert measure(["ffmpeg"], "qsv", slow) is None
     assert choose("auto", "ffmpeg", CLIP, INFO, SETTINGS, slow) is None
     assert hwaccel.SAMPLE_TIMEOUT >= 10 * hwaccel.SAMPLE_SECONDS
+
+
+def test_samples_never_read_the_parents_stdin() -> None:
+    seen: list[Any] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if "-hwaccels" in command:
+            return completed(stdout=HWACCELS_OUT)
+        seen.append(kwargs.get("stdin"))
+        return completed()
+
+    choose("auto", "ffmpeg", CLIP, INFO, SETTINGS, run)
+    assert seen and all(stdin is subprocess.DEVNULL for stdin in seen)
+
+
+def test_the_sample_prefers_a_clip_every_method_can_take() -> None:
+    small = INFO.model_copy(update={"width": 1920, "height": 1080, "rotation": -180})
+    upright_4k = INFO.model_copy(update={"rotation": 0})
+    portrait_4k = INFO.model_copy(update={"rotation": 90})
+    a, b, c = Path("a.MP4"), Path("b.MP4"), Path("c.MP4")
+    assert hwaccel.demanding({a: small, b: portrait_4k}) == a  # not the 90-degree one
+    assert hwaccel.demanding({a: small, b: upright_4k, c: portrait_4k}) == b
+    assert hwaccel.demanding({b: portrait_4k}) == b  # nothing else: still measured

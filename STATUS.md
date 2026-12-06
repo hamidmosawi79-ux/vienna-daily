@@ -88,7 +88,8 @@ their own git worktree and log the commit SHA.
     (old clips.db + the 0009 proxy + a stale partial). content.db and data\work\content (the
     Stage 4 fact store) stayed live in data\work (moved back unchanged, same SHA-256); since
     Stage 5.5 item 3 they live in data\store.
-  - Known limits: 4K 120 fps proxies are slow (~0.42x realtime, decode-bound); a same-size
+  - Known limits: 4K 120 fps proxies are slow (~0.42x realtime, decode-bound; ~3.9x with
+    qsv since the proxy performance PR); a same-size
     edit in the middle of a file with its mtime restored is not detected (head + tail
     fingerprint).
 
@@ -250,6 +251,8 @@ their own git worktree and log the commit SHA.
   computer always counts as running.
 - No command yet to resolve a publish.db row in `needs_review` (a person checks the platform
   and fixes the row by hand) -> Stage 8 adds a resolve command.
+- HLG/HDR sources: proxies are HLG-tagged, not tone-mapped; decide HDR->SDR handling in
+  Stage 6 render.
 
 ## Next
 - Rebuild all proxies once with the final proxy spec (`ingest --scan --proxies`, in its own

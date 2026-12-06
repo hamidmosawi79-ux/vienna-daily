@@ -257,7 +257,12 @@ def build_proxy(
             tell(f"{source.name}: {hwaccel} failed ({exc}); encoding on the CPU")
             fallback = f"{hwaccel} failed: {exc}"
             hwaccel = None
-            attempt(None)
+            try:
+                attempt(None)
+            except BaseException:
+                if decoded is not None:  # the CPU failed too: keep why it was tried
+                    decoded("cpu", fallback)
+                raise
     except OSError as exc:  # folder, ffmpeg start or rename failed: this clip fails, not the run
         _discard(partial)
         raise ProxyError(f"Could not make the proxy for {source.name}: {exc}") from exc
