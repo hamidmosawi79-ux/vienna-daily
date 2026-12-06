@@ -61,6 +61,8 @@ def measures(
         "key": "k", "clip": "D:/footage/a.MP4", "fingerprint": "f", "proxy": "p.mp4",
         "duration": 20.0, "sample_fps": 2.0, "box": (0, 0, 960, 540), "samples": samples,
         "cuts": [], "loudness": None,
+        "energy": [[1 / 64] * 64 for _ in samples], "faces": [[] for _ in samples],
+        "face_confidence": None,
     }  # fmt: skip
     fields.update(changes)
     return ClipMeasures(**fields)
@@ -129,7 +131,10 @@ def test_measure_on_synthetic_frames() -> None:
     flat = np.full((54, 96), 115, np.uint8)
     board = np.indices((54, 96)).sum(axis=0) % 2 * 255
     found = measure([flat, board.astype(np.uint8), np.zeros((54, 96), np.uint8)], fps=2)
-    (t0, sharp0, bright0, clip0, motion0), (t1, sharp1, _, clip1, motion1), last = found
+    (t0, sharp0, bright0, clip0, motion0), (t1, sharp1, _, clip1, motion1), last = found.samples
+    assert found.faces == [[], [], []]  # gray frames: no face detection
+    assert all(len(p) == analysis.PROFILE_BINS and abs(sum(p) - 1) < 1e-3 for p in found.energy)
+    assert found.energy[0] == [round(1 / analysis.PROFILE_BINS, 5)] * analysis.PROFILE_BINS
     assert (t0, t1, last[0]) == (0.0, 0.5, 1.0)
     assert sharp0 == 0 and round(bright0, 3) == round(115 / 255, 3) and clip0 == 0 and motion0 == 0
     assert sharp1 > 1000 and clip1 == 1.0 and motion1 > 0.3
@@ -343,7 +348,7 @@ def test_a_flood_of_ffmpeg_messages_does_not_block() -> None:
     """2 MB of messages (far more than a pipe holds) before the frames: no deadlock."""
     script = (
         "import sys; sys.stderr.write(('bad frame' + chr(10)) * 200000); sys.stderr.flush(); "
-        "sys.stdout.buffer.write(bytes(16))"
+        "sys.stdout.buffer.write(bytes(48))"
     )
     frames = list(analysis.sampled_frames(Path("p.mp4"), 2, (0, 0, 4, 2), scripted(script)))
     assert len(frames) == 2
@@ -360,7 +365,7 @@ def test_a_hung_ffmpeg_is_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_stopping_early_ends_ffmpeg() -> None:
     script = (
-        "import sys, time; sys.stdout.buffer.write(bytes(8)); sys.stdout.flush(); time.sleep(60)"
+        "import sys, time; sys.stdout.buffer.write(bytes(24)); sys.stdout.flush(); time.sleep(60)"
     )
     started: list[subprocess.Popen[bytes]] = []
     tools = scripted(script)
@@ -371,7 +376,7 @@ def test_stopping_early_ends_ffmpeg() -> None:
         return started[-1]
 
     frames = analysis.sampled_frames(Path("p.mp4"), 2, (0, 0, 4, 2), fake_tools(popen=popen))
-    assert next(frames).shape == (2, 4)
+    assert next(frames).shape == (2, 4, 3)
     frames.close()  # e.g. the measuring failed: ffmpeg must not keep running
     assert started[0].poll() is not None
 
@@ -386,3 +391,59 @@ def test_a_proxy_that_starts_late_is_measured_from_its_start(
     found = analyse(clip_record(late), ANALYSIS, WHOLE, tmp_path / "c", Tools.find())
     assert found.cuts == [4.0]  # not 5.5: the same clock as the samples
     assert found.samples[0][0] == 0.0 and found.samples[8][4] > 0.05  # the cut at sample 8
+
+
+def test_energy_follows_the_edges_and_faces_are_kept_as_fractions() -> None:
+    frame = np.zeros((40, 80, 3), np.uint8)
+    frame[:, 60:70] = 255  # a bright bar on the right: its edges
+    boxes = [(8.0, 4.0, 16.0, 20.0)]  # x, y, w, h in pixels
+    found = measure([frame, frame], fps=2, detect=lambda f: boxes)
+    profile = found.energy[0]
+    assert max(range(len(profile)), key=profile.__getitem__) >= len(profile) * 0.7
+    assert found.faces[0] == [(0.1, 0.1, 0.2, 0.5)]
+
+
+def test_candidates_carry_the_largest_face_and_the_mean_profile() -> None:
+    samples = [(t / 2, 100.0, 0.45, 0.0, 0.03) for t in range(12)]
+    left, right = [1.0] + [0.0] * 63, [0.0] * 63 + [1.0]
+    seen = [[(0.0, 0.0, 0.1, 0.2)] if i in (3, 5) else [] for i in range(12)]
+    energy = [left if i % 2 else right for i in range(12)]
+    data = measures(samples, duration=6.0, energy=energy, faces=seen)
+    (only,) = candidates(data, ANALYSIS)
+    assert only.face_share == 0.02  # seen in 2 samples
+    assert only.energy[0] == 0.5 and only.energy[-1] == 0.5
+
+
+def test_the_cache_key_follows_the_face_settings(tmp_path: Path) -> None:
+    proxy = tmp_path / "p.mp4"
+    proxy.write_bytes(b"x")
+    clip = clip_record(proxy)
+    faces = load_scenes_settings().faces
+    without = analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS)
+    with_faces = analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS, faces)
+    stricter = faces.model_copy(update={"min_confidence": 0.9})
+    assert (
+        len(
+            {without, with_faces, analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS, stricter)}
+        )
+        == 3
+    )
+
+
+def test_a_face_in_a_single_sample_does_not_count() -> None:
+    samples = [(t / 2, 100.0, 0.45, 0.0, 0.03) for t in range(12)]
+    data = measures(samples, duration=6.0,
+                    faces=[[(0, 0, 0.5, 0.5)] if i == 4 else [] for i in range(12)])  # fmt: skip
+    (only,) = candidates(data, ANALYSIS)
+    assert only.face_share == 0.0
+
+
+def test_face_boxes_are_cut_to_the_frame() -> None:
+    frame = np.zeros((40, 80, 3), np.uint8)
+    found = measure([frame], fps=2, detect=lambda f: [(-8.0, 30.0, 16.0, 20.0)])
+    assert found.faces[0] == [(0.0, 0.75, 0.1, 0.25)]
+
+
+def test_the_cache_needs_one_entry_per_sample() -> None:
+    with pytest.raises(ValueError, match="one entry per sample"):
+        measures([(0.0, 1.0, 0.5, 0.0, 0.0)], energy=[])
