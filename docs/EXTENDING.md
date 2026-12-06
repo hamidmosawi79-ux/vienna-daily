@@ -319,7 +319,10 @@ is not merged; it is fixed on its own branch or closed with the reason. After a 
 reinstall in each clone: `pip install -c requirements.txt -e ".[dev]"`.
 
 Dependabot bumps each pin on its own and does not re-resolve the whole set, so a bump can
-clash with another pin. CI (Windows, pinned install) is the check for that.
+clash with another pin. CI (Windows, pinned install) is the check for that. A clashing PR is
+closed with the reason, and an `ignore` rule in `.github/dependabot.yml` (with a comment:
+why, and when to remove it) stops it from coming back. Current rule: tenacity >=9.2.0
+(google-genai 3.7.0 needs <9.2.0).
 
 ## Data folders: precious vs rebuildable
 
