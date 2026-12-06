@@ -39,6 +39,7 @@ from zoneinfo import ZoneInfo
 
 from vienna_daily.contracts import ClipRecord, FileRef
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
+from vienna_daily.core.job_lock import JobLock, JobLockError, lock_dir
 from vienna_daily.core.media_tools import tool_version
 from vienna_daily.core.run_manifest import RunManifestError, RunRecorder, code_version, file_ref
 from vienna_daily.ingest import hwaccel
@@ -369,18 +370,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(format_table(index.all()))
             return 0
         zone = ZoneInfo(config.timezone)
-        with RunRecorder(
-            "ingest",
-            runs_dir,
-            config.project_root,
-            ["vienna_daily.ingest", *(sys.argv[1:] if argv is None else argv)],
-            lambda: datetime.now(zone),
-            databases={"clips.db": db_path},
-            tools=("ffprobe", "ffmpeg") if args.proxies else ("ffprobe",),
-            version_of=lambda name: tool_version(name),
-            exit_codes={SourceChangedError: 2},  # as below; any other error: 1
-            code=code,
-        ) as run:
+        job = "ingest " + " ".join(sys.argv[1:] if argv is None else argv)
+        with (
+            JobLock(lock_dir(config.project_root, paths.work_dir), job),
+            RunRecorder(
+                "ingest",
+                runs_dir,
+                config.project_root,
+                ["vienna_daily.ingest", *(sys.argv[1:] if argv is None else argv)],
+                lambda: datetime.now(zone),
+                databases={"clips.db": db_path},
+                tools=("ffprobe", "ffmpeg") if args.proxies else ("ffprobe",),
+                version_of=lambda name: tool_version(name),
+                exit_codes={SourceChangedError: 2},  # as below; any other error: 1
+                code=code,
+            ) as run,
+        ):
             print(f"Run manifest: {run.path}")
             exit_code = run_scan(
                 settings,
@@ -405,6 +410,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SourceChangedError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except (IngestError, ConfigError, RunManifestError) as exc:
+    except (IngestError, ConfigError, RunManifestError, JobLockError) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

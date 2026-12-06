@@ -376,7 +376,7 @@ def test_deleted_clip_is_marked_missing_and_pruned_only_on_request(
     cli.main(["--scan"])
     project["files"][3].unlink()
     capsys.readouterr()
-    assert cli.main(["--scan"]) == 0
+    assert cli.main(["--scan", "--allow-partial"]) == 0  # the fixture has one corrupt clip
     out = capsys.readouterr().out
     assert "missing  d_corrupt.mp4 (no longer in the source; row kept)" in out
     assert "d_corrupt.mp4" in _proxy_rows(tmp_path)
@@ -634,3 +634,27 @@ def test_a_missing_ffmpeg_is_recorded_in_the_decode_details(
     (path,) = (project["source"].parent / "data" / "work" / "runs").glob("ingest_*.json")
     decode = read_manifest(path).details["proxy_decode"]
     assert decode["chosen"] == "cpu" and decode["error"] == "ffmpeg not found"
+
+
+def test_scan_holds_the_heavy_job_lock_and_list_does_not(
+    project: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import json
+    import os
+    import socket
+
+    from vienna_daily.core.job_lock import DIR_ENV, LOCK_NAME
+
+    lock = Path(os.environ[DIR_ENV]) / LOCK_NAME  # tests: the override folder (conftest)
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    owner = {"host": socket.gethostname(), "started": "x", "job": "menu: Run the tests",
+             "token": "other", "holders": [{"pid": os.getpid(), "created": ""}]}  # fmt: skip
+    lock.write_text(json.dumps(owner), encoding="utf-8")
+    assert cli.main(["--scan", "--proxies"]) == 1
+    err = capsys.readouterr().err
+    assert "JobLockError: Another heavy job is running: 'menu: Run the tests'" in err
+    assert project["probe_calls"] == [] and project["proxy_calls"] == []
+    assert cli.main(["--list"]) == 0  # reading the index is not heavy
+    lock.unlink()
+    assert cli.main(["--scan", "--allow-partial"]) == 0  # the fixture has one corrupt clip
+    assert not lock.exists()  # released after the scan

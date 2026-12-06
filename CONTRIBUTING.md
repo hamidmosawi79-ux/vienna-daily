@@ -66,4 +66,12 @@ Jobs that run for more than a few minutes (e.g. `ingest --scan --proxies` on rea
   next one paused for 2 h while the PC slept.)
 - **Own log with the commit SHA**: the log (UTF-8) starts with `sha=...` and ends with
   `exit=...`; quote both when reporting the run.
+- **One heavy job at a time**: every run_detached job holds the heavy-job lock
+  (`menu-job.lock` in the repository's `.git` folder, shared by every worktree;
+  core/job_lock), like the menu and `ingest --scan`. A busy lock makes the job exit 1 with the
+  reason in its log. A commit without `core/job_lock.py` is not started. The lock stays
+  "running" while any process working under it runs (also a child whose parent was killed).
+  After a crash it is STALE: check what the job left half done, then
+  `python -m vienna_daily.core.job_lock clear` (or the menu). `clear --force` only for a lock
+  that can never end by itself (e.g. written under the computer's old name).
 - Remove the worktree when done: `git worktree remove D:\ViennaDaily-wt\<name>`.

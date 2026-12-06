@@ -18,6 +18,7 @@ import pytest
 from plugin_dummies.good import DummyPublisher
 from test_publish import job, make_config, registry, run
 
+from vienna_daily.core.job_lock import pid_alive
 from vienna_daily.devtools.doctor import check_publish_lock
 from vienna_daily.publish.lock import (
     LOCK_NAME,
@@ -25,7 +26,6 @@ from vienna_daily.publish.lock import (
     PublishLock,
     PublishLockedError,
     lock_state,
-    pid_alive,
 )
 from vienna_daily.publish.log import PublishError
 

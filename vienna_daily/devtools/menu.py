@@ -6,8 +6,9 @@ Rules:
 - Every action prints the exact command before it runs and its exit code after.
 - Errors are shown in plain words; the traceback goes to data/output/logs/menu.log.
 - Heavy actions (ingest, facts, backup, restore, tests, update, rollback, migrations) hold
-  <work_dir>/menu-job.lock, so two menus never run two heavy jobs at once, and none starts
-  while a publish holds publish.lock. A lock whose process is gone is taken over (logged).
+  menu-job.lock (core/job_lock, in .git; also taken by ingest --scan and run_detached), so
+  no two heavy jobs run at once, and none starts while a publish holds publish.lock. A stale
+  lock (its job crashed) is reported; the "Clear a stale job lock" item removes it.
 - Risky actions need the exact word shown typed back (anything else: nothing runs);
   rollback --apply and migrate_db --apply also take a fresh store backup first.
 - Restore goes only into a NEW, empty folder, never into data/store.
@@ -19,7 +20,6 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
-import json
 import logging
 import os
 import re
@@ -33,11 +33,11 @@ from pathlib import Path
 from typing import Protocol
 
 from vienna_daily.core.config import PROJECT_ROOT
+from vienna_daily.core.job_lock import JobLock, JobLockError, lock_dir, pid_alive
 from vienna_daily.publish.lock import LOCK_NAME as PUBLISH_LOCK
-from vienna_daily.publish.lock import lock_state, pid_alive
+from vienna_daily.publish.lock import lock_state
 
 log = logging.getLogger("vienna_daily.devtools.menu")
-LOCK_NAME = "menu-job.lock"
 BACKUP_PREFIXES = ("store-files-", "db-")  # devtools/store_files, devtools/backup_db
 TAG = re.compile(r"^v\d+\.\d+\.\d+$")
 # Later stages: shown in group 6 only when `python -m <module>` exists. Each stage's own PR
@@ -71,6 +71,7 @@ class Context:
     root: Path
     python: str
     work_dir: Path
+    lock_dir: Path  # core/job_lock: the repository's .git folder (shared by worktrees)
     store_dir: Path
     backup_dir: Path | None
     log_file: Path
@@ -148,52 +149,16 @@ def ask_date(ctx: Context, default: date | None = None) -> str:
 
 
 @contextlib.contextmanager
-def job_lock(ctx: Context) -> Iterator[None]:
-    """One heavy job at a time (see the module docstring)."""
+def job_lock(ctx: Context, job: str) -> Iterator[None]:
+    """One heavy job at a time, shared with ingest and run_detached (core/job_lock)."""
     publish = lock_state(ctx.store_dir / PUBLISH_LOCK, ctx.alive)
     if publish.status != "free":
         raise MenuError(f"publish.lock is {publish.status} ({publish.detail}); doctor shows it.")
-    path = ctx.work_dir / LOCK_NAME
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # The lock appears with its content in one step (a hard link to a finished temp file), so
-    # another menu never sees it empty.
-    temp = path.with_name(f"{LOCK_NAME}.{ctx.pid}.tmp")
-    temp.write_text(json.dumps({"pid": ctx.pid}), encoding="utf-8")
     try:
-        if not _link(temp, path):
-            owner = _owner(path)
-            if owner is not None and ctx.alive(owner):
-                raise MenuError(
-                    f"Another menu is running a job (process {owner}); wait until it ends."
-                )
-            log.warning("Taking over %s from process %s, which is gone", path, owner)
-            if _owner(path) == owner:  # not replaced by another menu meanwhile
-                path.unlink(missing_ok=True)
-            if not _link(temp, path):
-                raise MenuError("Another menu has just started a job; wait until it ends.")
-    finally:
-        temp.unlink(missing_ok=True)
-    try:
-        yield
-    finally:
-        if _owner(path) == ctx.pid:
-            path.unlink(missing_ok=True)
-
-
-def _link(temp: Path, path: Path) -> bool:
-    try:
-        os.link(temp, path)
-    except FileExistsError:
-        return False
-    return True
-
-
-def _owner(path: Path) -> int | None:
-    try:
-        pid = json.loads(path.read_text(encoding="utf-8"))["pid"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    return pid if isinstance(pid, int) else None
+        with JobLock(ctx.lock_dir, f"menu: {job}", alive=ctx.alive, pid=ctx.pid):
+            yield
+    except JobLockError as exc:
+        raise MenuError(str(exc)) from None
 
 
 # --------------------------------------------------------------------------- actions
@@ -392,6 +357,20 @@ def maint_migrate_apply(ctx: Context) -> None:
         )
 
 
+def maint_clear_lock(ctx: Context) -> None:
+    status = ctx.py("-m", "vienna_daily.core.job_lock", "status")
+    if execute(ctx, status) == 0:
+        ctx.screen.say("The job lock is free: nothing to clear.")
+        return
+    if typed(
+        ctx,
+        "CLEAR",
+        "Clear the job lock ONLY if it is stale (its job crashed) and you checked what that job "
+        "left half done. A running job's lock is never cleared.",
+    ):
+        execute(ctx, ctx.py("-m", "vienna_daily.core.job_lock", "clear"))
+
+
 def shortcut_command(root: Path) -> list[str]:
     def quoted(value: object) -> str:  # a PowerShell single-quoted string
         return "'" + str(value).replace("'", "''") + "'"
@@ -453,6 +432,7 @@ def actions(ctx: Context) -> list[Action]:
             maint_migrate_apply,
             heavy=True,
         ),
+        Action("5 Maintenance", "Clear a stale job lock (after a crash)", maint_clear_lock),
         Action("5 Maintenance", "Create a desktop shortcut", maint_shortcut),
     ]
     for name, module in LATER_STAGES:
@@ -491,7 +471,7 @@ def perform(ctx: Context, item: Action) -> None:
     """Run one action; any error is shown in plain words and logged with its traceback."""
     try:
         if item.heavy:
-            with job_lock(ctx):
+            with job_lock(ctx, item.label):
                 item.handler(ctx)
         else:
             item.handler(ctx)
@@ -577,6 +557,7 @@ def build_context(screen: Screen | None = None) -> Context:
         root=root,
         python=sys.executable,
         work_dir=paths.work_dir,
+        lock_dir=lock_dir(root, paths.work_dir),
         store_dir=paths.store_dir,
         backup_dir=config.backup_dir,
         log_file=paths.output_dir / "logs" / "menu.log",
