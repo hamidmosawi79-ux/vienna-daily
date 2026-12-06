@@ -188,6 +188,6 @@ Baseline release and first rollback point: Stages 0–5. Nothing is published (`
 - **Stage 5:** the logged code version ignores `GIT_*` variables inherited from a git hook
   (it reported the wrong repository's commit; PR #3).
 
-[Unreleased]: https://github.com/hamidmosawi77-max/vienna-daily/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/hamidmosawi79-ux/vienna-daily/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/hamidmosawi79-ux/vienna-daily/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/hamidmosawi77-max/vienna-daily/releases/tag/v0.1.0
+[0.1.0]: https://github.com/hamidmosawi79-ux/vienna-daily/releases/tag/v0.1.0
