@@ -144,6 +144,10 @@ def test_source_change_during_scan_is_loud(
     err = capsys.readouterr().err
     assert "SOURCE FILES CHANGED DURING THE SCAN" in err
     assert "b_hlg4k.mov" in err
+    (path,) = (project["source"].parent / "data" / "work" / "runs").glob("ingest_*.json")
+    run = read_manifest(path)
+    assert run.status == "failed" and run.exit_code == 2  # what main() returned
+    assert run.error is not None and run.error.startswith("SourceChangedError")
 
 
 def test_source_check_runs_even_if_the_scan_fails(
@@ -521,3 +525,13 @@ def test_a_failed_scan_records_the_error(
 def test_list_writes_no_manifest(project: dict[str, Any], tmp_path: Path) -> None:
     assert cli.main(["--list"]) == 0
     assert _manifests(tmp_path) == []
+
+
+def test_a_manifest_that_cannot_be_written_is_a_clean_error(
+    project: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "data" / "work").mkdir(parents=True)
+    (tmp_path / "data" / "work" / "runs").write_text("not a folder", encoding="utf-8")
+    assert cli.main(["--scan"]) == 1
+    assert "error: RunManifestError: cannot create run manifest" in capsys.readouterr().err
+    assert project["probe_calls"] == []  # refused before the scan started

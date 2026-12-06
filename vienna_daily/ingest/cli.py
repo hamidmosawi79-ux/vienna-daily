@@ -38,7 +38,7 @@ from zoneinfo import ZoneInfo
 from vienna_daily.contracts import ClipRecord, FileRef
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
 from vienna_daily.core.media_tools import tool_version
-from vienna_daily.core.run_manifest import RunRecorder, code_version, file_ref
+from vienna_daily.core.run_manifest import RunManifestError, RunRecorder, code_version, file_ref
 from vienna_daily.ingest.errors import IngestError, SourceChangedError
 from vienna_daily.ingest.index import (
     INTERRUPTED_PROBE,
@@ -325,6 +325,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             databases={"clips.db": db_path},
             tools=("ffprobe", "ffmpeg") if args.proxies else ("ffprobe",),
             version_of=lambda name: tool_version(name),
+            exit_codes={SourceChangedError: 2},  # as below; any other error: 1
+            code=code,
         ) as run:
             print(f"Run manifest: {run.path}")
             exit_code = run_scan(
@@ -350,6 +352,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SourceChangedError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except (IngestError, ConfigError) as exc:
+    except (IngestError, ConfigError, RunManifestError) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

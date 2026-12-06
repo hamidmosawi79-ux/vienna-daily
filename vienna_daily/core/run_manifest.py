@@ -12,11 +12,13 @@ set: failures were allowed), "failed" (an
 exception; its message is recorded) or "interrupted" (Ctrl+C). A run that died outright
 leaves "running" behind. Exceptions are never swallowed. Each write goes to a temporary file
 first and then replaces the manifest, so a manifest is never half-written. A manifest file is
-created exclusively: two runs can never share one.
+created exclusively: two runs can never share one. A manifest that cannot be written is a
+RunManifestError (with the stage's own error, it is only logged: the stage's error wins).
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -32,7 +34,7 @@ from types import TracebackType
 from typing import Any, Self
 
 import vienna_daily
-from vienna_daily.contracts import CONTRACTS, validate
+from vienna_daily.contracts import CONTRACTS, ContractError, validate
 from vienna_daily.contracts.run import ConfigRef, FileRef, RunManifest, RunStatus
 from vienna_daily.core.config_schema import VERSION_KEY, read_yaml
 from vienna_daily.core.media_tools import ToolError, tool_version
@@ -85,7 +87,11 @@ def config_refs(config_dir: Path) -> dict[str, ConfigRef]:
             version = None  # the stage's own loader reports what is wrong
         refs[path.name] = ConfigRef(
             sha256=sha256(path),
-            config_version=version if isinstance(version, int) and version >= 0 else None,
+            config_version=(
+                version
+                if isinstance(version, int) and not isinstance(version, bool) and version >= 0
+                else None
+            ),
         )
     return refs
 
@@ -102,7 +108,7 @@ def database_version(path: Path) -> int | None:
     """PRAGMA user_version of a database, read only (None if it does not exist)."""
     if not path.is_file():
         return None
-    with sqlite3.connect(read_only_uri(path), uri=True) as conn:
+    with contextlib.closing(sqlite3.connect(read_only_uri(path), uri=True)) as conn:
         return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
 
@@ -140,6 +146,8 @@ class RunRecorder:
         tools: Iterable[str] = (),
         models: Mapping[str, Sequence[str]] | None = None,
         version_of: Callable[[str], str] = tool_version,
+        exit_codes: Mapping[type[BaseException], int] | None = None,
+        code: str | None = None,
     ) -> None:
         self.runs_dir = runs_dir
         self.clock = clock
@@ -149,6 +157,8 @@ class RunRecorder:
         self._summary: dict[str, int] = {}
         self.exit_code: int | None = None
         self.partial = False  # set by a stage that allowed failures but still exits 0
+        # The exit code the stage's main() returns for an exception (first match wins).
+        self._exit_codes = dict(exit_codes or {})
         started = clock()
         run_id = uuid.uuid4().hex
         self.path = runs_dir / manifest_name(stage, started, run_id)
@@ -162,7 +172,7 @@ class RunRecorder:
             "exit_code": None,
             "started_at": started.isoformat(),
             "finished_at": None,
-            "code": code_version(project_root),
+            "code": code or code_version(project_root),
             "package_version": vienna_daily.__version__,
             "python_version": platform.python_version(),
             "config_sha256": combined_sha256(refs),
@@ -195,12 +205,23 @@ class RunRecorder:
     # ------------------------------------------------------------------------- lifecycle
 
     def __enter__(self) -> Self:
-        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        """Write the "running" manifest. RunManifestError if that fails: the stage has not
+        started, so nothing else was changed."""
+        try:
+            self.runs_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:  # also FileExistsError: a file where the folder should be
+            raise RunManifestError(f"cannot create run manifest {self.path}: {exc}") from exc
         try:
             self.path.open("x", encoding="utf-8").close()  # exclusive: never share a file
         except FileExistsError as exc:
             raise RunManifestError(f"{self.path} already exists; it was not touched") from exc
-        self._write()
+        except OSError as exc:
+            raise RunManifestError(f"cannot create run manifest {self.path}: {exc}") from exc
+        try:
+            self._write()
+        except RunManifestError:
+            self.path.unlink(missing_ok=True)  # the empty file this run created
+            raise
         return self
 
     def __exit__(
@@ -215,21 +236,42 @@ class RunRecorder:
             status = "ok" if code == 0 and not self.partial else "partial"
         elif issubclass(kind, KeyboardInterrupt):
             code, status = 130, "interrupted"
+        elif isinstance(error, SystemExit) and not isinstance(error.code, str):
+            code = error.code or 0
+            status = "ok" if code == 0 else "failed"
         else:
-            code, status = (self.exit_code or 1), "failed"
+            code, status = self._code_for(kind), "failed"
             self._data["error"] = f"{kind.__name__}: {error}"
         self._data["status"] = status
         self._data["exit_code"] = code
         self._data["finished_at"] = self.clock().isoformat()
-        if kind is None:
-            self._write()
-            return
         try:
             self._write()
-        except Exception:  # the stage's own error must win; this one is only logged
-            log.exception("Could not record the end of the run in %s", self.path)
+        except RunManifestError as exc:
+            if kind is not None:  # the stage's own error must win; this one is only logged
+                log.error("Could not record the end of the run: %s", exc)
+                return
+            raise RunManifestError(
+                f"{exc}. The run itself finished (exit code {code}); only its manifest "
+                "is incomplete"
+            ) from exc
+
+    def _code_for(self, kind: type[BaseException]) -> int:
+        for known, code in self._exit_codes.items():
+            if issubclass(kind, known):
+                return code
+        return self.exit_code or 1
 
     def _write(self) -> None:
+        """Validate and write the manifest atomically; any failure is a RunManifestError."""
+        staging = self.path.with_name(self.path.name + STAGING_SUFFIX)
+        try:
+            self._write_to(staging)
+        except (OSError, sqlite3.Error, ContractError) as exc:
+            staging.unlink(missing_ok=True)
+            raise RunManifestError(f"cannot write run manifest {self.path}: {exc}") from exc
+
+    def _write_to(self, staging: Path) -> None:
         versions = {name: database_version(path) for name, path in self._databases.items()}
         data = {
             **self._data,
@@ -240,7 +282,6 @@ class RunRecorder:
         }
         manifest = validate(RunManifest, _plain(data), f"run manifest {self.path.name}")
         text = json.dumps(manifest.model_dump(mode="json"), indent=2, ensure_ascii=False)
-        staging = self.path.with_name(self.path.name + STAGING_SUFFIX)
         with staging.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(text + "\n")
             handle.flush()

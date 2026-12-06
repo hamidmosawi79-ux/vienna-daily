@@ -134,8 +134,81 @@ def test_the_stage_error_wins_over_a_manifest_error(
 
 
 def test_a_manifest_error_after_a_clean_run_is_raised(tmp_path: Path) -> None:
-    with pytest.raises(ContractError, match="stage"), recorder(tmp_path) as run:
+    with (
+        pytest.raises(RunManifestError, match=r"finished \(exit code 0\); only its manifest"),
+        recorder(tmp_path) as run,
+    ):
         run._data["stage"] = "Not A Stage"
+    assert read_manifest(run.path).status == "running"  # the old one is kept, not half-written
+    assert not list(run.path.parent.glob("*.incomplete"))
+
+
+def test_a_failed_first_write_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full)
+    run = recorder(tmp_path)
+    with pytest.raises(RunManifestError, match="No space left"):
+        run.__enter__()
+    assert list((tmp_path / "runs").iterdir()) == []
+
+
+def test_a_runs_folder_that_cannot_be_made_is_a_manifest_error(tmp_path: Path) -> None:
+    (tmp_path / "runs").write_text("a file, not a folder", encoding="utf-8")
+    with pytest.raises(RunManifestError, match="cannot create run manifest"):
+        recorder(tmp_path).__enter__()
+
+
+def test_a_manifest_file_that_cannot_be_created_is_a_manifest_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def denied(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        raise PermissionError(13, "Access is denied")
+
+    run = recorder(tmp_path)
+    monkeypatch.setattr(Path, "open", denied)
+    with pytest.raises(RunManifestError, match=r"cannot create run manifest.*Access is denied"):
+        run.__enter__()
+
+
+def test_a_corrupt_database_is_a_manifest_error(tmp_path: Path) -> None:
+    db = tmp_path / "clips.db"
+    db.write_bytes(b"not a database" * 100)
+    with pytest.raises(RunManifestError, match="not a database"):
+        recorder(tmp_path, databases={"clips.db": db}).__enter__()
+
+
+class StageError(Exception):
+    pass
+
+
+def test_exceptions_map_to_the_stage_exit_codes(tmp_path: Path) -> None:
+    with pytest.raises(StageError), recorder(tmp_path, exit_codes={StageError: 2}) as run:
+        raise StageError("source changed")
+    manifest = read_manifest(run.path)
+    assert manifest.status == "failed" and manifest.exit_code == 2
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "exit_code"),
+    [(0, "ok", 0), (None, "ok", 0), (3, "failed", 3), ("bye", "failed", 1)],
+)
+def test_system_exit_keeps_its_code(
+    tmp_path: Path, code: int | str | None, status: str, exit_code: int
+) -> None:
+    with pytest.raises(SystemExit), recorder(tmp_path) as run:
+        raise SystemExit(code)
+    manifest = read_manifest(run.path)
+    assert manifest.status == status and manifest.exit_code == exit_code
+
+
+def test_a_given_code_version_is_used(tmp_path: Path) -> None:
+    with recorder(tmp_path, code="abc123") as run:
+        pass
+    assert read_manifest(run.path).code == "abc123"
 
 
 def test_a_manifest_file_is_never_shared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -161,9 +234,11 @@ def test_config_refs(tmp_path: Path) -> None:
     config = make_project(tmp_path) / "config"
     (config / "broken.yaml").write_text("a: [", encoding="utf-8")
     (config / "negative.yaml").write_text("config_version: -1\n", encoding="utf-8")
+    (config / "boolean.yaml").write_text("config_version: true\n", encoding="utf-8")
     refs = config_refs(config)
     assert refs["broken.yaml"].config_version is None
     assert refs["negative.yaml"].config_version is None
+    assert refs["boolean.yaml"].config_version is None
     before = combined_sha256(refs)
     (config / "flags.yaml").write_text("flags: {}\n", encoding="utf-8")
     assert combined_sha256(config_refs(config)) != before
