@@ -70,6 +70,7 @@ def test_the_first_matching_rule_wins_case_insensitive() -> None:
         ("variety.max_same_clip_in_a_row", 0, "max_same_clip_in_a_row"),
         ("usable_area", [{"pattern": "x*", "bottom": 0.5}], "usable_area"),
         ("usable_area", [{"pattern": "x*", "bottm": 0.2}], "bottm"),  # typo: refused
+        ("usable_area", [{"pattern": "raw/DJI_*", "bottom": 0.2}], "pattern"),  # no folders
         ("surprise", 1, "surprise"),
     ],
 )

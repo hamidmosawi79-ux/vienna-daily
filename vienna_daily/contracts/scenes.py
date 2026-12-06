@@ -10,9 +10,13 @@ resolution (the source's rotation already applied, as ffmpeg's autorotate shows 
 seconds from the start of the source's video stream. Render reads the SOURCE file (never the
 proxy) and checks its fingerprint first.
 
-Upscale = output size / crop size. 16:9 never upscales (<= 1.0, enforced here); 9:16 may up to
-scenes.yaml crop.max_upscale_9x16 (checked by the planner; capped at MAX_UPSCALE here). Every
-crop above 1.0 is visible as its `upscale` and is flagged on the contact sheet.
+Upscale = output height / crop height (crops have the output's aspect ratio, within
+ASPECT_TOLERANCE, so this is also the width factor). The plan checks every stored `upscale`
+against the profile it feeds; render recomputes it and does not trust the stored value. 16:9
+never upscales (<= 1.0, enforced here); 9:16 may, up to scenes.yaml crop.max_upscale_9x16
+(checked by the planner; capped at MAX_UPSCALE here). Every crop above 1.0 is flagged on the
+contact sheet. All horizontal profiles share one output size, and so do all vertical ones
+(one crop and one upscale per orientation).
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ from vienna_daily.contracts.render import PROFILE_NAME
 from vienna_daily.contracts.run import SHA256
 
 MAX_UPSCALE = 2.0  # sanity cap; the configured limit is far lower
+ASPECT_TOLERANCE = 0.01  # crop aspect vs output aspect (relative)
+UPSCALE_TOLERANCE = 1e-3
 SHOT_ID = r"^s[0-9]{3}$"
 
 
@@ -71,6 +77,19 @@ class PlanClip(Contract):
     unused_seconds: float = Field(ge=0)  # footage still unused after this plan (look-back)
     notes: tuple[str, ...] = ()  # e.g. "no usable-area rule", "1080p: 16:9 only"
 
+    @model_validator(mode="after")
+    def _upright(self) -> Self:
+        turned = self.info.rotation % 180 == 90
+        expected = (
+            (self.info.height, self.info.width) if turned else (self.info.width, self.info.height)
+        )
+        if (self.upright_width, self.upright_height) != expected:
+            raise ValueError(
+                f"clip {self.path}: upright size {self.upright_width}x{self.upright_height} does "
+                f"not match {self.info.width}x{self.info.height} rotated {self.info.rotation}"
+            )
+        return self
+
 
 class CropWindow(Contract):
     CONTRACT: ClassVar[str] = "crop_window"
@@ -80,7 +99,7 @@ class CropWindow(Contract):
     y: int = Field(ge=0)
     width: int = Field(gt=0)
     height: int = Field(gt=0)
-    upscale: float = Field(gt=0, le=MAX_UPSCALE)  # output height / crop height
+    upscale: float = Field(gt=0, le=MAX_UPSCALE)  # output height / crop height (see above)
 
 
 class ShotScores(Contract):
@@ -133,8 +152,12 @@ class ProfilePick(Contract):
 
     width: int = Field(gt=0)  # the profile's output size (from config/render.yaml)
     height: int = Field(gt=0)
-    shots: tuple[str, ...]
-    seconds: float = Field(ge=0)
+    shots: tuple[str, ...] = Field(min_length=1)
+    seconds: float = Field(gt=0)
+
+    @property
+    def vertical(self) -> bool:
+        return self.height > self.width
 
 
 class ShotPlan(Contract):
@@ -166,8 +189,8 @@ class ShotPlan(Contract):
             clip = clips.get(shot.clip)
             if clip is None:
                 raise ValueError(f"shot {shot.id}: clip {shot.clip} is not in clips")
-            if shot.end > clip.info.duration + 0.5:
-                raise ValueError(f"shot {shot.id}: ends after its clip")
+            if shot.end > clip.info.duration + 0.5 or shot.start >= clip.info.duration:
+                raise ValueError(f"shot {shot.id}: is not inside its clip")
             area = clip.usable_area.box(clip.upright_width, clip.upright_height)
             for name, crop in (("16:9", shot.crop_16x9), ("9:16", shot.crop_9x16)):
                 if crop is not None and not _inside(crop, area):
@@ -176,19 +199,33 @@ class ShotPlan(Contract):
             if unknown:
                 raise ValueError(f"shot {shot.id}: unknown profiles {sorted(unknown)}")
         by_id = {shot.id: shot for shot in self.shots}
+        sizes: dict[bool, tuple[int, int]] = {}
         for name, pick in self.profiles.items():
             if not _is_name(name):
                 raise ValueError(f"profile name {name!r} is not valid")
+            if sizes.setdefault(pick.vertical, (pick.width, pick.height)) != (
+                pick.width,
+                pick.height,
+            ):
+                raise ValueError(
+                    f"profile {name}: another profile of its orientation has another size"
+                )
+            if len(set(pick.shots)) != len(pick.shots):
+                raise ValueError(f"profile {name}: a shot is listed twice")
             missing = [sid for sid in pick.shots if sid not in by_id]
             if missing:
                 raise ValueError(f"profile {name}: unknown shots {missing}")
-            if any(name not in by_id[sid].profiles for sid in pick.shots):
-                raise ValueError(f"profile {name}: a shot does not list the profile")
             if abs(sum(by_id[sid].seconds for sid in pick.shots) - pick.seconds) > 0.01:
                 raise ValueError(f"profile {name}: seconds is not the sum of its shots")
-            vertical = pick.height > pick.width
-            if vertical and any(by_id[sid].crop_9x16 is None for sid in pick.shots):
-                raise ValueError(f"profile {name}: a shot has no 9:16 crop")
+            for sid in pick.shots:
+                _check_crop(name, pick, by_id[sid])
+        for shot in self.shots:
+            using = {name for name, pick in self.profiles.items() if shot.id in pick.shots}
+            if set(shot.profiles) != using or len(set(shot.profiles)) != len(shot.profiles):
+                raise ValueError(
+                    f"shot {shot.id}: profiles {list(shot.profiles)} do not match the picks "
+                    f"that use it {sorted(using)}"
+                )
         return self
 
 
@@ -203,6 +240,24 @@ class ShotPlanDecision(Contract):
     decision: Literal["approved", "rejected"]
     decided_at: str = Field(min_length=1)
     note: str = ""
+
+
+def _check_crop(name: str, pick: ProfilePick, shot: Shot) -> None:
+    """The crop this profile uses has its aspect ratio and the stated upscale."""
+    crop = shot.crop_9x16 if pick.vertical else shot.crop_16x9
+    if crop is None:
+        raise ValueError(f"profile {name}: shot {shot.id} has no 9:16 crop")
+    aspect, wanted = crop.width / crop.height, pick.width / pick.height
+    if abs(aspect / wanted - 1) > ASPECT_TOLERANCE:
+        raise ValueError(
+            f"profile {name}: shot {shot.id} crop {crop.width}x{crop.height} is not "
+            f"{pick.width}:{pick.height}"
+        )
+    factor = pick.height / crop.height
+    if abs(factor - crop.upscale) > UPSCALE_TOLERANCE:
+        raise ValueError(
+            f"profile {name}: shot {shot.id} upscale {crop.upscale} is really {factor:.4f}"
+        )
 
 
 def _inside(crop: CropWindow, area: tuple[int, int, int, int]) -> bool:

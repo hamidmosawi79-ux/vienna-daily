@@ -105,13 +105,23 @@ def change(path: str, value: Any) -> dict[str, Any]:
         ("shots.0.crop_9x16.y", 10, "9:16 crop is outside the usable area"),  # into the dashboard
         ("shots.0.crop_9x16.x", 3000, "9:16 crop is outside"),
         ("shots.0.end", 5.0, "is not after start"),
-        ("shots.0.end", 1600.0, "ends after its clip"),
+        ("shots.0.end", 1600.0, "is not inside its clip"),
+        ("shots.0.start", 1535.9, "is not after start|is not inside"),
         ("shots.0.clip", "D:/raw/other.MP4", "is not in clips"),
         ("shots.1.id", "s001", "used twice"),
         ("shots.1.profiles", ["long_16x9", "square"], "unknown profiles"),
         ("profiles.long_16x9.seconds", 13.0, "not the sum"),
         ("profiles.long_16x9.shots", ["s001", "s009"], "unknown shots"),
-        ("profiles.vertical_9x16.shots", ["s001", "s002"], "does not list the profile"),
+        ("shots.1.profiles", ["long_16x9", "vertical_9x16"], "do not match the picks"),
+        ("shots.0.profiles", ["long_16x9"], "do not match the picks"),
+        ("profiles.long_16x9.shots", ["s001", "s001"], "listed twice"),
+        ("profiles.vertical_9x16.shots", [], "shots"),
+        # the stored upscale must be what the profile really needs (1080 / 1534 = 0.704)
+        ("shots.0.crop_16x9.upscale", 1.0, "is really 0.7040"),
+        ("shots.0.crop_9x16.upscale", 1.1, "is really 1.2516"),
+        ("shots.0.crop_16x9.height", 1000, "is not 1920:1080"),  # wrong aspect: would stretch
+        ("shots.0.crop_9x16.width", 1080, "is not 1080:1920"),
+        ("clips.0.upright_width", 2160, "does not match 3840x2160 rotated -180"),
         ("shots.0.crop_9x16.upscale", 2.5, "crop_9x16"),
         ("shots.0.id", "shot1", "id"),
         ("date", "2026-02-30", "date"),
@@ -164,3 +174,24 @@ def test_an_old_plan_without_a_version_is_upgraded_and_a_decision_validates() ->
     assert decision.note == ""
     with pytest.raises(ContractError, match="decision"):
         validate(ShotPlanDecision, {**decision.model_dump(), "decision": "maybe"}, "decision")
+
+
+def test_a_90_degree_clip_has_its_upright_size_turned() -> None:
+    data = plan()
+    data["clips"][0]["info"]["rotation"] = 90
+    with pytest.raises(ContractError, match="does not match"):
+        validate(ShotPlan, data, "plan")
+    data["clips"][0]["upright_width"], data["clips"][0]["upright_height"] = 2160, 3840
+    data["clips"][0]["usable_area"]["bottom"] = 0
+    with pytest.raises(ContractError, match="outside the usable area"):
+        validate(ShotPlan, data, "plan")  # the old crops no longer fit this frame: refused
+
+
+def test_profiles_of_one_orientation_share_one_size() -> None:
+    data = plan()
+    data["profiles"]["preview_16x9"] = {
+        "width": 1280, "height": 720, "shots": ["s002"], "seconds": 6.0
+    }  # fmt: skip
+    data["shots"][1]["profiles"] = ["long_16x9", "preview_16x9"]
+    with pytest.raises(ContractError, match="another size"):
+        validate(ShotPlan, data, "plan")

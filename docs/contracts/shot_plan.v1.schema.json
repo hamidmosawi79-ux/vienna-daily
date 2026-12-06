@@ -183,7 +183,7 @@
           "type": "integer"
         },
         "seconds": {
-          "minimum": 0,
+          "exclusiveMinimum": 0,
           "title": "Seconds",
           "type": "number"
         },
@@ -191,6 +191,7 @@
           "items": {
             "type": "string"
           },
+          "minItems": 1,
           "title": "Shots",
           "type": "array"
         },

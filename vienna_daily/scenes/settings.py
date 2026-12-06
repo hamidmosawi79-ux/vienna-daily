@@ -68,7 +68,7 @@ class Crop(_Strict):
 
 
 class UsableRule(_Strict):
-    pattern: str = Field(min_length=1)
+    pattern: str = Field(min_length=1, pattern=r"^[^/\\]+$")  # a file name, no folders
     top: float = Field(default=0.0, ge=0, lt=0.5)
     bottom: float = Field(default=0.0, ge=0, lt=0.5)
     left: float = Field(default=0.0, ge=0, lt=0.5)
