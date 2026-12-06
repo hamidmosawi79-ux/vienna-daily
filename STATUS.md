@@ -280,7 +280,10 @@ their own git worktree and log the commit SHA.
 
 ## Next
 - Stage 6 (plan approved 2026-12-06): 6a done (PR #23); launcher menu (#24-#26); 6b done
-  (this PR: scenes/analysis.py, candidates + raw measures from the proxies, cache in
-  <work_dir>/scenes keyed by versions; not yet run on the real proxies: that is 6e); then 6c (faces + 9:16 crop), 6d (selection + plan writer + CLI), 6e
+  (#27: scenes/analysis.py, candidates + raw measures from the proxies, cache in
+  <work_dir>/scenes keyed by versions); 6c done (this PR: scenes/framing.py, YuNet faces and
+  an edge/motion energy profile per sample (cache v2), face penalty 0.02 -> 0.08 = excluded,
+  16:9 window never upscaled, 9:16 window up to 1.26x and flagged, both inside the usable
+  area; not yet run on the real proxies: that is 6e); then 6d (selection + plan writer + CLI), 6e
   (contact sheet, approve/reject, backup, real plan + a 10 s 9:16 upscale test) -> stop for
   the lead's review.

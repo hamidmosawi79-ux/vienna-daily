@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 6c: `scenes/framing.py`, the face penalty and the crop windows of a candidate.
+  YuNet looks for faces in every sampled frame (usable area only); the largest face's share
+  decides: up to 0.02 no penalty, from 0.08 the shot is excluded, a linear penalty between.
+  Crop windows are in upright source pixels inside the usable area, fixed per shot, placed
+  where the candidate's edges and motion are (a 64-column energy profile per sample): 16:9
+  never upscales (a usable area under 1080 rows is excluded), 9:16 may upscale up to
+  `crop.max_upscale_9x16` (1.26) and keeps its factor for the flag; 1080p sources are 16:9
+  only. The analysis now samples colour frames (still converted before the crop); cache
+  layout 2 and ANALYSIS_VERSION 2 (old cache entries are rebuilt).
 - Stage 6b: `scenes/analysis.py`, shot candidates (scene cuts, plus 6 s windows every 2 s
   in long runs; nothing crosses a cut) and raw measures from the 540p proxies, inside the
   usable area: sharpness, brightness, clipped share and motion at 2 fps, and EBU R128

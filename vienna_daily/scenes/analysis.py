@@ -54,10 +54,12 @@ from pydantic import BaseModel, ConfigDict
 from vienna_daily.contracts.clip import ClipRecord
 from vienna_daily.contracts.scenes import UsableArea
 from vienna_daily.core.media_tools import Runner, find_tool, tool_version
-from vienna_daily.scenes.faces import versions
-from vienna_daily.scenes.settings import Analysis, Scoring
+from vienna_daily.scenes.faces import create_detector, face_boxes, versions
+from vienna_daily.scenes.settings import Analysis, Faces, Scoring
 
-CACHE_VERSION = 1  # the layout of the cache file
+CACHE_VERSION = 2  # the layout of the cache file (2: energy profiles and faces)
+PROFILE_BINS = 64  # columns of the horizontal energy profile (where the crop goes)
+MOTION_WEIGHT = 1.0  # motion's share of the energy profile, next to edges
 SHARP_FULL = 400.0  # Laplacian variance at 540p that counts as fully sharp
 BRIGHT_BEST = 0.45  # mean luma (0..1) that scores 1
 CLIP_LOW, CLIP_HIGH = 8, 247  # 8-bit luma at or beyond these counts as crushed / blown
@@ -92,6 +94,11 @@ class ClipMeasures(BaseModel):
     box: tuple[int, int, int, int]  # the usable area in proxy pixels (x, y, w, h)
     # (time, sharpness, brightness, clipped share, motion); motion of the first sample is 0
     samples: list[tuple[float, float, float, float, float]]
+    # per sample: where the edges and the motion are across the usable width (PROFILE_BINS
+    # values summing to 1), and the faces found (x, y, w, h as fractions of the usable area)
+    energy: list[list[float]]
+    faces: list[list[tuple[float, float, float, float]]]
+    face_confidence: float | None  # the detector's threshold; None: faces were not looked for
     cuts: list[float]
     loudness: list[tuple[float, float]] | None  # (time, momentary LUFS); None: no audio
 
@@ -113,7 +120,12 @@ class Tools:
 
 
 def cache_key(
-    clip: ClipRecord, proxy: Path, analysis: Analysis, usable: UsableArea, tools: Tools
+    clip: ClipRecord,
+    proxy: Path,
+    analysis: Analysis,
+    usable: UsableArea,
+    tools: Tools,
+    faces: Faces | None = None,
 ) -> str:
     """Everything the raw measures depend on."""
     stat = proxy.stat()
@@ -125,6 +137,8 @@ def cache_key(
         "proxy": [proxy.name, stat.st_size, stat.st_mtime_ns],
         "ffmpeg": tools.version,  # scene scores and loudness may change between versions
         "clipped": [CLIP_LOW, CLIP_HIGH],
+        "energy": [PROFILE_BINS, MOTION_WEIGHT],
+        "face_confidence": None if faces is None else faces.min_confidence,
         "sample_fps": analysis.sample_fps,
         "scene_threshold": analysis.scene_threshold,
         "usable": usable.model_dump(mode="json"),
@@ -221,18 +235,18 @@ def loudness(proxy: Path, tools: Tools) -> list[tuple[float, float]]:
 def sampled_frames(
     proxy: Path, fps: float, box: tuple[int, int, int, int], tools: Tools
 ) -> Generator[np.ndarray, None, None]:
-    """Gray frames of the usable area, `fps` per second, streamed (never all in memory).
-    The frames become gray BEFORE the crop: cropping yuv420 to an odd size silently rounds it
+    """BGR frames of the usable area, `fps` per second, streamed (never all in memory).
+    The frames become BGR BEFORE the crop: cropping yuv420 to an odd size silently rounds it
     to an even one (found in testing: a 383-row crop gave 382 rows)."""
     _, _, w, h = box
-    size = w * h
+    size = w * h * 3
     # ffmpeg's messages go to a temp file, not a pipe: a pipe nobody reads while the frames
     # are read fills up on a damaged proxy and blocks ffmpeg (and so this loop) for ever.
     with tempfile.TemporaryFile() as errors:
         process = tools.popen(
             [tools.ffmpeg, "-v", "error", "-nostdin", "-i", str(proxy), "-map", "0:v:0", "-an",
-             "-vf", f"setpts=PTS-STARTPTS,fps={fps},format=gray,{_crop(box)}",
-             "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+             "-vf", f"setpts=PTS-STARTPTS,fps={fps},format=bgr24,{_crop(box)}",
+             "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
             stdout=subprocess.PIPE, stderr=errors,
         )  # fmt: skip
         timed_out = threading.Event()
@@ -252,7 +266,7 @@ def sampled_frames(
                 if len(data) < size:
                     left_over = len(data)
                     break
-                yield np.frombuffer(data, np.uint8).reshape(h, w)
+                yield np.frombuffer(data, np.uint8).reshape(h, w, 3)
             finished = True
         finally:
             timer.cancel()
@@ -278,23 +292,60 @@ def _last_line(data: bytes | str) -> str:
 # ------------------------------------------------------------------------------ measures
 
 
-def measure(
-    frames: Iterable[np.ndarray], fps: float
-) -> list[tuple[float, float, float, float, float]]:
-    """(time, sharpness, brightness, clipped share, motion) per sampled gray frame."""
-    found = []
+Detect = Callable[[np.ndarray], list[tuple[float, float, float, float]]]  # BGR -> boxes
+
+
+@dataclass(frozen=True)
+class Measured:
+    samples: list[tuple[float, float, float, float, float]]
+    energy: list[list[float]]
+    faces: list[list[tuple[float, float, float, float]]]
+
+
+def energy_profile(gray: np.ndarray, diff: np.ndarray | None) -> list[float]:
+    """Where the edges (and the motion) are across the width: PROFILE_BINS values, sum 1."""
+    edges = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0)) + np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1))
+    energy = edges / (float(edges.mean()) + 1e-6)
+    if diff is not None:
+        moving = diff.astype(np.float32)
+        energy += MOTION_WEIGHT * moving / (float(moving.mean()) + 1e-6)
+    columns = energy.sum(axis=0, dtype=np.float64).reshape(1, -1)
+    bins = cv2.resize(columns, (PROFILE_BINS, 1), interpolation=cv2.INTER_AREA).ravel()
+    total = float(bins.sum())
+    if total <= 0:
+        return [round(1 / PROFILE_BINS, 5)] * PROFILE_BINS
+    return [round(float(v) / total, 5) for v in bins]
+
+
+def measure(frames: Iterable[np.ndarray], fps: float, detect: Detect | None = None) -> Measured:
+    """Per sampled frame (BGR, or gray in tests): (time, sharpness, brightness, clipped
+    share, motion), the energy profile and the faces (fractions of the frame)."""
+    samples, energy, faces = [], [], []
     previous: np.ndarray | None = None
     for index, frame in enumerate(frames):
-        sharpness = float(cv2.Laplacian(frame, cv2.CV_64F).var())
-        brightness = float(frame.mean()) / 255.0
-        clipped = float(np.count_nonzero((frame <= CLIP_LOW) | (frame >= CLIP_HIGH))) / frame.size
-        motion = 0.0
-        if previous is not None:
-            diff = cv2.absdiff(frame, previous)
-            motion = float(diff.mean()) / 255.0
-        found.append((round(index / fps, 3), sharpness, brightness, clipped, motion))
-        previous = frame
-    return found
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        brightness = float(gray.mean()) / 255.0
+        clipped = float(np.count_nonzero((gray <= CLIP_LOW) | (gray >= CLIP_HIGH))) / gray.size
+        diff = None if previous is None else cv2.absdiff(gray, previous)
+        motion = 0.0 if diff is None else float(diff.mean()) / 255.0
+        samples.append((round(index / fps, 3), sharpness, brightness, clipped, motion))
+        energy.append(energy_profile(gray, diff))
+        height, width = gray.shape
+        found = detect(frame) if detect is not None and frame.ndim == 3 else []
+        faces.append(
+            [
+                (
+                    round(x / width, 4),
+                    round(y / height, 4),
+                    round(w / width, 4),
+                    round(h / height, 4),
+                )
+                for x, y, w, h in found
+            ]
+        )
+        previous = gray
+    return Measured(samples, energy, faces)
 
 
 def analyse(
@@ -303,8 +354,10 @@ def analyse(
     usable: UsableArea,
     cache_dir: Path,
     tools: Tools,
+    faces: Faces | None = None,
 ) -> ClipMeasures:
-    """The clip's raw measures, from the cache when it is still valid."""
+    """The clip's raw measures, from the cache when it is still valid. With `faces`, YuNet
+    looks for faces in every sampled frame (the planner always passes it)."""
     if clip.status != "ok" or clip.info is None:
         raise AnalysisError(f"{clip.name} is not a usable clip (status {clip.status})")
     if clip.proxy_status != "ok" or not clip.proxy_path:
@@ -312,7 +365,7 @@ def analyse(
     proxy = Path(clip.proxy_path)
     if not proxy.is_file():
         raise AnalysisError(f"the proxy of {clip.name} is missing: {proxy}")
-    key = cache_key(clip, proxy, analysis, usable, tools)
+    key = cache_key(clip, proxy, analysis, usable, tools, faces)
     cached = load_cached(cache_dir, clip, key)
     if cached is not None:
         return cached
@@ -320,6 +373,16 @@ def analyse(
     box = usable.box(width, height)
     if box[2] < 16 or box[3] < 16:
         raise AnalysisError(f"the usable area of {clip.name} is too small: {box}")
+    detect: Detect | None = None
+    if faces is not None:
+        detector = create_detector(box[2], box[3], faces.min_confidence)
+
+        def detect(frame: np.ndarray) -> list[tuple[float, float, float, float]]:
+            return face_boxes(detector, frame)
+
+    measured = measure(
+        sampled_frames(proxy, analysis.sample_fps, box, tools), analysis.sample_fps, detect
+    )
     measures = ClipMeasures(
         key=key,
         clip=clip.path,
@@ -328,9 +391,10 @@ def analyse(
         duration=clip.info.duration,
         sample_fps=analysis.sample_fps,
         box=box,
-        samples=measure(
-            sampled_frames(proxy, analysis.sample_fps, box, tools), analysis.sample_fps
-        ),
+        samples=measured.samples,
+        energy=measured.energy,
+        faces=measured.faces,
+        face_confidence=None if faces is None else faces.min_confidence,
         cuts=scene_cuts(proxy, analysis.scene_threshold, box, tools),
         loudness=loudness(proxy, tools) if clip.info.has_audio else None,
     )
@@ -409,6 +473,8 @@ class Candidate:
     brightness_score: float
     motion_score: float
     audio_lufs: float | None
+    face_share: float = 0.0  # the largest face seen, as a share of the usable area
+    energy: tuple[float, ...] = ()  # the mean energy profile over the candidate's samples
 
     def total(self, scoring: Scoring, face_penalty: float = 0.0) -> float:
         """Weighted mean of the part scores minus the weighted face penalty."""
@@ -428,9 +494,12 @@ def candidates(measures: ClipMeasures, analysis: Analysis) -> list[Candidate]:
     found = []
     for start, end in windows(measures.duration, measures.cuts, analysis):
         # Motion needs a previous sample inside the window: the first one compares across.
-        inside = [s for s in measures.samples if start <= s[0] < end]
+        rows = [i for i, s in enumerate(measures.samples) if start <= s[0] < end]
+        inside = [measures.samples[i] for i in rows]
         if len(inside) < 2:
             continue
+        face_share = max((w * h for i in rows for _, _, w, h in measures.faces[i]), default=0.0)
+        profiles = np.array([measures.energy[i] for i in rows], dtype=np.float64)
         sharp = median(s[1] for s in inside)
         bright = median(s[2] for s in inside)
         clipped = median(s[3] for s in inside)
@@ -448,6 +517,8 @@ def candidates(measures: ClipMeasures, analysis: Analysis) -> list[Candidate]:
                 brightness_score=round(brightness_score(bright, clipped), 4),
                 motion_score=round(motion_score(motion), 4),
                 audio_lufs=shot_loudness(measures.loudness, start, end),
+                face_share=round(face_share, 4),
+                energy=tuple(round(float(v), 5) for v in profiles.mean(axis=0)),
             )
         )
     return found
