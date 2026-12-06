@@ -101,6 +101,7 @@ def backup_files(
         (staging / SUMS_FILE).write_text(
             "".join(f"{digest}  {name}\n" for name, digest in sorted(sums.items())),
             encoding="utf-8",
+            newline="\n",  # LF only, on Windows too: plain `sha256sum -c` works
         )
         staging.rename(folder)
     except (OSError, SafeFilesError) as exc:

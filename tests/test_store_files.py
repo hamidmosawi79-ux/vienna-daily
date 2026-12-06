@@ -32,7 +32,7 @@ def test_backup_then_restore_drill(tmp_path: Path) -> None:
         "runs/daily_fact/daily_fact_20261206T090000_aaaaaaaa.json",
         "content/2026-12-02_daily_fact.json",
     }
-    assert (made.folder / SUMS_FILE).is_file()
+    assert b"\r" not in (made.folder / SUMS_FILE).read_bytes()  # LF only
     # Drill: restore into a new folder; every file comes back identical.
     copy = tmp_path / "restored"
     result = restore(made.folder, copy)
@@ -130,3 +130,14 @@ def test_restore_never_writes_through_a_link_out_of_dest(tmp_path: Path) -> None
     with pytest.raises(StoreFilesError, match="would leave"):
         restore(made.folder, dest)
     assert list(outside.iterdir()) == []
+
+
+def test_a_crlf_sums_file_from_older_backups_still_verifies(tmp_path: Path) -> None:
+    # Backups made before SHA256SUMS was LF-only (e.g. store-files-20261206-094828) have
+    # CRLF line ends; they must still read, verify and restore.
+    made = backup(make_store(tmp_path / "project"), tmp_path / "backups")
+    sums_file = made.folder / SUMS_FILE
+    sums_file.write_bytes(sums_file.read_bytes().replace(b"\n", b"\r\n"))
+    assert read_sums(made.folder) == made.sums
+    result = restore(made.folder, tmp_path / "restored")
+    assert sorted(result.copied) == sorted(made.sums)

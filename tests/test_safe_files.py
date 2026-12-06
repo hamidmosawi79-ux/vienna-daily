@@ -55,7 +55,9 @@ def test_backup_copies_and_records_checksums(tree: dict[str, Path]) -> None:
     copy = backup.folder / "data" / "work" / "content.db"
     assert copy.read_bytes() == db.read_bytes()
     assert backup.sums == {"data/work/content.db": sha256(db)}
-    assert (backup.folder / SUMS_FILE).read_text() == f"{sha256(db)}  data/work/content.db\n"
+    # Byte-exact: LF only, even on Windows, so a plain `sha256sum -c` reads it.
+    expected = f"{sha256(db)}  data/work/content.db\n".encode()
+    assert (backup.folder / SUMS_FILE).read_bytes() == expected
     assert not (tree["out"] / f"t-{STAMP}{STAGING_SUFFIX}").exists()
 
 
