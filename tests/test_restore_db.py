@@ -11,7 +11,7 @@ import pytest
 
 from vienna_daily.content.store import DATABASE as CONTENT_DB
 from vienna_daily.core.migrations import migrate, table_checksums
-from vienna_daily.core.safe_files import SafeFilesError
+from vienna_daily.core.safe_files import SafeFilesError, sha256
 from vienna_daily.devtools import restore_db
 
 CLOCK = lambda: datetime(2026, 12, 2, 16, 0, 0)  # noqa: E731 - a fixed clock for names
@@ -118,6 +118,15 @@ def test_a_backup_needs_its_checksum_file(migrated: tuple[Path, Path], tmp_path:
     sums.unlink()
     with pytest.raises(restore_db.RestoreError, match="not a verified backup"):
         restore_db.restore(backup, tmp_path / "r.db")
+
+
+def test_a_crlf_checksum_file_still_verifies(migrated: tuple[Path, Path]) -> None:
+    # Older backups may have CRLF line ends in SHA256SUMS; the digest must still match.
+    backup = migrated[0]
+    sums = backup.parent / "SHA256SUMS"
+    sums.write_bytes(sums.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    assert b"\r\n" in sums.read_bytes()
+    assert restore_db.expected_sum(backup) == sha256(backup)
 
 
 def test_missing_inputs_are_refused(migrated: tuple[Path, Path], tmp_path: Path) -> None:
