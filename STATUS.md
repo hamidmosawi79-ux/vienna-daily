@@ -178,6 +178,11 @@ their own git worktree and log the commit SHA.
   unless set to true, only flags known in code (core/flags.py FLAGS) are allowed, and doctor
   lists the flags that are on. The real-publish switch is now the flag `real_publish`;
   config/publish.yaml is gone (it held only that switch). dry_run stays in settings.yaml.
+- Strict YAML for every config file (2026-12-06): the flags.yaml reader (StrictLoader in
+  core/config_schema.py) now reads settings, ingest, content, topics, plugins, render, brand
+  and flags. Only the words true / false are booleans; yes / no / on / off / y / n / True ...
+  are refused with the file, line and key named (`dry_run: off` was read as false = real
+  publishing). A key given twice is refused. The committed config files read exactly as before.
 - Repo moved (2026-12-05): primary repo github.com/hamidmosawi79-ux/vienna-daily (every
   branch and the v0.1.0 tag, SHAs verified). The old repo hamidmosawi77-max/vienna-daily is
   kept read-only (remote old-origin; PRs #1-#14 stay there) until the lead archives it.

@@ -125,7 +125,10 @@ settings.yaml stays the global safety switch, not a flag. Plugins have their own
 ## Configuration
 
 Every `config/*.yaml` file starts with `config_version` and is strict: an unknown key is an
-error, so a typo never falls back to a default silently. Versions and migrations live in
+error, so a typo never falls back to a default silently. Every file is read with
+`StrictLoader`: the only booleans are the words `true` and `false` (an unquoted yes / no / on /
+off / y / n / True is refused, naming the file, line and key; quote it if text is meant), and a
+key given twice is refused. Versions and migrations live in
 `vienna_daily/core/config_schema.py`. To change a file's layout:
 
 1. bump that file's `current` version in `SCHEMAS`;

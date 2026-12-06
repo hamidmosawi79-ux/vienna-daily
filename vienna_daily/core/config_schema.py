@@ -1,5 +1,9 @@
 """Versions, allowed keys and migrations for every config file (config/*.yaml).
 
+Every file is read with StrictLoader: the only booleans are `true` and `false` (yes / no /
+on / off / True and the like are refused, naming the file and key, because YAML 1.1 reads them
+as booleans and `dry_run: off` would mean real publishing), and a key given twice is refused.
+
 Every file carries `config_version`. A file without it is version 0 (written before Stage 5.5).
 Older versions are migrated in memory, step by step, with a warning that names the file; a
 version newer than this code knows is an error. Unknown keys are an error everywhere, so a
@@ -12,7 +16,8 @@ version, update config/<file>.yaml, and add a test that migrates the old layout.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Mapping
+import re
+from collections.abc import Callable, Collection, Hashable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePath
 from typing import Any
@@ -23,6 +28,86 @@ VERSION_KEY = "config_version"
 log = logging.getLogger("vienna_daily.core.config_schema")
 
 Migration = Callable[[dict[str, Any]], dict[str, Any]]
+
+_BOOL_TAG = "tag:yaml.org,2002:bool"
+# Every plain word YAML 1.1 reads as a boolean (the SafeLoader's own pattern, plus y / n).
+_YAML11_BOOL = re.compile(
+    r"^(?:y|Y|yes|Yes|YES|n|N|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$"
+)
+_MERGE_TAG = "tag:yaml.org,2002:merge"
+_STRICT_BOOL = re.compile(r"^(?:true|false)$")
+
+
+class StrictLoader(yaml.SafeLoader):
+    """A SafeLoader for every config file. Only the plain words `true` and `false` are
+    booleans; any other YAML 1.1 boolean word (yes / no / on / off / y / n / True / FALSE ...)
+    written unquoted is an error that names the key, so `dry_run: off` can never be read as
+    false. Quoted, it is text ('off'). A key given twice in one mapping is an error (else a
+    second line further down would silently win). An explicit `!!bool` tag still allows only
+    true / false, and merge keys (<<) are refused."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        seen: set[Hashable] = set()
+        for key_node, value_node in node.value:
+            if key_node.tag == _MERGE_TAG:  # `<<: *anchor` could silently override a key
+                raise yaml.constructor.ConstructorError(
+                    None,
+                    None,
+                    "merge keys (<<) are not allowed in config files",
+                    key_node.start_mark,
+                )
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                hash(key)
+            except TypeError:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"key {key!r} cannot be a list or mapping", key_node.start_mark
+                ) from None
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"key {key!r} is given twice", key_node.start_mark
+                )
+            seen.add(key)
+            _refuse_loose_bool(value_node, f"key {key!r}")
+        return super().construct_mapping(node, deep=deep)
+
+    def construct_yaml_bool(self, node: yaml.ScalarNode) -> bool:
+        """Only `true` / `false`, also with an explicit tag: `!!bool off` is refused."""
+        value = self.construct_scalar(node)
+        if value not in ("true", "false"):
+            raise yaml.constructor.ConstructorError(
+                None, None, f"{value!r} is not a boolean (write true or false)", node.start_mark
+            )
+        return value == "true"
+
+    def construct_sequence(self, node: yaml.SequenceNode, deep: bool = False) -> list[Any]:
+        for item in node.value:
+            _refuse_loose_bool(item, "a list item")
+        return super().construct_sequence(node, deep=deep)
+
+
+def _refuse_loose_bool(node: yaml.Node, what: str) -> None:
+    if (
+        isinstance(node, yaml.ScalarNode)
+        and node.style is None  # plain, not quoted
+        and node.tag != _BOOL_TAG
+        and _YAML11_BOOL.match(node.value)
+    ):
+        raise yaml.constructor.ConstructorError(
+            None,
+            None,
+            f"{what} must be true or false, got {node.value!r} (only the words true and false "
+            f"are booleans; quote it if text is meant)",
+            node.start_mark,
+        )
+
+
+StrictLoader.add_constructor(_BOOL_TAG, StrictLoader.construct_yaml_bool)
+StrictLoader.yaml_implicit_resolvers = {
+    first: [(tag, regex) for tag, regex in resolvers if tag != _BOOL_TAG]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+StrictLoader.add_implicit_resolver(_BOOL_TAG, _STRICT_BOOL, list("tf"))
 
 
 def _unchanged(data: dict[str, Any]) -> dict[str, Any]:
@@ -113,16 +198,14 @@ def check_keys(
         raise error(f"Unknown {what} setting {names} (allowed here: {', '.join(sorted(allowed))})")
 
 
-def read_yaml(
-    path: Path, what: str, error: type[Exception], loader: type[yaml.SafeLoader] = yaml.SafeLoader
-) -> Mapping[str, Any]:
-    """Read a YAML config file (a mapping at the top level). `what` names the file in errors,
-    e.g. "Ingest settings". The parser then calls upgrade() on the result. `loader`: a
-    stricter SafeLoader for files that need one (core/flags.py)."""
+def read_yaml(path: Path, what: str, error: type[Exception]) -> Mapping[str, Any]:
+    """Read a YAML config file (a mapping at the top level) with StrictLoader. `what` names
+    the file in errors, e.g. "Ingest settings"; every error names the path. The parser then
+    calls upgrade() on the result."""
     if not path.is_file():
         raise error(f"{what} file not found: {path}")
     try:
-        data = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)  # a SafeLoader
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=StrictLoader)  # a SafeLoader
     except yaml.YAMLError as exc:
         raise error(f"Invalid YAML in {path}: {exc}") from exc
     if not isinstance(data, Mapping):
