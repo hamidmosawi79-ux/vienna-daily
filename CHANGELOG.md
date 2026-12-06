@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- Proxy encodes (Stage 5.6) have no wall-clock timeout any more: ffmpeg reports progress
+  (`-progress pipe:1`) and is stopped only after `proxy.stall_minutes` (new in
+  `config/ingest.yaml`, config_version 2, default 10) without progress. A PC sleep restarts
+  the stall timer instead of failing the encode. Version-1 files get the default.
+
 ## [0.2.0] - 2026-12-06
 
 Stage 5.5 (foundations) complete: every item of docs/PLAN.md is done. Second rollback point.

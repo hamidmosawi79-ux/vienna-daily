@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
-from ingest_fakes import PROBE_1080P, PROBE_HLG_4K, PROBE_NO_AUDIO, completed, proxy_info
+from ingest_fakes import PROBE_1080P, PROBE_HLG_4K, PROBE_NO_AUDIO, proxy_info
 
 from vienna_daily.contracts import MediaInfo
 from vienna_daily.ingest.errors import ProbeError, ProxyError, UnsafeOutputError
@@ -38,7 +38,9 @@ def test_proxy_command_with_audio() -> None:
         "-hide_banner",
         "-v",
         "error",
-        "-nostdin",
+        "-progress",
+        "pipe:1",
+        "-nostats",
         "-y",
         "-i",
         "in.MP4",
@@ -76,17 +78,19 @@ def test_proxy_command_without_audio() -> None:
 
 
 class FakeFfmpeg:
-    """Stands in for ffmpeg: writes the output file named last in the command."""
+    """Stands in for the encode (ingest.encode.run_encode): writes the output file named last
+    in the command, or fails like run_encode does."""
 
-    def __init__(self, result: subprocess.CompletedProcess[bytes] | None = None) -> None:
-        self.calls: list[tuple[list[str], dict[str, Any]]] = []
-        self.result = result or completed()
+    def __init__(self, error: str = "") -> None:
+        self.calls: list[tuple[list[str], str, float]] = []
+        self.error = error
 
-    def __call__(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        self.calls.append((command, kwargs))
-        if self.result.returncode == 0:
-            Path(command[-1]).write_bytes(b"proxy")
-        return self.result
+    def __call__(self, command: list[str], name: str, stall_seconds: float) -> None:
+        self.calls.append((command, name, stall_seconds))
+        if self.error:
+            Path(command[-1]).write_bytes(b"half")
+            raise ProxyError(self.error.format(name=name))
+        Path(command[-1]).write_bytes(b"proxy")
 
 
 def _probe_for(good: MediaInfo | None) -> Callable[[Path], MediaInfo]:
@@ -108,31 +112,32 @@ def test_build_proxy_writes_partial_then_renames(tmp_path: Path) -> None:
         SETTINGS,
         [source_dir],
         probe=lambda p: proxy_info(SOURCE_1080P) if p.is_file() else _probe_for(None)(p),
-        run=ffmpeg,
+        encode=ffmpeg,
         ffmpeg="ffmpeg",
     )
     assert made is True
     assert out.read_bytes() == b"proxy"
     assert not (out.parent / "fp.partial.mp4").exists()
-    command, kwargs = ffmpeg.calls[0]
+    command, name, stall_seconds = ffmpeg.calls[0]
     assert command[-1] == str(out.parent / "fp.partial.mp4")
     assert command[command.index("-i") + 1] == str(source_dir / "a.MP4")
-    assert kwargs["timeout"] == 4 * 2012.6  # long source: 4 s per second of video
+    assert name == "a.MP4"
+    assert stall_seconds == 600.0  # proxy.stall_minutes (10) in seconds; no wall-clock limit
 
 
-def test_build_proxy_minimum_timeout(tmp_path: Path) -> None:
+def test_build_proxy_uses_the_configured_stall_time(tmp_path: Path) -> None:
     ffmpeg = FakeFfmpeg()
     build_proxy(
         tmp_path / "s.mp4",
         SOURCE_NO_AUDIO,
         tmp_path / "out" / "x.mp4",
-        SETTINGS,
+        replace(SETTINGS, stall_minutes=2.5),
         [tmp_path / "src"],
         probe=lambda p: proxy_info(SOURCE_NO_AUDIO),
-        run=ffmpeg,
+        encode=ffmpeg,
         ffmpeg="ffmpeg",
     )
-    assert ffmpeg.calls[0][1]["timeout"] == 300.0
+    assert ffmpeg.calls[0][2] == 150.0
     assert "-an" in ffmpeg.calls[0][0]
 
 
@@ -147,7 +152,7 @@ def test_valid_proxy_is_skipped(tmp_path: Path) -> None:
         SETTINGS,
         [tmp_path / "src"],
         probe=lambda p: proxy_info(SOURCE_1080P),
-        run=ffmpeg,
+        encode=ffmpeg,
         ffmpeg="ffmpeg",
     )
     assert made is False
@@ -176,7 +181,7 @@ def test_invalid_existing_proxy_is_rebuilt(tmp_path: Path, existing: MediaInfo |
 
     ffmpeg = FakeFfmpeg()
     made = build_proxy(
-        tmp_path / "s.mp4", SOURCE_1080P, out, SETTINGS, [], probe=probe, run=ffmpeg, ffmpeg="f"
+        tmp_path / "s.mp4", SOURCE_1080P, out, SETTINGS, [], probe=probe, encode=ffmpeg, ffmpeg="f"
     )
     assert made is True
     assert out.read_bytes() == b"proxy"
@@ -195,7 +200,7 @@ def test_ffmpeg_failure_removes_partial(tmp_path: Path) -> None:
     out = tmp_path / "x.mp4"
     partial = tmp_path / "x.partial.mp4"
     partial.write_bytes(b"half")
-    ffmpeg = FakeFfmpeg(completed(1, stderr=b"warning\nConversion failed!\n"))
+    ffmpeg = FakeFfmpeg("ffmpeg failed for {name}: Conversion failed!")
     with pytest.raises(ProxyError, match=r"ffmpeg failed for s\.mp4: Conversion failed!"):
         build_proxy(
             tmp_path / "s.mp4",
@@ -204,29 +209,15 @@ def test_ffmpeg_failure_removes_partial(tmp_path: Path) -> None:
             SETTINGS,
             [],
             probe=_probe_for(None),
-            run=ffmpeg,
+            encode=ffmpeg,
             ffmpeg="f",
         )
     assert not partial.exists() and not out.exists()
-    with pytest.raises(ProxyError, match="no output"):
-        build_proxy(
-            tmp_path / "s.mp4",
-            SOURCE_1080P,
-            out,
-            SETTINGS,
-            [],
-            probe=_probe_for(None),
-            run=FakeFfmpeg(completed(1)),
-            ffmpeg="f",
-        )
 
 
-def test_ffmpeg_timeout(tmp_path: Path) -> None:
-    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        Path(command[-1]).write_bytes(b"half")
-        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-
-    with pytest.raises(ProxyError, match=r"timed out after 8050 s for s\.mp4"):
+def test_a_stalled_encode_removes_only_the_partial(tmp_path: Path) -> None:
+    (tmp_path / "other.mp4").write_bytes(b"another clip's proxy")
+    with pytest.raises(ProxyError, match=r"no progress for 10 min on s\.mp4"):
         build_proxy(
             tmp_path / "s.mp4",
             SOURCE_1080P,
@@ -234,10 +225,10 @@ def test_ffmpeg_timeout(tmp_path: Path) -> None:
             SETTINGS,
             [],
             probe=_probe_for(None),
-            run=run,
+            encode=FakeFfmpeg("ffmpeg made no progress for 10 min on {name}"),
             ffmpeg="f",
         )
-    assert not (tmp_path / "x.partial.mp4").exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["other.mp4"]
 
 
 def test_bad_new_proxy_is_removed(tmp_path: Path) -> None:
@@ -250,7 +241,7 @@ def test_bad_new_proxy_is_removed(tmp_path: Path) -> None:
             SETTINGS,
             [],
             probe=lambda p: proxy_info(SOURCE_1080P, height=720),
-            run=FakeFfmpeg(),
+            encode=FakeFfmpeg(),
             ffmpeg="f",
         )
     assert not out.exists()
@@ -267,7 +258,7 @@ def test_proxy_under_a_source_is_refused_before_ffmpeg(tmp_path: Path) -> None:
             SETTINGS,
             [source_dir],
             probe=lambda p: proxy_info(SOURCE_1080P),
-            run=ffmpeg,
+            encode=ffmpeg,
             ffmpeg="f",
         )
     assert ffmpeg.calls == []
@@ -277,7 +268,7 @@ def test_proxy_under_a_source_is_refused_before_ffmpeg(tmp_path: Path) -> None:
 def test_interrupted_ffmpeg_removes_partial(tmp_path: Path, interrupt: type[BaseException]) -> None:
     """Regression (Stage 5 close): a run stopped mid-encode left <fp>.partial.mp4 behind."""
 
-    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+    def run(command: list[str], name: str, stall_seconds: float) -> None:
         Path(command[-1]).write_bytes(b"half")  # ffmpeg had written part of the proxy
         raise interrupt()
 
@@ -289,7 +280,7 @@ def test_interrupted_ffmpeg_removes_partial(tmp_path: Path, interrupt: type[Base
             SETTINGS,
             [],
             probe=_probe_for(None),
-            run=run,
+            encode=run,
             ffmpeg="f",
         )
     assert not (tmp_path / "x.partial.mp4").exists()
@@ -312,10 +303,10 @@ def test_file_system_error_fails_only_this_clip(
     out = tmp_path / "work" / "x.mp4"
     ffmpeg = FakeFfmpeg()
 
-    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+    def run(command: list[str], name: str, stall_seconds: float) -> None:
         if where == "start":
             raise FileNotFoundError("ffmpeg vanished")
-        return ffmpeg(command, **kwargs)
+        ffmpeg(command, name, stall_seconds)
 
     if where == "mkdir":
         monkeypatch.setattr(Path, "mkdir", _raise(PermissionError("no access")))
@@ -329,7 +320,7 @@ def test_file_system_error_fails_only_this_clip(
             SETTINGS,
             [],
             probe=_probe_for(None),
-            run=run,
+            encode=run,
             ffmpeg="f",
         )
     assert not (tmp_path / "work" / "x.partial.mp4").exists()
@@ -340,7 +331,7 @@ def test_cleanup_error_never_hides_the_interruption(
 ) -> None:
     """Review fix: if the partial cannot be deleted (file still locked), Ctrl+C still wins."""
 
-    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+    def run(command: list[str], name: str, stall_seconds: float) -> None:
         Path(command[-1]).write_bytes(b"half")
         raise KeyboardInterrupt
 
@@ -353,7 +344,7 @@ def test_cleanup_error_never_hides_the_interruption(
             SETTINGS,
             [],
             probe=_probe_for(None),
-            run=run,
+            encode=run,
             ffmpeg="f",
         )
     # The partial survives here; the next run's remove_stale_partials() clears it.

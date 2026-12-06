@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from vienna_daily.core.config import PROJECT_ROOT
-from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
+from vienna_daily.core.config_schema import DEFAULT_STALL_MINUTES, check_keys, read_yaml, upgrade
 from vienna_daily.ingest.errors import IngestConfigError
 
 DEFAULT_INGEST = PROJECT_ROOT / "config" / "ingest.yaml"
@@ -25,7 +25,7 @@ X264_PRESETS = (
     "veryslow",
 )
 TOP_KEYS = ("source", "extensions", "probe_timeout_seconds", "proxy")
-PROXY_KEYS = ("height", "crf", "preset", "audio_bitrate")
+PROXY_KEYS = ("height", "crf", "preset", "audio_bitrate", "stall_minutes")
 _BITRATE = re.compile(r"^[1-9][0-9]*k$")
 
 
@@ -35,6 +35,7 @@ class ProxySettings:
     crf: int  # 0-51
     preset: str  # libx264 preset
     audio_bitrate: str  # e.g. "96k"
+    stall_minutes: float = DEFAULT_STALL_MINUTES  # stop ffmpeg after this long with no progress
 
 
 @dataclass(frozen=True)
@@ -123,8 +124,23 @@ def parse_ingest_settings(data: Mapping[str, Any]) -> IngestSettings:
             crf=_int(node, "crf", "proxy.", 0, 51),
             preset=preset,
             audio_bitrate=bitrate,
+            stall_minutes=_stall_minutes(node),
         ),
     )
+
+
+def _stall_minutes(node: Mapping[str, Any]) -> float:
+    """proxy.stall_minutes: at least 1 (the +faststart rewrite after the last frame prints no
+    progress for a few seconds), at most 240."""
+    value = _get(node, "stall_minutes", "proxy.")
+    where = "Ingest setting 'proxy.stall_minutes' in config/ingest.yaml"
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise IngestConfigError(f"{where} must be a number of minutes, got {value!r}")
+    if value < 1:
+        raise IngestConfigError(f"{where} must be at least 1 minute, got {value!r}")
+    if value > 240:
+        raise IngestConfigError(f"{where} must be at most 240 minutes, got {value!r}")
+    return float(value)
 
 
 def load_ingest_settings(path: Path | str | None = None) -> IngestSettings:
