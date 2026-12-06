@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import runpy
 import sqlite3
-import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -16,6 +15,7 @@ from ingest_fakes import fake_probe, make_settings, write_sources
 
 from vienna_daily.contracts import MediaInfo
 from vienna_daily.core.config import Config
+from vienna_daily.core.run_manifest import read_manifest
 from vienna_daily.ingest import cli
 from vienna_daily.ingest.errors import IngestError
 from vienna_daily.ingest.settings import IngestSettings
@@ -66,6 +66,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(cli, "load_ingest_settings", lambda: state["settings"])
     monkeypatch.setattr(cli, "probe_file", probe_file)
     monkeypatch.setattr(cli, "build_proxy", build_proxy)
+    monkeypatch.setattr(cli, "tool_version", lambda name: f"{name} 9.1-test")
     return state
 
 
@@ -406,45 +407,117 @@ def test_every_run_prints_the_code_version(
     assert "Code: unknown (not a git checkout)" in capsys.readouterr().out
 
 
-def test_code_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    answers = {"rev-parse": "abc123\n", "status": ""}
-
-    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        assert command[:3] == ["git", "-C", str(tmp_path)]
-        return subprocess.CompletedProcess(command, 0, stdout=answers[command[3]], stderr="")
-
-    monkeypatch.setattr(subprocess, "run", run)
-    assert cli.code_version(tmp_path) == "abc123"
-    answers["status"] = " M vienna_daily/ingest/cli.py\n"
-    assert cli.code_version(tmp_path) == "abc123+dirty"
-
-
-def test_code_version_of_this_checkout() -> None:
-    version = cli.code_version(Path(cli.__file__).resolve().parents[2])
-    assert len(version.removesuffix("+dirty")) == 40
-
-
-def test_code_version_ignores_git_variables_from_a_hook(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Regression: inside a git hook GIT_DIR points at this repository; a folder that is not
-    a git checkout must still report "unknown", not this repository's commit."""
-    root = Path(cli.__file__).resolve().parents[2]
-    clean = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    git_dir = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--absolute-git-dir"],
-        capture_output=True,
-        text=True,
-        check=True,
-        env=clean,
-    ).stdout.strip()
-    monkeypatch.setenv("GIT_DIR", git_dir)
-    monkeypatch.setenv("GIT_INDEX_FILE", str(Path(git_dir) / "index"))
-    assert cli.code_version(tmp_path) == "unknown (not a git checkout)"
-
-
 def test_ingest_does_not_create_the_raw_folder(project: dict[str, Any], tmp_path: Path) -> None:
     """Review fix: ingest makes only its own folders (not settings.yaml's raw_dir)."""
     cli.main(["--list"])
     assert (tmp_path / "data" / "work").is_dir()
     assert not (tmp_path / "raw").exists()
+
+
+# ------------------------------------------------------------------ run manifest (item 7)
+
+
+def _manifests(tmp_path: Path) -> list[Path]:
+    """Oldest first (two runs can start in the same second, so not by name)."""
+    found = (tmp_path / "data" / "work" / "runs").glob("ingest_*.json")
+    return sorted(found, key=lambda path: read_manifest(path).started_at)
+
+
+def test_a_scan_writes_a_run_manifest(
+    project: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["--scan", "--proxies"]) == 1  # the corrupt file
+    (path,) = _manifests(tmp_path)
+    assert f"Run manifest: {path}" in capsys.readouterr().out
+    run = read_manifest(path)
+    assert run.stage == "ingest" and run.command == ("vienna_daily.ingest", "--scan", "--proxies")
+    assert run.status == "partial" and run.exit_code == 1 and run.finished_at
+    assert run.code == "unknown (not a git checkout)"
+    assert run.tools == {"ffprobe": "ffprobe 9.1-test", "ffmpeg": "ffmpeg 9.1-test"}
+    assert run.databases == {"clips.db": 1}
+    sources = [ref for ref in run.inputs if ref.role == "source"]
+    assert sorted(Path(ref.path).name for ref in sources) == sorted(
+        p.name for p in project["files"]
+    )
+    assert all(ref.sha256 is None and ref.fingerprint for ref in sources)  # footage not hashed
+    (db,) = [ref for ref in run.outputs if ref.role == "clips_db"]
+    assert Path(db.path) == tmp_path / "data" / "work" / "clips.db" and db.sha256
+    assert len([ref for ref in run.outputs if ref.role == "proxy"]) == 3
+    assert run.summary["indexed"] == 3 and run.summary["errors"] == 1
+    assert run.summary["proxies_ok"] == 3 and run.summary["failures"] == 1
+    assert not list((tmp_path / "data" / "work" / "runs").glob("*.incomplete"))
+
+
+def test_a_repeated_scan_is_idempotent_and_gets_its_own_manifest(
+    project: dict[str, Any], tmp_path: Path
+) -> None:
+    project["files"][3].unlink()
+    project["files"] = project["files"][:3]
+    assert cli.main(["--scan", "--proxies"]) == 0
+    assert cli.main(["--scan", "--proxies"]) == 0
+    first, second = (read_manifest(path) for path in _manifests(tmp_path))
+    assert first.run_id != second.run_id
+    assert first.status == second.status == "ok"
+    assert second.summary["indexed"] == 0 and second.summary["skipped_unchanged"] == 3
+    assert first.outputs == second.outputs  # nothing rebuilt: same clips.db, same proxies
+    assert first.tools == {"ffprobe": "ffprobe 9.1-test", "ffmpeg": "ffmpeg 9.1-test"}
+
+
+def test_allowed_failures_are_recorded_as_partial(project: dict[str, Any], tmp_path: Path) -> None:
+    assert cli.main(["--scan", "--allow-partial"]) == 0
+    run = read_manifest(_manifests(tmp_path)[0])
+    assert run.status == "partial" and run.exit_code == 0
+    assert run.tools == {"ffprobe": "ffprobe 9.1-test"}  # no proxies: no ffmpeg
+
+
+def test_an_interrupted_scan_is_recorded_and_resumes(
+    project: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    def interrupted(source_file: Path, *args: Any, **kwargs: Any) -> bool:
+        calls.append(source_file.name)
+        if source_file.name == "b_hlg4k.mov":
+            raise KeyboardInterrupt
+        output = args[1]
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"p")
+        return True
+
+    monkeypatch.setattr(cli, "build_proxy", interrupted)
+    assert cli.main(["--scan", "--proxies"]) == 130
+    run = read_manifest(_manifests(tmp_path)[0])
+    assert run.status == "interrupted" and run.exit_code == 130
+    assert "KeyboardInterrupt" not in (run.error or "")
+    # Resume: the next run makes only what is missing (a_1080p's proxy stays confirmed).
+    calls.clear()
+
+    def resumed(source_file: Path, *args: Any, **kwargs: Any) -> bool:
+        calls.append(source_file.name)
+        made = not args[1].exists()
+        args[1].write_bytes(b"p")
+        return made
+
+    monkeypatch.setattr(cli, "build_proxy", resumed)
+    assert cli.main(["--scan", "--proxies", "--allow-partial"]) == 0
+    assert calls == ["a_1080p.MP4", "b_hlg4k.mov", "c_noaudio.mp4"]
+    second = read_manifest(_manifests(tmp_path)[1])
+    assert second.status == "partial" and second.summary["proxies_ok"] == 3
+    assert len(_manifests(tmp_path)) == 2
+
+
+def test_a_failed_scan_records_the_error(
+    project: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for path in project["files"]:
+        path.unlink()
+    (project["source"] / "notes.txt").unlink()
+    assert cli.main(["--scan"]) == 1
+    run = read_manifest(_manifests(tmp_path)[0])
+    assert run.status == "failed" and run.exit_code == 1
+    assert run.error is not None and run.error.startswith("IngestError: No ")
+
+
+def test_list_writes_no_manifest(project: dict[str, Any], tmp_path: Path) -> None:
+    assert cli.main(["--list"]) == 0
+    assert _manifests(tmp_path) == []

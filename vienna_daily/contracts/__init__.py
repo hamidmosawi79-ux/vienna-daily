@@ -26,12 +26,15 @@ from vienna_daily.contracts.publish import (
     publish_key,
 )
 from vienna_daily.contracts.render import RenderProfile
+from vienna_daily.contracts.run import ConfigRef, FileRef, RunManifest
 
 # Every contract model; nested ones too, so a change to them also needs a version bump.
 CONTRACTS: tuple[type[Contract], ...] = (
     ClipRecord,
+    ConfigRef,
     FactFile,
     FactVerification,
+    FileRef,
     MediaInfo,
     OverlayText,
     PublishJob,
@@ -39,6 +42,7 @@ CONTRACTS: tuple[type[Contract], ...] = (
     PublishRecord,
     PublishResult,
     RenderProfile,
+    RunManifest,
     SourceRef,
     StoredFact,
 )
@@ -48,10 +52,12 @@ __all__ = [
     "CONTRACTS",
     "ROW_CONTENT_FIELDS",
     "ClipRecord",
+    "ConfigRef",
     "Contract",
     "ContractError",
     "FactFile",
     "FactVerification",
+    "FileRef",
     "MediaInfo",
     "OverlayText",
     "PublishJob",
@@ -59,6 +65,7 @@ __all__ = [
     "PublishRecord",
     "PublishResult",
     "RenderProfile",
+    "RunManifest",
     "SourceRef",
     "StoredFact",
     "canonical_content",
