@@ -263,6 +263,30 @@ the database file and a `SHA256SUMS` file. Restoring never overwrites anything:
 A restore drill was run before the first real migration (PR #6). The drill restored each
 migration backup to a copy and compared it with the Checkpoint A backup. Both were identical.
 
+## Dependency updates (Dependabot)
+
+`requirements.txt` is the lock: `pip freeze --exclude-editable` output, exact `==` pins, no
+hashes (README, "Update the lock file"). `pyproject.toml` holds the allowed ranges. CI and
+every clone install with `pip install -c requirements.txt -e ".[dev]"`.
+
+Dependabot (`.github/dependabot.yml`) checks every Monday:
+
+- **pip**: rewrites pins in `requirements.txt`; changes a `pyproject.toml` range only when a
+  new pin falls outside it. Minor and patch updates come as one grouped PR; each major
+  update is its own PR.
+- **github-actions**: one grouped PR for the actions in `.github/workflows/`.
+- At most 2 open PRs per ecosystem.
+
+**Rule: no auto-merge.** Branch protection is not available on our plan, so nothing merges
+automatically. A Dependabot PR is merged only by the maintainer (Claude, on the lead's
+instruction), by hand, after its CI is green, **one at a time**: merge one, let CI on main
+go green, then rebase the next one (`@dependabot rebase`) and wait for its CI again. A red PR
+is not merged; it is fixed on its own branch or closed with the reason. After a merge,
+reinstall in each clone: `pip install -c requirements.txt -e ".[dev]"`.
+
+Dependabot bumps each pin on its own and does not re-resolve the whole set, so a bump can
+clash with another pin. CI (Windows, pinned install) is the check for that.
+
 ## Data folders: precious vs rebuildable
 
 | Folder (`config/settings.yaml`) | Holds | Rule |

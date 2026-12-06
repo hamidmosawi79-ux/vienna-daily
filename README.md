@@ -8,7 +8,7 @@ It runs in `dry_run` mode by default, so nothing is published unless that is tur
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -c requirements.lock -e ".[dev]"
+.\.venv\Scripts\python.exe -m pip install -c requirements.txt -e ".[dev]"
 .\.venv\Scripts\python.exe -m pre_commit install
 .\.venv\Scripts\python.exe -m vienna_daily.devtools.pre_push_guard --install
 copy .env.example .env   # then fill in values
@@ -19,11 +19,13 @@ Run tools as `python -m <tool>`: Windows Smart App Control blocks the unsigned
 
 ## Update the lock file
 
-After changing dependencies in `pyproject.toml`, reinstall without the lock and regenerate it:
+After changing dependencies in `pyproject.toml`, reinstall without the lock and regenerate it.
+`requirements.txt` is the lock (pip freeze output, exact pins); Dependabot updates it
+(docs/EXTENDING.md, "Dependency updates"):
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -U -e ".[dev]"
-.\.venv\Scripts\python.exe -m pip freeze --exclude-editable | Out-File -Encoding ascii requirements.lock
+.\.venv\Scripts\python.exe -m pip freeze --exclude-editable | Out-File -Encoding ascii requirements.txt
 ```
 
 ## Run tests

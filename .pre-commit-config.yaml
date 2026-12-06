@@ -18,7 +18,7 @@ repos:
   # "./" + forward slashes: pre-commit splits `entry` shell-style (eats backslashes), and
   # Windows CreateProcess cannot launch ".venv/..." without the leading "./".
   # The pre-commit-hooks checks run here as `python -m pre_commit_hooks.<module>` (package
-  # pinned by requirements.lock): Smart App Control blocks the unsigned .exe launchers in
+  # pinned by requirements.txt): Smart App Control blocks the unsigned .exe launchers in
   # pre-commit's own hook environments. Ids, file types and stages match upstream v6.0.0.
   - repo: local
     hooks:

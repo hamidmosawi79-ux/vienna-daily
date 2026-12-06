@@ -129,8 +129,8 @@ their own git worktree and log the commit SHA.
     (a copy location), both identical to checkpoint A. Procedure: docs/EXTENDING.md.
 - Tooling: the six pre-commit-hooks checks run as local `.venv` `python -m` hooks (Smart App
   Control blocked their .exe launchers and refused commits). pre-commit-hooks 6.0.0 and
-  ruamel.yaml 0.19.1 added to requirements.lock; no other pin changed. After merging, run
-  `pip install -c requirements.lock -e ".[dev]"` in each clone's .venv.
+  ruamel.yaml 0.19.1 added to requirements.txt; no other pin changed. After merging, run
+  `pip install -c requirements.txt -e ".[dev]"` in each clone's .venv.
 - Chore (Claude tooling): `.claude/settings.json` denies Claude Read on caches, .venv,
   .serena, proxies, outputs, logs, LUTs and media/db files; `.serena/` git-ignored; CLAUDE.md
   gained a project map, commands and the planned output targets. No code changes.
@@ -169,8 +169,8 @@ their own git worktree and log the commit SHA.
   Publish core: off unless dry_run false AND real_publish true (now a flag); duplicate key
   (video sha256 + platform + profile) in data/store/publish.db (created by the first real
   publish, never auto-migrated); credentials only from .env or the Windows Credential
-  Manager (keyring added to requirements.lock). No platform code yet (Stage 8). After
-  merging, run `pip install -c requirements.lock -e ".[dev]"` in each clone's .venv.
+  Manager (keyring added to requirements.txt). No platform code yet (Stage 8). After
+  merging, run `pip install -c requirements.txt -e ".[dev]"` in each clone's .venv.
 - Publish lock: data/store/publish.lock is held for the whole real publish run; a second run
   is refused ("Another publish is running"); a lock left by a crash is reported as stale and
   never removed automatically. doctor shows the lock state.
@@ -205,6 +205,11 @@ their own git worktree and log the commit SHA.
   kept read-only (remote old-origin; PRs #1-#14 stay there) until the lead archives it.
   Actions on the new account started only after its first run; CI is green here. Branch
   protection is still unavailable (free plan, HTTP 403): the local pre-push guard stays.
+- Stage 5.5 item 8 (2026-12-06): dependencies. The lock is renamed requirements.lock ->
+  requirements.txt (Dependabot only reads *.txt/*.in); same content, same pip freeze
+  recipe. Dependabot: pip + github-actions, weekly, grouped, max 2 open PRs each, no
+  auto-merge (docs/EXTENDING.md "Dependency updates"). After merging, in each clone:
+  `pip install -c requirements.txt -e ".[dev]"`.
 
 ## Known limits (accepted 2026-12-06)
 - Publish is at-least-once in two cases: the process dies during an upload, or publish.db
