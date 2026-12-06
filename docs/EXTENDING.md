@@ -294,6 +294,9 @@ rolls the CODE back to a release; data is never touched:
   a database (the tag's settings name another folder), check that folder by hand first.
 - Git removes tracked files the tag does not have, e.g. `data/store/.gitkeep` (and the folder,
   if it is otherwise empty). Untracked data files are never touched.
+- Run manifests are not checked: code older than the proxy performance PR (#21, e.g.
+  v0.2.0) reads only run_manifest v1 and refuses the v2 manifests newer runs wrote ("newer
+  ... update the code"). Nothing in the pipeline reads them back; the files stay as they are.
 - v0.1.0 predates `data/store` and the migrations (it keeps content.db in `data/work`), so
   the tool refuses it with today's data. v0.2.0 is the first release it can return to.
 
