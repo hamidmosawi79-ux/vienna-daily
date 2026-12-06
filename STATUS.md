@@ -284,13 +284,14 @@ their own git worktree and log the commit SHA.
   <work_dir>/scenes keyed by versions); 6c done (#28: scenes/framing.py, YuNet faces, face
   penalty 0.02 -> 0.08 = excluded, 16:9 window never upscaled, 9:16 window up to 1.26x and
   flagged, both inside the usable area); placement fix (#30: centre prior, edges for detail,
-  fast roadside motion counts against, cache v3); 6d done (this PR: scenes/plan.py +
+  fast roadside motion counts against, cache v3); 6d done (#29: scenes/plan.py +
   `python -m vienna_daily.scenes --date D [--dry-run]`: deterministic greedy selection with
   the variety rule, look-back over approved plans only, unused footage per clip + warning
   below 7 plans, create-only draft plans `shot-plan-<date>-<nn>.json` in
   data/store/shot_plans; approving re-checks every shot against all approved plans in the
-  look-back (both directions); drafts never block each other; not yet run on the real
-  proxies: that is 6e); then 6e (contact sheet showing where every window sits + the offset
-  distribution: centred / shifted / how far; approve/reject command, backup, real plan + a
-  10 s 9:16 upscale test) -> stop for
-  the lead's review.
+  look-back (both directions); drafts never block each other); 6e code (this PR:
+  scenes/sheet.py contact sheet with the usable area, both windows, offsets, upscale and face
+  flags, notes, and the offset report; `--approve/--reject PLAN [--note]`, `--sheet PLAN`,
+  `--test-crop PLAN --shot ID` (scenes/preview.py, lanczos from the source, fingerprint
+  checked)); then the real run in the clean main checkout: verified store_files backup, the
+  real plan + contact sheet, a 10 s 9:16 test crop from 0010 -> stop for the lead's review.

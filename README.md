@@ -37,6 +37,20 @@ comes back. `0` exits.
   the menu reports a STALE lock; item "Clear a stale job lock" removes it (type `CLEAR`). Update works only on `main` with no uncommitted changes.
 - Errors are shown in plain words; the details go to `data/output/logs/menu.log`.
 
+## Shot plans (Stage 6)
+
+```powershell
+.venv\Scripts\python.exe -m vienna_daily.scenes --date 2026-12-07 --dry-run   # show, write no plan
+.venv\Scripts\python.exe -m vienna_daily.scenes --date 2026-12-07             # draft + contact sheet
+.venv\Scripts\python.exe -m vienna_daily.scenes --approve shot-plan-2026-12-07-01.json
+.venv\Scripts\python.exe -m vienna_daily.scenes --reject shot-plan-2026-12-07-01.json --note "why"
+.venv\Scripts\python.exe -m vienna_daily.scenes --test-crop shot-plan-2026-12-07-01.json --shot s003
+```
+
+Plans are in `data/store/shot_plans/` (never changed); contact sheets in
+`data/output/shot_plans/`. Approving refuses a plan that reuses shots of an approved plan
+within 30 days (before or after its date): make the draft again.
+
 ## Update the lock file
 
 After changing dependencies in `pyproject.toml`, reinstall without the lock and regenerate it.
