@@ -1425,3 +1425,31 @@ def test_review_writes_no_manifest(cli: FakeGenerate, tmp_path: Path) -> None:
         db.add(stored_fact("2026-12-02", "t", ENGLISH, PERSIAN_RING))
     main(["--reject", "2026-12-02"])
     assert not _runs(tmp_path).exists()
+
+
+def test_cli_pending_lists_drafts_only(
+    cli: FakeGenerate,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["--pending"]) == 0
+    assert "Facts waiting for review: 0" in capsys.readouterr().out
+    content = tmp_path / "data" / "store" / "content"
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
+        save_fact(_fact(), content, db)
+    assert main(["--pending"]) == 0
+    out = capsys.readouterr().out
+    assert "Facts waiting for review: 1" in out and "  2026-12-02  " in out
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    assert main(["--approve", "2026-12-02"]) == 0
+    capsys.readouterr()
+    assert main(["--pending"]) == 0
+    assert "Facts waiting for review: 0" in capsys.readouterr().out
+
+
+def test_one_line_shortens_long_text() -> None:
+    from vienna_daily.content.daily_fact import _one_line
+
+    assert _one_line("a  b\nc", 10) == "a b c"
+    assert _one_line("x" * 20, 10) == "xxxxxxx..."

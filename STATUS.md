@@ -239,6 +239,13 @@ their own git worktree and log the commit SHA.
   duration, 8-bit, audio); spot frames upright; 380 MiB total. Manifest
   data/work/runs/ingest_20261206T154832_81be7bfb.json, log
   D:\ViennaDaily-logs\proxy-rebuild-49b22ac.log.
+- Launcher menu (2026-12-06): vienna.bat -> devtools/menu (Health, Footage, Daily fact,
+  Safety, Maintenance; later stages when their command exists). Commands shown before, exit
+  code after; typed confirmations; rollback/migrate apply take a fresh backup first; update
+  only on a clean main; restore only into a new empty folder; plain-word errors, tracebacks in
+  data/output/logs/menu.log. No heavy-job lock existed besides publish.lock, so the menu
+  holds <work_dir>/menu-job.lock (ingest or run_detached jobs started outside the menu do not
+  take it yet). New: daily_fact --pending.
 - Stage 6a (2026-12-06): contract shot_plan v1 + shot_plan_decision (create-only plan files in
   data/store/shot_plans; only approved plans count for the 30-day no-reuse history; render
   refuses an unapproved plan). config/scenes.yaml v1. numpy + opencv-python-headless and the
@@ -268,7 +275,7 @@ their own git worktree and log the commit SHA.
   Stage 6 render.
 
 ## Next
-- Stage 6 (plan approved 2026-12-06): 6a done (this PR); then the launcher menu PR; then 6b
+- Stage 6 (plan approved 2026-12-06): 6a done (PR #23); the launcher menu PR; then 6b
   (candidates + measures), 6c (faces + 9:16 crop), 6d (selection + plan writer + CLI), 6e
   (contact sheet, approve/reject, backup, real plan + a 10 s 9:16 upscale test) -> stop for
   the lead's review.
