@@ -286,6 +286,14 @@ rolls the CODE back to a release; data is never touched:
   `.venv\Scripts\python.exe -m pip install -c requirements.txt -e ".[dev]"`.
 - It switches the main checkout: stop every run first. Long jobs run in their own worktree
   (CONTRIBUTING.md) and are not affected.
+- Run it with the project's `.venv` Python (it refuses `--apply` otherwise). `pip -c` does not
+  remove packages the tag's lock does not list; they stay installed and unused.
+- The schema check is deliberately strict: a database the old code never opens still blocks
+  (e.g. `publish.db` for a release without publishing).
+- It checks the databases where TODAY's `config/settings.yaml` puts them. If a release moved
+  a database (the tag's settings name another folder), check that folder by hand first.
+- Git removes tracked files the tag does not have, e.g. `data/store/.gitkeep` (and the folder,
+  if it is otherwise empty). Untracked data files are never touched.
 - v0.1.0 predates `data/store` and the migrations (it keeps content.db in `data/work`), so
   the tool refuses it with today's data. v0.2.0 is the first release it can return to.
 

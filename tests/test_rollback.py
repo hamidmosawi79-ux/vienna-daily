@@ -4,6 +4,7 @@ Git is faked: no test creates a repository or switches a checkout."""
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
@@ -132,7 +133,19 @@ def test_a_too_new_work_database_is_called_rebuildable(tmp_path: Path) -> None:
     assert "clips.db is at schema version 1" in problem and "rebuildable" in problem
 
 
-@pytest.mark.parametrize("tag", ["main", "v1", "v1.2", "1.2.3", "v1.2.3-rc1", "v1.2.3; rm"])
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "main",
+        "v1",
+        "v1.2",
+        "1.2.3",
+        "v1.2.3-rc1",
+        "v1.2.3; rm",
+        "v1.2.3\n",
+        "v\u0661.2.3",  # an Arabic-Indic digit one
+    ],
+)
 def test_only_release_tags_are_accepted(tmp_path: Path, tag: str) -> None:
     with pytest.raises(RollbackError, match="not a release tag"):
         make_plan(FakeGit(), tag, folders(tmp_path))
@@ -185,12 +198,14 @@ def test_apply_switches_then_reinstalls_from_the_tags_lock(tmp_path: Path) -> No
         return 0
 
     apply(plan, git, run, python="py")
-    assert git.calls == [["switch", "--detach", "v0.2.0"]]
+    assert git.calls == [["switch", "--detach", TAG_COMMIT]]
     assert commands == [["py", "-m", "pip", "install", "-c", "requirements.txt", "-e", ".[dev]"]]
 
 
 def test_a_failed_reinstall_says_how_to_repeat_it(tmp_path: Path) -> None:
     with pytest.raises(RollbackError, match=r"reinstall failed\. Run it again: py -m pip"):
+        apply(plan_for(tmp_path), FakeGit(), lambda _: 1, python="py")
+    with pytest.raises(RollbackError, match="go back: git switch main"):
         apply(plan_for(tmp_path), FakeGit(), lambda _: 1, python="py")
 
 
@@ -210,13 +225,29 @@ def config_for(tmp_path: Path) -> Config:
 def cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     config = config_for(tmp_path)
     monkeypatch.setattr(rollback, "load_config", lambda: config)
+    monkeypatch.setattr(rollback, "in_project_venv", lambda root: root == tmp_path)
     return tmp_path
+
+
+def test_in_project_venv(tmp_path: Path) -> None:
+    assert rollback.in_project_venv(tmp_path, str(tmp_path / ".venv"))
+    assert not rollback.in_project_venv(tmp_path, str(tmp_path / "other"))
+
+
+def test_cli_apply_needs_the_project_venv(
+    cli: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(rollback, "in_project_venv", lambda root: False)
+    git = FakeGit()
+    assert rollback.main(["v0.2.0", "--apply"], git, lambda _: 0) == 1
+    assert ["switch", "--detach", TAG_COMMIT] not in git.calls
+    assert "project's .venv Python" in capsys.readouterr().err
 
 
 def test_cli_dry_run_changes_nothing(cli: Path, capsys: pytest.CaptureFixture[str]) -> None:
     git = FakeGit()
     assert rollback.main(["v0.2.0"], git, lambda _: pytest.fail("must not run")) == 0
-    assert ["switch", "--detach", "v0.2.0"] not in git.calls
+    assert ["switch", "--detach", TAG_COMMIT] not in git.calls
     assert "Dry run: nothing changed" in capsys.readouterr().out
 
 
@@ -225,7 +256,7 @@ def test_cli_apply_rolls_back_and_says_how_to_return(
 ) -> None:
     git = FakeGit(branch="item-x")
     assert rollback.main(["v0.2.0", "--apply"], git, lambda _: 0) == 0
-    assert ["switch", "--detach", "v0.2.0"] in git.calls
+    assert ["switch", "--detach", TAG_COMMIT] in git.calls
     out = capsys.readouterr().out
     assert "ROLLED BACK to v0.2.0" in out and "git switch item-x" in out
 
@@ -234,7 +265,7 @@ def test_cli_refuses_a_too_new_database(cli: Path, capsys: pytest.CaptureFixture
     make_db(cli / "store" / "content.db", 2)
     git = FakeGit()
     assert rollback.main(["v0.1.0", "--apply"], git, lambda _: 0) == 1
-    assert ["switch", "--detach", "v0.1.0"] not in git.calls
+    assert ["switch", "--detach", TAG_COMMIT] not in git.calls
     assert "content.db is at schema version 2" in capsys.readouterr().err
 
 
@@ -249,3 +280,46 @@ def test_the_real_runners_use_the_project_folder(tmp_path: Path) -> None:
     with pytest.raises(RollbackError, match="git no-such-command failed"):
         rollback.git_in(tmp_path)(["no-such-command"])
     assert rollback.command_in(tmp_path)(["git", "--version"]) == 0
+
+
+def git_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No GIT_* from a surrounding hook; a fixed identity for the throwaway repository."""
+    for key in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(key)
+
+
+def test_against_a_real_throwaway_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A tiny repository in tmp_path (never the project's): checks the git commands FakeGit
+    # imitates, a same-named branch, a package missing at the tag, and the switch itself.
+    git_env(monkeypatch)
+    repo = tmp_path / "repo"
+    (repo / "vienna_daily" / "content" / "migrations").mkdir(parents=True)
+    (repo / "vienna_daily" / "content" / "migrations" / "0001_baseline.sql").write_text("-- 1\n")
+    (repo / "vienna_daily" / "content" / "migrations" / "__init__.py").write_text("")
+    (repo / "requirements.lock").write_text("pyyaml==6.0.4\n")
+    git = rollback.git_in(repo)
+    git(["init", "-q", "-b", "main"])
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    git(["add", "-A"])
+    git([*identity, "commit", "-q", "-m", "v1"])
+    git(["tag", "v1.0.0"])
+    git(["branch", "v1.0.0"])  # same name as the tag: the tag must win, without a warning
+    (repo / "vienna_daily" / "content" / "migrations" / "0002_more.sql").write_text("-- 2\n")
+    git(["add", "-A"])
+    git([*identity, "commit", "-q", "-m", "v2"])
+
+    dirs = folders(tmp_path)
+    make_db(dirs["store"] / "content.db", 1)
+    plan = make_plan(git, "v1.0.0", dirs)
+    assert plan.current == "main" and plan.lock_file == "requirements.lock"
+    by_name = {db.name: db for db in plan.databases}
+    assert by_name["content.db"].known_at_tag == 1 and not by_name["content.db"].too_new
+    assert by_name["clips.db"].known_at_tag == 0  # vienna_daily/ingest missing at the tag
+    with pytest.raises(RollbackError, match=r"No tag v9\.9\.9"):
+        make_plan(git, "v9.9.9", dirs)
+
+    apply(plan, git, lambda _: 0, python="py")
+    assert git(["rev-parse", "HEAD"]).strip() == plan.commit
+    assert not (repo / "vienna_daily" / "content" / "migrations" / "0002_more.sql").exists()

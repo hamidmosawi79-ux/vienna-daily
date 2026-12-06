@@ -21,6 +21,7 @@ Back to the latest code: `git switch main`, then reinstall with
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sqlite3
 import subprocess
@@ -35,7 +36,7 @@ from vienna_daily.core.migrations import Database, read_only_uri
 from vienna_daily.ingest.index import DATABASE as CLIPS_DB
 from vienna_daily.publish.log import DATABASE as PUBLISH_DB
 
-TAG = re.compile(r"^v\d+\.\d+\.\d+$")
+TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")  # used with fullmatch
 MIGRATION_FILE = re.compile(r"^\d{4}_[a-z0-9_]+\.sql$")
 LOCK_FILES = ("requirements.txt", "requirements.lock")  # newest name first
 
@@ -113,8 +114,19 @@ def command_in(root: Path) -> Run:
 
 
 def _git(root: Path, args: Sequence[str]) -> str:
+    # No inherited GIT_* variables (a git hook's GIT_DIR would point elsewhere), no stdin and
+    # GIT_ASK_YESNO=false: a "Should I try again? (y/n)" prompt cannot hang hidden.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["GIT_ASK_YESNO"] = "false"
     result = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8", check=False
+        ["git", *args],
+        cwd=root,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
     )
     if result.returncode != 0:
         raise RollbackError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
@@ -124,7 +136,8 @@ def _git(root: Path, args: Sequence[str]) -> str:
 def known_versions(git: Git, tag: str, package: str) -> int:
     """How many migrations the code at `tag` has for `package` (0: none, as in v0.1.0)."""
     # An empty listing (no error) if the folder or the whole package is missing at the tag.
-    files = git(["ls-tree", "--name-only", tag, "--", f"{package}/migrations/"]).split()
+    ref = f"refs/tags/{tag}"
+    files = git(["ls-tree", "--name-only", ref, "--", f"{package}/migrations/"]).split()
     return sum(1 for path in files if MIGRATION_FILE.match(path.rsplit("/", 1)[-1]))
 
 
@@ -144,11 +157,12 @@ def schema_version(path: Path) -> int | None:
 
 def make_plan(git: Git, tag: str, folders: dict[str, Path]) -> Plan:
     """Check everything and describe the rollback. Reads only; changes nothing."""
-    if not TAG.match(tag):
+    if not TAG.fullmatch(tag):
         raise RollbackError(f"{tag!r} is not a release tag (vX.Y.Z); nothing was changed")
     if tag not in git(["tag", "--list", tag]).split():
         raise RollbackError(f"No tag {tag} in this repository; nothing was changed")
-    commit = git(["rev-parse", f"{tag}^{{commit}}"]).strip()
+    ref = f"refs/tags/{tag}"  # never a branch of the same name
+    commit = git(["rev-parse", f"{ref}^{{commit}}"]).strip()
     if git(["status", "--porcelain", "--untracked-files=no"]).strip():
         raise RollbackError(
             "Tracked files have uncommitted changes; commit or stash them first. "
@@ -157,7 +171,7 @@ def make_plan(git: Git, tag: str, folders: dict[str, Path]) -> Plan:
     current = git(["rev-parse", "--abbrev-ref", "HEAD"]).strip()
     if current == "HEAD":
         current = git(["rev-parse", "HEAD"]).strip()
-    files = git(["ls-tree", "--name-only", tag]).split()
+    files = git(["ls-tree", "--name-only", ref]).split()
     lock_file = next((name for name in LOCK_FILES if name in files), None)
     if lock_file is None:
         raise RollbackError(f"{tag} has no lock file ({', '.join(LOCK_FILES)}); nothing changed")
@@ -179,13 +193,18 @@ def apply(plan: Plan, git: Git, run: Run, python: str = sys.executable) -> None:
     problems = plan.problems()
     if problems:
         raise RollbackError("\n".join(problems))
-    git(["switch", "--detach", plan.tag])
+    git(["switch", "--detach", plan.commit])
     install = [python, "-m", "pip", "install", "-c", plan.lock_file, "-e", ".[dev]"]
     if run(install) != 0:
         raise RollbackError(
             f"The code is at {plan.tag}, but the reinstall failed. Run it again: "
-            f"{' '.join(install)}"
+            f"{' '.join(install)} (or go back: git switch {plan.current})"
         )
+
+
+def in_project_venv(root: Path, prefix: str = sys.prefix) -> bool:
+    """True if this Python is the project's .venv (the reinstall must go there)."""
+    return Path(prefix).resolve() == (root / ".venv").resolve()
 
 
 def describe(plan: Plan) -> list[str]:
@@ -224,6 +243,11 @@ def main(argv: Sequence[str] | None = None, git: Git | None = None, run: Run | N
         if not args.apply:
             print("Dry run: nothing changed. --apply rolls back.")
             return 0
+        if not in_project_venv(config.project_root):
+            raise RollbackError(
+                f"Run this with the project's .venv Python, not {sys.executable}: the "
+                "reinstall must go into .venv. Nothing was changed."
+            )
         apply(plan, git, run)
     except (RollbackError, ConfigError) as exc:
         print(f"error: {exc}", file=sys.stderr)
