@@ -159,6 +159,23 @@ created by the code.
   updating the code. It exits with code 1 if anything would make a run fail.
 - New platforms (YouTube, Instagram, TikTok) come as publisher plugins (ADR 0005, item 2).
 
+## Run manifests (reproducibility)
+
+Every run of a stage that writes data records a run manifest next to its outputs:
+`<stage's data folder>/runs/<stage>_<started>_<run id>.json` (contract `run_manifest`,
+`vienna_daily/contracts/run.py`). It holds the git commit, the SHA-256 and `config_version`
+of every config file (and one hash over all of them), every contract's schema version, the
+databases' `user_version`, tool versions (ffmpeg / ffprobe), model names, every input and
+output file (SHA-256 where cheap; a fingerprint such as size + mtime for large footage), the
+stage's counts, and the status: `running`, `ok`, `partial`, `failed` (with the error) or
+`interrupted`. A manifest left at `running` means the process died.
+
+A new stage wraps its work in `RunRecorder` (`vienna_daily/core/run_manifest.py`), adds its
+inputs, outputs and counts, and sets `exit_code`. Stages must be safe to re-run: a re-run
+skips work whose inputs did not change and resumes after an interruption (ingest: unchanged
+files are skipped, proxies rebuilt only when not confirmed for that exact source). Read-only
+commands (e.g. `ingest --list`) write no manifest.
+
 ## Change a stage contract
 
 Data that crosses a stage boundary is a contract model in `vienna_daily/contracts/`

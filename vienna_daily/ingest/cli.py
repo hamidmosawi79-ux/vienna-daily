@@ -13,15 +13,20 @@ proxy failure gives exit code 1 unless --allow-partial is given; Ctrl+C gives 13
 
 A missing or empty source folder is an error and changes nothing. Clips that left the source
 are marked "missing" and kept (later stages need the history); --prune deletes those rows.
-Every run prints and logs the git commit it runs from.
+Every run prints and logs the git commit it runs from. Every --scan writes a run manifest
+(core/run_manifest.py) to <work_dir>/runs/: code, config hashes, contract and database
+versions, ffprobe / ffmpeg versions, every source file (size + mtime, not hashed: footage is
+large), clips.db (SHA-256) and every proxy, with the counts and the exit status.
+
+Re-running is safe (idempotent) and resumes an interrupted run: unchanged files are skipped,
+a proxy is rebuilt only if it is not confirmed for that exact source, and half-written proxies
+are removed first.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
-import os
-import subprocess
 import sys
 import time
 from collections.abc import Sequence
@@ -30,8 +35,10 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from vienna_daily.contracts import ClipRecord
+from vienna_daily.contracts import ClipRecord, FileRef
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
+from vienna_daily.core.media_tools import tool_version
+from vienna_daily.core.run_manifest import RunManifestError, RunRecorder, code_version, file_ref
 from vienna_daily.ingest.errors import IngestError, SourceChangedError
 from vienna_daily.ingest.index import (
     INTERRUPTED_PROBE,
@@ -40,6 +47,7 @@ from vienna_daily.ingest.index import (
     PROXY_SKIPPED,
     STATUS_OK,
     ClipIndex,
+    ScanResult,
     scan,
 )
 from vienna_daily.ingest.probe import probe_file
@@ -54,36 +62,6 @@ from vienna_daily.ingest.settings import IngestSettings, load_ingest_settings
 
 log = logging.getLogger("vienna_daily.ingest.cli")
 INTERRUPTED_PROXY = "interrupted before the proxy was finished"
-
-
-def code_version(root: Path) -> str:
-    """The git commit the code runs from ("+dirty" if tracked files differ), for run logs.
-
-    Inherited GIT_* variables are dropped: inside a git hook GIT_DIR / GIT_INDEX_FILE point at
-    another repository, and `git -C root` would then report that repository's commit.
-
-    Stage 5.5 item 7 replaces this with a full run manifest."""
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    try:
-        sha = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=True,
-            env=env,
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=True,
-            env=env,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return "unknown (not a git checkout)"
-    return f"{sha}+dirty" if dirty else sha
 
 
 def _mib(size: int) -> str:
@@ -131,12 +109,14 @@ def run_scan(
     allow_partial: bool = False,
     prune: bool = False,
     backup_dir: Path | None = None,
+    run: RunRecorder | None = None,
 ) -> int:
     """Index (and optionally proxy) every source file. Returns the exit code.
 
     Any probe or proxy failure gives exit code 1, unless allow_partial is set. A missing or
     empty source folder is an error and changes nothing. Clips no longer in the source are
-    marked "missing" (kept); prune=True deletes those rows.
+    marked "missing" (kept); prune=True deletes those rows. `run` (if given) records the
+    inputs, outputs and counts in the run manifest.
     """
     sources = settings.sources
     ensure_outside(db_path, sources)
@@ -148,6 +128,16 @@ def run_scan(
             "(drive unplugged or wrong 'source' in config/ingest.yaml?); nothing was changed"
         )
     before = snapshot(files)
+    if run is not None:
+        for source, state in before.items():
+            run.add_input(
+                FileRef(
+                    role="source",
+                    path=str(source),
+                    size=state.size,
+                    fingerprint=f"size={state.size} mtime_ns={state.mtime_ns}",
+                )
+            )
     print(f"Sources: {', '.join(str(s) for s in sources)} ({len(files)} files, read only)")
     failures = 0
     try:
@@ -171,6 +161,7 @@ def run_scan(
                     print(f"pruned   {Path(path).name} (missing row deleted: --prune)")
                     log.warning("Pruned missing clip row %s", path)
             failures = len(result.errors)
+            counts = ProxyCounts()
             if proxies:
                 counts = _make_proxies(index, files, settings, proxies_dir)
                 failures += counts.failed
@@ -180,6 +171,10 @@ def run_scan(
                         print(f"  {record.proxy_status:<7} {record.name}: {record.proxy_reason}")
             print()
             print(format_table(index.all()))
+            if run is not None:
+                _record(run, index, proxies, result, counts, failures)
+        if run is not None:  # after closing: the file is complete
+            run.add_output(file_ref("clips_db", db_path))
     finally:
         # Runs even if the scan failed or was interrupted: a changed source must never go
         # unnoticed (a SourceChangedError raised here replaces any other error).
@@ -187,8 +182,39 @@ def run_scan(
         print(f"\nSource check: {checked} files unchanged (size + mtime before and after)")
     if failures and allow_partial:
         print(f"--allow-partial: {failures} failure(s) allowed, exit code 0")
+        if run is not None:
+            run.partial = True
         return 0
     return 1 if failures else 0
+
+
+def _record(
+    run: RunRecorder,
+    index: ClipIndex,
+    proxies: bool,
+    result: ScanResult,
+    counts: ProxyCounts,
+    failures: int,
+) -> None:
+    """Outputs and counts of one scan, for the run manifest."""
+    for record in index.all():
+        if proxies and record.proxy_status == PROXY_OK and record.proxy_path:
+            proxy = Path(record.proxy_path)
+            if proxy.is_file():  # sizes only: proxies are large, their source is fingerprinted
+                run.add_output(
+                    file_ref("proxy", proxy, hashed=False, fingerprint=record.fingerprint)
+                )
+    for name, value in (
+        ("indexed", len(result.indexed)),
+        ("skipped_unchanged", len(result.skipped)),
+        ("errors", len(result.errors)),
+        ("missing", len(result.missing)),
+        ("proxies_ok", counts.ok),
+        ("proxies_failed", counts.failed),
+        ("proxies_skipped", counts.skipped),
+        ("failures", failures),
+    ):
+        run.count(name, value)
 
 
 def _make_proxies(
@@ -275,7 +301,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         paths = build_paths(config, create=False)
         db_path = paths.work_dir / "clips.db"
         proxies_dir = paths.work_dir / "proxies"
-        for output in (*paths.outputs(), db_path, proxies_dir):
+        runs_dir = paths.work_dir / "runs"
+        for output in (*paths.outputs(), db_path, proxies_dir, runs_dir):
             ensure_outside(output, settings.sources)
         # Only the folders ingest writes to.
         for folder in (paths.work_dir, paths.logs_dir):
@@ -288,16 +315,33 @@ def main(argv: Sequence[str] | None = None) -> int:
             with ClipIndex(db_path, config.backup_dir) as index:
                 print(format_table(index.all()))
             return 0
-        return run_scan(
-            settings,
-            db_path,
-            proxies_dir,
-            args.proxies,
-            ZoneInfo(config.timezone),
-            allow_partial=args.allow_partial,
-            prune=args.prune,
-            backup_dir=config.backup_dir,
-        )
+        zone = ZoneInfo(config.timezone)
+        with RunRecorder(
+            "ingest",
+            runs_dir,
+            config.project_root,
+            ["vienna_daily.ingest", *(sys.argv[1:] if argv is None else argv)],
+            lambda: datetime.now(zone),
+            databases={"clips.db": db_path},
+            tools=("ffprobe", "ffmpeg") if args.proxies else ("ffprobe",),
+            version_of=lambda name: tool_version(name),
+            exit_codes={SourceChangedError: 2},  # as below; any other error: 1
+            code=code,
+        ) as run:
+            print(f"Run manifest: {run.path}")
+            exit_code = run_scan(
+                settings,
+                db_path,
+                proxies_dir,
+                args.proxies,
+                zone,
+                allow_partial=args.allow_partial,
+                prune=args.prune,
+                backup_dir=config.backup_dir,
+                run=run,
+            )
+            run.exit_code = exit_code
+        return exit_code
     except KeyboardInterrupt:
         print(
             "error: interrupted; the clip in progress is recorded in clips.db "
@@ -308,6 +352,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     except SourceChangedError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except (IngestError, ConfigError) as exc:
+    except (IngestError, ConfigError, RunManifestError) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

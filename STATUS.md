@@ -183,6 +183,12 @@ their own git worktree and log the commit SHA.
   and flags. Only the words true / false are booleans; yes / no / on / off / y / n / True ...
   are refused with the file, line and key named (`dry_run: off` was read as false = real
   publishing). A key given twice is refused. The committed config files read exactly as before.
+- Stage 5.5 item 7a (2026-12-06): run manifests. contracts/run.py (run_manifest v1) and
+  core/run_manifest.py (RunRecorder); every `ingest --scan` writes
+  data/work/runs/ingest_<started>_<id>.json: commit, config hashes, contract and DB versions,
+  ffprobe/ffmpeg versions, every source (size + mtime), clips.db (SHA-256), every proxy,
+  counts and status (running / ok / partial / failed / interrupted). Re-runs stay idempotent
+  and resume (tested). code_version moved from ingest/cli.py to core/run_manifest.py.
 - Repo moved (2026-12-05): primary repo github.com/hamidmosawi79-ux/vienna-daily (every
   branch and the v0.1.0 tag, SHAs verified). The old repo hamidmosawi77-max/vienna-daily is
   kept read-only (remote old-origin; PRs #1-#14 stay there) until the lead archives it.
@@ -202,7 +208,8 @@ their own git worktree and log the commit SHA.
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 
 ## Next
-- Stage 5.5, in order, one PR each (items 1, 2, 5 and 6 done): 7 -> 8 -> 9b;
+- Stage 5.5, in order, one PR each (items 1, 2, 5, 6 and 7a done): 7b (Daily Fact
+  manifest; its location in data/store needs the lead's decision) -> 8 -> 9b;
   checkpoint C: report, CHANGELOG, tag v0.2.0.
 - Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
   a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in

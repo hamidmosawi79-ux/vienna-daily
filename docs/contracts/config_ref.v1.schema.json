@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "config_version": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Config Version"
+    },
+    "sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Sha256",
+      "type": "string"
+    }
+  },
+  "required": [
+    "sha256",
+    "config_version"
+  ],
+  "title": "ConfigRef",
+  "type": "object"
+}
