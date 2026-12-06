@@ -53,7 +53,9 @@ def test_a_dry_run_writes_no_plan(project: Config, capsys: pytest.CaptureFixture
     assert "Skipped DJI_x.MP4: no valid proxy" in out and "Skipped DJI_y.MP4: status missing" in out
     assert "Analysing DJI_20250101_0012.MP4 (1/3)" in out
     assert "Plan for 2026-12-10:" in out and "long_16x9:" in out and "vertical_9x16:" in out
-    assert "9:16 upscaled:" in out and "(1.2516x)" in out and "min unused left" in out
+    assert (
+        "9:16 upscaled: " in out and " vertical shots (1.2516x)" in out and "min unused left" in out
+    )
     assert "(no usable-area rule)" in out and "WARNING: unused footage left" in out
     assert "Dry run: no plan written." in out and "16:9 windows: " in out
     assert (project.output_dir / "shot_plans" / "dry-run-2026-12-10.png").is_file()

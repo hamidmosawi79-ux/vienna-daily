@@ -415,7 +415,11 @@ def test_the_shortcut_command_points_at_vienna_bat(tmp_path: Path) -> None:
 # --------------------------------------------------------------------- real helpers / main
 
 
-def test_the_real_runner_and_git_helpers(tmp_path: Path) -> None:
+def test_the_real_runner_and_git_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A git hook run from a worktree exports GIT_DIR etc.; without this, git would find the
+    # repository even in tmp_path.
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+        monkeypatch.delenv(name, raising=False)
     run = menu._run_in(tmp_path)
     assert run([sys.executable, "-c", "import sys; sys.exit(4)"]) == 4
     with pytest.raises(menu.MenuError, match="could not start"):

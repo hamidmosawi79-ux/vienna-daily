@@ -92,10 +92,18 @@ def summary(plan: ShotPlan) -> list[str]:
     lines = [f"Plan for {plan.date}: {len(plan.shots)} shots"]
     for name, pick in plan.profiles.items():
         lines.append(f"  {name}: {len(pick.shots)} shots, {pick.seconds:.0f} s")
-    flagged = [s for s in plan.shots if s.crop_9x16 is not None and s.crop_9x16.upscale > 1.0]
-    if flagged:
+    vertical = {sid for p in plan.profiles.values() if p.vertical for sid in p.shots}
+    flagged = [
+        s
+        for s in plan.shots
+        if s.id in vertical and s.crop_9x16 is not None and s.crop_9x16.upscale > 1.0
+    ]
+    if flagged:  # only the shots the vertical profile uses
         factors = sorted({s.crop_9x16.upscale for s in flagged if s.crop_9x16 is not None})
-        lines.append(f"  9:16 upscaled: {len(flagged)} shots ({', '.join(map(str, factors))}x)")
+        lines.append(
+            f"  9:16 upscaled: {len(flagged)} of {len(vertical)} vertical shots "
+            f"({', '.join(map(str, factors))}x)"
+        )
     closeups = sum(s.face_closeup for s in plan.shots)
     if closeups:
         lines.append(f"  face close-ups (penalised): {closeups}")
