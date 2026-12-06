@@ -31,6 +31,14 @@ crop:
   # 16:9 never upscales (a hard rule, not a setting). 9:16 may, up to this factor; every shot
   # above 1.0 is flagged in the plan and on the contact sheet with its factor.
   max_upscale_9x16: 1.26
+  # Placement of both windows, fixed per shot. Score of a position = share of the shot's edges
+  # (detail) inside the window - fast_motion_penalty x the window's mean fast-motion share -
+  # center_bias x the window centre's distance from the frame centre (fractions of the usable
+  # width). On driving footage the most motion is at the sides (roadside objects, blurred)
+  # while the subject is near the centre, so motion counts against a position and the window
+  # leaves the centre only when one side clearly holds more detail.
+  center_bias: 0.5
+  fast_motion_penalty: 1.0
 
 # Usable area per camera mount: fractions of the UPRIGHT frame left out on each side (e.g. a
 # dashboard). First rule whose pattern matches the file name wins (fnmatch, case-insensitive);

@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Crop placement (lead's review of 6b/6c): a centre prior. A window's position scores its
+  share of the shot's edges, minus `crop.fast_motion_penalty` (1.0) x its share of fast
+  motion (roadside objects rushing past, blurred), minus `crop.center_bias` (0.5) x its
+  distance from the centre; it leaves the centre only when one side clearly holds more
+  detail. The analysis keeps separate edge and fast-motion profiles (cache layout 3,
+  ANALYSIS_VERSION 3).
 - Stage 6c: `scenes/framing.py`, the face penalty and the crop windows of a candidate.
   YuNet looks for faces in every sampled frame (usable area only); the largest face's share
   decides: up to 0.02 no penalty, from 0.08 the shot is excluded, a linear penalty between.

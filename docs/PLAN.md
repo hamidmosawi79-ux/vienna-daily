@@ -79,7 +79,9 @@ Rules: coverage ≥ 90%, ruff + mypy clean, CI green, small logical commits.
   shots per clip, min gap between picks in a clip); usable area per camera mount by
   file-name pattern (dashboard excluded from scoring, crops and render); 9:16 full-bleed with
   an upscale up to `crop.max_upscale_9x16` (1.26), flagged per shot; 16:9 never upscales;
-  1080p sources are 16:9 only. Contract: `shot_plan` v1 (`vienna_daily/contracts/scenes.py`).
+  1080p sources are 16:9 only. Crop placement has a centre prior: a window leaves the centre
+  only when one side clearly holds more detail (edges); fast roadside motion counts against
+  a position (`crop.center_bias`, `crop.fast_motion_penalty`). Contract: `shot_plan` v1 (`vienna_daily/contracts/scenes.py`).
   PRs 6a-6e; a verified store backup before the first real plan.
 
 ### Stage 7 additions
@@ -87,7 +89,8 @@ Rules: coverage ≥ 90%, ruff + mypy clean, CI green, small logical commits.
 - **Per-profile overlay layout and safe zones**, from `config/render.yaml`. An automated test
   checks that no text box intersects a profile's unsafe zone.
 - **Never upscale:** fail if the crop source is smaller than the profile's target size.
-- **Privacy:** face and licence-plate blur at render.
+- **Privacy:** face and licence-plate blur at render. Detection runs on the SOURCE resolution,
+  never the 540p proxies (small faces and plates are missed at 540p; lead, 2026-12-06).
 - **Persian text:** RTL shaping test.
 - **Audio:** loudness normalisation.
 - **End-to-end smoke test in CI** on a tiny fixture clip, for both profiles: key frames

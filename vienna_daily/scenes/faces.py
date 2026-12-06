@@ -23,8 +23,9 @@ MODEL = PROJECT_ROOT / "assets" / "models" / "face_detection_yunet_2023mar.onnx"
 MODEL_SHA256 = (
     "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"  # pragma: allowlist secret
 )
-# Bump when the analysis itself changes (cache key). 2: energy profiles and face boxes.
-ANALYSIS_VERSION = "2"
+# Bump when the analysis itself changes (cache key). 2: energy profiles and face boxes;
+# 3: separate edge and fast-motion profiles.
+ANALYSIS_VERSION = "3"
 
 
 class FaceModelError(Exception):

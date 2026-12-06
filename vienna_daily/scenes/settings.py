@@ -65,6 +65,8 @@ class Variety(_Strict):
 
 class Crop(_Strict):
     max_upscale_9x16: float = Field(ge=1.0, le=2.0)
+    center_bias: float = Field(ge=0, le=10)  # cost per unit of distance from the centre
+    fast_motion_penalty: float = Field(ge=0, le=10)  # cost of fast (blurred) motion
 
 
 class UsableRule(_Strict):

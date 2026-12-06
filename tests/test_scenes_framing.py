@@ -23,7 +23,8 @@ from vienna_daily.scenes.settings import load_scenes_settings
 
 SETTINGS = load_scenes_settings()  # the committed config/scenes.yaml
 FACES = SETTINGS.faces
-MAX_UP = SETTINGS.crop.max_upscale_9x16
+CROP = SETTINGS.crop
+MAX_UP = CROP.max_upscale_9x16
 DASHBOARD = SETTINGS.usable_area_for("DJI_20261112_0010.MP4")
 WHOLE = SETTINGS.usable_area_for("DJI_20250101_0009.MP4")
 
@@ -37,7 +38,7 @@ def info(width: int = 3840, height: int = 2160, rotation: int = -180) -> MediaIn
 
 def candidate(energy: tuple[float, ...] = (), face_share: float = 0.0) -> Candidate:
     return Candidate("D:/footage/DJI_20261112_0010.MP4", 0, 6, 100, 0.45, 0, 0.03,
-                     1, 1, 1, None, face_share=face_share, energy=energy)  # fmt: skip
+                     1, 1, 1, None, face_share=face_share, edges=energy)  # fmt: skip
 
 
 def test_the_committed_rules() -> None:
@@ -59,18 +60,32 @@ def test_face_penalty_steps() -> None:
     assert face_penalty(FACES.exclude_area, FACES) == (1.0, True, True)
 
 
-def test_place_finds_the_energy_and_breaks_ties_towards_the_centre() -> None:
-    right = tuple([0.0] * 48 + [1 / 16] * 16)  # everything in the right quarter
-    assert place(right, 0.25) == pytest.approx(0.75)
+def test_place_centres_uniform_detail() -> None:
+    assert place((), (), 0.25, CROP) == pytest.approx(0.375)  # no profile: centred
+    assert place(tuple([1 / 64] * 64), (), 0.25, CROP) == pytest.approx(0.375)
+    assert place((1.0,), (), 1.0, CROP) == 0.0 and place((1.0,), (), 1.2, CROP) == 0.0
+
+
+def test_place_moves_only_for_clearly_more_detail() -> None:
+    right = tuple([0.0] * 48 + [1 / 16] * 16)  # all detail in the right quarter
+    assert place(right, (), 0.25, CROP) == pytest.approx(0.75)
     left = tuple([1 / 16] * 16 + [0.0] * 48)
-    assert place(left, 0.25) == pytest.approx(0.0)
-    assert place((), 0.25) == pytest.approx(0.375)  # no profile: centred
-    assert place(tuple([1 / 64] * 64), 0.25) == pytest.approx(0.375)  # even: centred
-    assert place(right, 1.0) == 0.0 and place(right, 1.2) == 0.0
+    assert place(left, (), 0.25, CROP) == pytest.approx(0.0)
+    slightly = tuple([0.55 / 32] * 32 + [0.45 / 32] * 32)  # 55 % left, 45 % right
+    assert place(slightly, (), 0.25, CROP) == pytest.approx(0.375)  # stays centred
+
+
+def test_fast_motion_at_the_side_keeps_the_window_centred() -> None:
+    edges = tuple([0.5 / 48] * 48 + [0.5 / 16] * 16)  # the right quarter holds half the edges
+    assert place(edges, (), 0.25, CROP) == pytest.approx(0.75)  # detail alone would move it
+    rushing = tuple([0.0] * 48 + [0.8] * 16)  # ... but it is roadside motion (blur)
+    assert place(edges, rushing, 0.25, CROP) == pytest.approx(0.375)
+    no_bias = CROP.model_copy(update={"center_bias": 0.0, "fast_motion_penalty": 0.0})
+    assert place(edges, rushing, 0.25, no_bias) == pytest.approx(0.75)
 
 
 def test_4k_with_the_dashboard_rule() -> None:
-    framing = frame(candidate(tuple([0.0] * 48 + [1 / 16] * 16)), info(), DASHBOARD, FACES, MAX_UP)
+    framing = frame(candidate(tuple([0.0] * 48 + [1 / 16] * 16)), info(), DASHBOARD, FACES, CROP)
     wide, tall = framing.crop_16x9, framing.crop_9x16
     assert wide is not None and tall is not None and framing.excluded == ""
     # above the dashboard: 2160 * 0.71 = 1534 rows
@@ -82,7 +97,7 @@ def test_4k_with_the_dashboard_rule() -> None:
 
 
 def test_4k_without_a_rule_uses_the_whole_frame() -> None:
-    framing = frame(candidate(), info(), WHOLE, FACES, MAX_UP)
+    framing = frame(candidate(), info(), WHOLE, FACES, CROP)
     assert framing.crop_16x9 is not None and framing.crop_9x16 is not None
     assert (framing.crop_16x9.width, framing.crop_16x9.height) == (3840, 2160)
     assert framing.crop_16x9.upscale == 0.5
@@ -92,20 +107,20 @@ def test_4k_without_a_rule_uses_the_whole_frame() -> None:
 
 
 def test_1080p_is_16x9_only_and_never_upscaled() -> None:
-    framing = frame(candidate(), info(1920, 1080, 0), WHOLE, FACES, MAX_UP)
+    framing = frame(candidate(), info(1920, 1080, 0), WHOLE, FACES, CROP)
     assert framing.crop_16x9 is not None and framing.crop_16x9.upscale == 1.0
     assert framing.crop_9x16 is None and framing.excluded == ""
 
 
 def test_a_usable_area_below_1080_rows_cannot_be_16x9() -> None:
-    framing = frame(candidate(), info(1920, 1080, 0), DASHBOARD, FACES, MAX_UP)
+    framing = frame(candidate(), info(1920, 1080, 0), DASHBOARD, FACES, CROP)
     assert framing.crop_16x9 is None and framing.crop_9x16 is None
     assert framing.excluded == EXCLUDED_16X9
 
 
 def test_a_narrow_usable_area_uses_its_full_width() -> None:
     narrow = UsableArea(top=0, bottom=0, left=0.2, right=0.2, rule="narrow*")
-    framing = frame(candidate(), info(), narrow, FACES, MAX_UP)
+    framing = frame(candidate(), info(), narrow, FACES, CROP)
     wide = framing.crop_16x9
     assert wide is not None and (wide.width, wide.height) == (2304, 1296)
     assert (wide.x, wide.y, wide.upscale) == (768, 432, 0.8333)  # centred vertically
@@ -114,19 +129,19 @@ def test_a_narrow_usable_area_uses_its_full_width() -> None:
 
 def test_a_too_narrow_usable_area_cannot_be_16x9() -> None:
     narrow = UsableArea(top=0, bottom=0, left=0.3, right=0.3, rule="narrow*")
-    framing = frame(candidate(), info(), narrow, FACES, MAX_UP)  # 1536 x 864: 1.25x
+    framing = frame(candidate(), info(), narrow, FACES, CROP)  # 1536 x 864: 1.25x
     assert framing.excluded == EXCLUDED_16X9 and framing.crop_16x9 is None
 
 
 def test_faces_penalise_or_exclude() -> None:
-    near = frame(candidate(face_share=0.05), info(), WHOLE, FACES, MAX_UP)
+    near = frame(candidate(face_share=0.05), info(), WHOLE, FACES, CROP)
     assert near.face_closeup and near.face_penalty == 0.5 and near.excluded == ""
-    close = frame(candidate(face_share=0.2), info(), WHOLE, FACES, MAX_UP)
+    close = frame(candidate(face_share=0.2), info(), WHOLE, FACES, CROP)
     assert close.excluded == EXCLUDED_FACE and close.crop_16x9 is not None
 
 
 def test_a_portrait_source_is_framed_upright() -> None:
-    framing = frame(candidate(), info(3840, 2160, 90), WHOLE, FACES, MAX_UP)
+    framing = frame(candidate(), info(3840, 2160, 90), WHOLE, FACES, CROP)
     assert framing.crop_9x16 is not None and framing.crop_9x16.height == 3840
     assert framing.crop_16x9 is not None and framing.crop_16x9.width == 2160
 
@@ -148,18 +163,18 @@ def test_real_faces_pass_and_framing(tmp_path: Path) -> None:
     assert found.face_confidence == FACES.min_confidence
     assert len(found.faces) == len(found.samples) == 8 and not any(found.faces)
     (shot,) = candidates(found, ANALYSIS)
-    framing = frame(shot, clip.info or info(), DASHBOARD, FACES, MAX_UP)
+    framing = frame(shot, clip.info or info(), DASHBOARD, FACES, CROP)
     assert framing.crop_9x16 is not None and framing.crop_9x16.upscale == 1.2516
 
 
 def test_a_small_source_with_a_dashboard_is_excluded_not_a_crash() -> None:
-    framing = frame(candidate(), info(1280, 720, 0), DASHBOARD, FACES, MAX_UP)  # 511 rows
+    framing = frame(candidate(), info(1280, 720, 0), DASHBOARD, FACES, CROP)  # 511 rows
     assert framing.excluded == EXCLUDED_16X9 and framing.crop_16x9 is None
 
 
 def test_odd_usable_edges_give_even_offsets() -> None:
     odd = UsableArea(top=0.0005, bottom=0.0, left=0.0003, right=0.0, rule="odd*")
-    framing = frame(candidate(tuple([0.0] * 63 + [1.0])), info(), odd, FACES, MAX_UP)
+    framing = frame(candidate(tuple([0.0] * 63 + [1.0])), info(), odd, FACES, CROP)
     for window in (framing.crop_16x9, framing.crop_9x16):
         assert window is not None
         assert window.x % 2 == 0 and window.y % 2 == 0 and window.width % 2 == 0

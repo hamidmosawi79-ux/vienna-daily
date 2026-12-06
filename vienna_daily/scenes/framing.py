@@ -11,9 +11,13 @@ dashboard). One window per shot and profile, fixed for the whole shot (no pan in
   (1.26 by default, the lead's decision); above that the shot is 16:9 only (1080p sources).
   Every window over 1.0x keeps its factor (`upscale`) so the plan and the contact sheet flag
   it.
-- Horizontal placement (both): where the candidate's edges and motion are (its mean energy
-  profile across the usable width): the window holding the most energy; ties go to the one
-  nearest the centre. Vertically the window is centred in the usable area.
+- Horizontal placement (both): a centre prior. On driving footage the most motion and edges
+  are at the sides (roadside objects rushing past, blurred) while the subject is near the
+  centre (the road ahead, facades, the view). So a position scores its share of the edges,
+  minus `crop.fast_motion_penalty` x its share of fast motion (blur counts against it), minus
+  `crop.center_bias` x its distance from the centre: the window leaves the centre only when
+  one side clearly holds more detail. Ties: nearest the centre. Vertically the window is
+  centred in the usable area.
 
 Faces (YuNet, on the usable area of each sample): the largest face's share of the usable area
 decides. Up to `faces.closeup_area`: no penalty. From `faces.exclude_area` on: the shot is
@@ -23,7 +27,7 @@ excluded (privacy). In between, the penalty rises linearly from 0 to 1 and the s
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -31,7 +35,7 @@ import numpy as np
 from vienna_daily.contracts.clip import MediaInfo
 from vienna_daily.contracts.scenes import CropWindow, UsableArea
 from vienna_daily.scenes.analysis import Candidate
-from vienna_daily.scenes.settings import Faces
+from vienna_daily.scenes.settings import Crop, Faces
 
 PLACES = 201  # window positions tried across the free width
 EXCLUDED_FACE = "close-up face"
@@ -63,25 +67,34 @@ def face_penalty(share: float, faces: Faces) -> tuple[float, bool, bool]:
     return round(penalty, 4), True, False
 
 
-def place(energy: Sequence[float], width: float) -> float:
-    """Start (0..1 - width) of the window of `width` (a share of the usable width) that holds
-    the most energy; ties: nearest the centre. No profile: centred."""
+def place(edges: Sequence[float], fast: Sequence[float], width: float, crop: Crop) -> float:
+    """Start (0..1 - width) of the window of `width` (a share of the usable width) with the
+    best score: its share of the edges - crop.fast_motion_penalty x its mean fast-motion
+    share - crop.center_bias x its centre's distance from the frame centre. Ties: nearest the
+    centre. No edge profile: centred."""
     free = 1.0 - width
     if free <= 0:
         return 0.0
-    if not energy or sum(energy) <= 0:
+    if not edges or sum(edges) <= 0:
         return free / 2
-    bins = np.asarray(energy, dtype=np.float64)
-    edges = np.linspace(0.0, 1.0, len(bins) + 1)
-    cumulative = np.concatenate([[0.0], np.cumsum(bins)])
 
-    def held(start: float) -> float:
-        return float(
-            np.interp(start + width, edges, cumulative) - np.interp(start, edges, cumulative)
-        )
+    def integral(values: Sequence[float]) -> Callable[[float], float]:
+        bins = np.asarray(values, dtype=np.float64)
+        grid = np.linspace(0.0, 1.0, len(bins) + 1)
+        total = np.concatenate([[0.0], np.cumsum(bins)])
+        return lambda at: float(np.interp(at, grid, total))
+
+    held = integral(edges)
+    moving = integral([v / len(fast) for v in fast]) if fast else (lambda at: 0.0)
+
+    def score(start: float) -> float:
+        detail = held(start + width) - held(start)
+        blur = (moving(start + width) - moving(start)) / width
+        off = abs(start + width / 2 - 0.5)
+        return detail - crop.fast_motion_penalty * blur - crop.center_bias * off
 
     starts = np.linspace(0.0, free, PLACES)
-    best = max(starts, key=lambda s: (round(held(s), 9), -abs(s - free / 2)))
+    best = max(starts, key=lambda s: (round(score(s), 9), -abs(s - free / 2)))
     return float(best)
 
 
@@ -126,7 +139,7 @@ def frame(
     info: MediaInfo,
     usable: UsableArea,
     faces: Faces,
-    max_upscale_9x16: float,
+    crop: Crop,
     out_16x9: tuple[int, int] = (1920, 1080),
     out_9x16: tuple[int, int] = (1080, 1920),
 ) -> Framing:
@@ -138,13 +151,23 @@ def frame(
 
     wide_aspect = out_16x9[0] / out_16x9[1]
     wide_width = min(uw, uh * wide_aspect)
-    wide = _window(box, wide_aspect, out_16x9[1], place(candidate.energy, wide_width / uw), 1.0)
+    wide = _window(
+        box,
+        wide_aspect,
+        out_16x9[1],
+        place(candidate.edges, candidate.fast, wide_width / uw, crop),
+        1.0,
+    )
     if wide is None:  # 16:9 never upscales
         return Framing(None, None, penalty, closeup, EXCLUDED_16X9)
 
     tall_aspect = out_9x16[0] / out_9x16[1]
     tall_width = min(uw, uh * tall_aspect)
     tall = _window(
-        box, tall_aspect, out_9x16[1], place(candidate.energy, tall_width / uw), max_upscale_9x16
+        box,
+        tall_aspect,
+        out_9x16[1],
+        place(candidate.edges, candidate.fast, tall_width / uw, crop),
+        crop.max_upscale_9x16,
     )
     return Framing(wide, tall, penalty, closeup, EXCLUDED_FACE if face_excluded else "")
