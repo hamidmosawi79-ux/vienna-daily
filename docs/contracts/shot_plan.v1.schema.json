@@ -1,0 +1,458 @@
+{
+  "$defs": {
+    "CropWindow": {
+      "additionalProperties": false,
+      "properties": {
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "upscale": {
+          "exclusiveMinimum": 0,
+          "maximum": 2.0,
+          "title": "Upscale",
+          "type": "number"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "integer"
+        },
+        "x": {
+          "minimum": 0,
+          "title": "X",
+          "type": "integer"
+        },
+        "y": {
+          "minimum": 0,
+          "title": "Y",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height",
+        "upscale"
+      ],
+      "title": "CropWindow",
+      "type": "object"
+    },
+    "MediaInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "bit_depth": {
+          "title": "Bit Depth",
+          "type": "integer"
+        },
+        "codec": {
+          "title": "Codec",
+          "type": "string"
+        },
+        "color_primaries": {
+          "title": "Color Primaries",
+          "type": "string"
+        },
+        "color_transfer": {
+          "title": "Color Transfer",
+          "type": "string"
+        },
+        "creation_time": {
+          "title": "Creation Time",
+          "type": "string"
+        },
+        "duration": {
+          "minimum": 0,
+          "title": "Duration",
+          "type": "number"
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Fps"
+        },
+        "has_audio": {
+          "title": "Has Audio",
+          "type": "boolean"
+        },
+        "height": {
+          "minimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "pix_fmt": {
+          "title": "Pix Fmt",
+          "type": "string"
+        },
+        "rotation": {
+          "title": "Rotation",
+          "type": "integer"
+        },
+        "width": {
+          "minimum": 0,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "duration",
+        "width",
+        "height",
+        "fps",
+        "codec",
+        "pix_fmt",
+        "bit_depth",
+        "color_transfer",
+        "color_primaries",
+        "rotation",
+        "has_audio",
+        "creation_time"
+      ],
+      "title": "MediaInfo",
+      "type": "object"
+    },
+    "PlanClip": {
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": {
+          "minLength": 1,
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "info": {
+          "$ref": "#/$defs/MediaInfo"
+        },
+        "notes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Notes",
+          "type": "array"
+        },
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "unused_seconds": {
+          "minimum": 0,
+          "title": "Unused Seconds",
+          "type": "number"
+        },
+        "upright_height": {
+          "exclusiveMinimum": 0,
+          "title": "Upright Height",
+          "type": "integer"
+        },
+        "upright_width": {
+          "exclusiveMinimum": 0,
+          "title": "Upright Width",
+          "type": "integer"
+        },
+        "usable_area": {
+          "$ref": "#/$defs/UsableArea"
+        }
+      },
+      "required": [
+        "path",
+        "fingerprint",
+        "info",
+        "upright_width",
+        "upright_height",
+        "usable_area",
+        "unused_seconds"
+      ],
+      "title": "PlanClip",
+      "type": "object"
+    },
+    "ProfilePick": {
+      "additionalProperties": false,
+      "properties": {
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "seconds": {
+          "minimum": 0,
+          "title": "Seconds",
+          "type": "number"
+        },
+        "shots": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Shots",
+          "type": "array"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height",
+        "shots",
+        "seconds"
+      ],
+      "title": "ProfilePick",
+      "type": "object"
+    },
+    "Shot": {
+      "additionalProperties": false,
+      "properties": {
+        "audio_lufs": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Audio Lufs"
+        },
+        "clip": {
+          "minLength": 1,
+          "title": "Clip",
+          "type": "string"
+        },
+        "crop_16x9": {
+          "$ref": "#/$defs/CropWindow"
+        },
+        "crop_9x16": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CropWindow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "end": {
+          "exclusiveMinimum": 0,
+          "title": "End",
+          "type": "number"
+        },
+        "face_closeup": {
+          "title": "Face Closeup",
+          "type": "boolean"
+        },
+        "id": {
+          "pattern": "^s[0-9]{3}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "profiles": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Profiles",
+          "type": "array"
+        },
+        "scores": {
+          "$ref": "#/$defs/ShotScores"
+        },
+        "start": {
+          "minimum": 0,
+          "title": "Start",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "clip",
+        "start",
+        "end",
+        "scores",
+        "face_closeup",
+        "crop_16x9",
+        "crop_9x16",
+        "audio_lufs",
+        "profiles"
+      ],
+      "title": "Shot",
+      "type": "object"
+    },
+    "ShotScores": {
+      "additionalProperties": false,
+      "properties": {
+        "brightness": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Brightness",
+          "type": "number"
+        },
+        "face_penalty": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Face Penalty",
+          "type": "number"
+        },
+        "motion": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Motion",
+          "type": "number"
+        },
+        "sharpness": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Sharpness",
+          "type": "number"
+        },
+        "total": {
+          "title": "Total",
+          "type": "number"
+        }
+      },
+      "required": [
+        "sharpness",
+        "brightness",
+        "motion",
+        "face_penalty",
+        "total"
+      ],
+      "title": "ShotScores",
+      "type": "object"
+    },
+    "UsableArea": {
+      "additionalProperties": false,
+      "properties": {
+        "bottom": {
+          "exclusiveMaximum": 0.5,
+          "minimum": 0,
+          "title": "Bottom",
+          "type": "number"
+        },
+        "left": {
+          "exclusiveMaximum": 0.5,
+          "minimum": 0,
+          "title": "Left",
+          "type": "number"
+        },
+        "right": {
+          "exclusiveMaximum": 0.5,
+          "minimum": 0,
+          "title": "Right",
+          "type": "number"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Rule"
+        },
+        "top": {
+          "exclusiveMaximum": 0.5,
+          "minimum": 0,
+          "title": "Top",
+          "type": "number"
+        }
+      },
+      "required": [
+        "top",
+        "bottom",
+        "left",
+        "right",
+        "rule"
+      ],
+      "title": "UsableArea",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "clips": {
+      "items": {
+        "$ref": "#/$defs/PlanClip"
+      },
+      "title": "Clips",
+      "type": "array"
+    },
+    "code": {
+      "minLength": 1,
+      "title": "Code",
+      "type": "string"
+    },
+    "config_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Config Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "date": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "title": "Date",
+      "type": "string"
+    },
+    "profiles": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ProfilePick"
+      },
+      "title": "Profiles",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "shots": {
+      "items": {
+        "$ref": "#/$defs/Shot"
+      },
+      "title": "Shots",
+      "type": "array"
+    },
+    "versions": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Versions",
+      "type": "object"
+    },
+    "warnings": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Warnings",
+      "type": "array"
+    }
+  },
+  "required": [
+    "date",
+    "created_at",
+    "code",
+    "config_sha256",
+    "versions",
+    "clips",
+    "shots",
+    "profiles"
+  ],
+  "title": "ShotPlan",
+  "type": "object"
+}

@@ -1,0 +1,41 @@
+# Scene detection and shot selection (Stage 6). Loaded by vienna_daily/scenes/settings.py.
+# The analysis reads only the 540p proxies; render (Stage 7) reads the sources.
+config_version: 1   # see vienna_daily/core/config_schema.py
+
+look_back_days: 30       # shots in APPROVED plans of the last N days are not used again
+warn_below_plans: 7      # warn when the unused footage is less than this many plans
+
+analysis:
+  sample_fps: 2            # frames per second analysed (sharpness, brightness, motion, faces)
+  scene_threshold: 0.3     # ffmpeg scene score that counts as a cut (0..1)
+  window_seconds: 6        # long runs without a cut are split into windows this long ...
+  window_step_seconds: 2   # ... starting this far apart
+  min_shot_seconds: 3      # shorter candidates are dropped
+
+scoring:                   # weights of the parts of a shot's total score
+  sharpness: 1.0
+  brightness: 1.0
+  motion: 1.0
+  face_penalty: 2.0
+
+faces:                     # YuNet (assets/models), on the usable area of sampled frames
+  min_confidence: 0.6
+  closeup_area: 0.02       # a face box above this share of the usable area: penalty
+  exclude_area: 0.08       # above this: the shot is not used at all
+
+variety:
+  max_same_clip_in_a_row: 2   # at most this many consecutive shots from one clip
+  min_gap_seconds: 20         # between two picks from the same clip
+
+crop:
+  # 16:9 never upscales (a hard rule, not a setting). 9:16 may, up to this factor; every shot
+  # above 1.0 is flagged in the plan and on the contact sheet with its factor.
+  max_upscale_9x16: 1.26
+
+# Usable area per camera mount: fractions of the UPRIGHT frame left out on each side (e.g. a
+# dashboard). First rule whose pattern matches the file name wins (fnmatch, case-insensitive);
+# a clip that matches none uses the whole frame and the plan notes "no usable-area rule".
+# Scoring, crop windows and render use only the usable area.
+usable_area:
+  - pattern: "DJI_20261112*"   # 0010, 0011: dashboard + tissue box, measured 2026-12-06
+    bottom: 0.29

@@ -1,0 +1,219 @@
+"""Contracts of Stage 6 (scene selection): the shot plan render reads, and its decision.
+
+A ShotPlan is written once per publication date to data/store/shot_plans/ (create-only) and
+never changed. Hamid approves or rejects it with a separate ShotPlanDecision file that names
+the plan's SHA-256; only approved plans count for the no-reuse history, and render (Stage 7)
+refuses a plan without an approval for exactly that file.
+
+Coordinates: every crop window is in pixels of the UPRIGHT source frame at full source
+resolution (the source's rotation already applied, as ffmpeg's autorotate shows it). Times are
+seconds from the start of the source's video stream. Render reads the SOURCE file (never the
+proxy) and checks its fingerprint first.
+
+Upscale = output size / crop size. 16:9 never upscales (<= 1.0, enforced here); 9:16 may up to
+scenes.yaml crop.max_upscale_9x16 (checked by the planner; capped at MAX_UPSCALE here). Every
+crop above 1.0 is visible as its `upscale` and is flagged on the contact sheet.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, ClassVar, Literal, Self
+
+from pydantic import Field, model_validator
+
+from vienna_daily.contracts.base import Contract
+from vienna_daily.contracts.clip import MediaInfo
+from vienna_daily.contracts.fact import IsoDate
+from vienna_daily.contracts.render import PROFILE_NAME
+from vienna_daily.contracts.run import SHA256
+
+MAX_UPSCALE = 2.0  # sanity cap; the configured limit is far lower
+SHOT_ID = r"^s[0-9]{3}$"
+
+
+def _shot_plan_0_to_1(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 0 never existed on disk; the step keeps the one-step-per-version rule."""
+    return {**data, "schema_version": 1}
+
+
+class UsableArea(Contract):
+    """Fractions of the upright frame left out on each side (e.g. a dashboard at the bottom),
+    from the first scenes.yaml usable_area rule whose pattern matches the file name."""
+
+    CONTRACT: ClassVar[str] = "usable_area"
+    VERSION: ClassVar[int] = 1
+
+    top: float = Field(ge=0, lt=0.5)
+    bottom: float = Field(ge=0, lt=0.5)
+    left: float = Field(ge=0, lt=0.5)
+    right: float = Field(ge=0, lt=0.5)
+    rule: str | None  # the matching pattern; None: no rule matched (the whole frame is used)
+
+    def box(self, width: int, height: int) -> tuple[int, int, int, int]:
+        """(x, y, w, h) of the usable area in a width x height upright frame."""
+        x, y = round(width * self.left), round(height * self.top)
+        return x, y, width - x - round(width * self.right), height - y - round(height * self.bottom)
+
+
+class PlanClip(Contract):
+    """One source clip the planner looked at."""
+
+    CONTRACT: ClassVar[str] = "plan_clip"
+    VERSION: ClassVar[int] = 1
+
+    path: str = Field(min_length=1)
+    fingerprint: str = Field(min_length=1)  # clips.db fingerprint; render checks it
+    info: MediaInfo
+    upright_width: int = Field(gt=0)  # info.width/height with the rotation applied
+    upright_height: int = Field(gt=0)
+    usable_area: UsableArea
+    unused_seconds: float = Field(ge=0)  # footage still unused after this plan (look-back)
+    notes: tuple[str, ...] = ()  # e.g. "no usable-area rule", "1080p: 16:9 only"
+
+
+class CropWindow(Contract):
+    CONTRACT: ClassVar[str] = "crop_window"
+    VERSION: ClassVar[int] = 1
+
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    upscale: float = Field(gt=0, le=MAX_UPSCALE)  # output height / crop height
+
+
+class ShotScores(Contract):
+    """Each part in 0..1 (higher is better; face_penalty: higher is worse) and the weighted
+    total the selection ranks by."""
+
+    CONTRACT: ClassVar[str] = "shot_scores"
+    VERSION: ClassVar[int] = 1
+
+    sharpness: float = Field(ge=0, le=1)
+    brightness: float = Field(ge=0, le=1)
+    motion: float = Field(ge=0, le=1)
+    face_penalty: float = Field(ge=0, le=1)
+    total: float
+
+
+class Shot(Contract):
+    CONTRACT: ClassVar[str] = "shot"
+    VERSION: ClassVar[int] = 1
+
+    id: str = Field(pattern=SHOT_ID)
+    clip: str = Field(min_length=1)  # a PlanClip.path
+    start: float = Field(ge=0)  # source seconds
+    end: float = Field(gt=0)
+    scores: ShotScores
+    face_closeup: bool  # a face above faces.closeup_area was seen
+    crop_16x9: CropWindow  # never upscaled
+    crop_9x16: CropWindow | None  # None: not usable for 9:16 (e.g. 1080p source)
+    audio_lufs: float | None  # integrated loudness of the shot's audio; None: no audio
+    profiles: tuple[str, ...]  # the profiles that use this shot
+
+    @property
+    def seconds(self) -> float:
+        return self.end - self.start
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError(f"shot {self.id}: end {self.end} is not after start {self.start}")
+        if self.crop_16x9.upscale > 1.0:
+            raise ValueError(f"shot {self.id}: 16:9 must never upscale")
+        return self
+
+
+class ProfilePick(Contract):
+    """The shots one output profile uses, in order, and their total length."""
+
+    CONTRACT: ClassVar[str] = "profile_pick"
+    VERSION: ClassVar[int] = 1
+
+    width: int = Field(gt=0)  # the profile's output size (from config/render.yaml)
+    height: int = Field(gt=0)
+    shots: tuple[str, ...]
+    seconds: float = Field(ge=0)
+
+
+class ShotPlan(Contract):
+    CONTRACT: ClassVar[str] = "shot_plan"
+    VERSION: ClassVar[int] = 1
+    UPGRADES = (_shot_plan_0_to_1,)
+
+    schema_version: Literal[1] = 1
+    date: IsoDate  # the publication date
+    created_at: str = Field(min_length=1)  # ISO 8601 with offset
+    code: str = Field(min_length=1)  # git commit
+    config_sha256: str = Field(pattern=SHA256)  # scenes.yaml + render.yaml as used
+    # numpy / opencv / face model / analysis versions (the analysis cache is keyed by them too)
+    versions: dict[str, str]
+    clips: tuple[PlanClip, ...]
+    shots: tuple[Shot, ...]
+    profiles: dict[str, ProfilePick]
+    warnings: tuple[str, ...] = ()  # e.g. "unused footage left: 4 plans (below 7)"
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        clips = {clip.path: clip for clip in self.clips}
+        if len(clips) != len(self.clips):
+            raise ValueError("a clip is listed twice")
+        ids = [shot.id for shot in self.shots]
+        if len(set(ids)) != len(ids):
+            raise ValueError("a shot id is used twice")
+        for shot in self.shots:
+            clip = clips.get(shot.clip)
+            if clip is None:
+                raise ValueError(f"shot {shot.id}: clip {shot.clip} is not in clips")
+            if shot.end > clip.info.duration + 0.5:
+                raise ValueError(f"shot {shot.id}: ends after its clip")
+            area = clip.usable_area.box(clip.upright_width, clip.upright_height)
+            for name, crop in (("16:9", shot.crop_16x9), ("9:16", shot.crop_9x16)):
+                if crop is not None and not _inside(crop, area):
+                    raise ValueError(f"shot {shot.id}: {name} crop is outside the usable area")
+            unknown = set(shot.profiles) - set(self.profiles)
+            if unknown:
+                raise ValueError(f"shot {shot.id}: unknown profiles {sorted(unknown)}")
+        by_id = {shot.id: shot for shot in self.shots}
+        for name, pick in self.profiles.items():
+            if not _is_name(name):
+                raise ValueError(f"profile name {name!r} is not valid")
+            missing = [sid for sid in pick.shots if sid not in by_id]
+            if missing:
+                raise ValueError(f"profile {name}: unknown shots {missing}")
+            if any(name not in by_id[sid].profiles for sid in pick.shots):
+                raise ValueError(f"profile {name}: a shot does not list the profile")
+            if abs(sum(by_id[sid].seconds for sid in pick.shots) - pick.seconds) > 0.01:
+                raise ValueError(f"profile {name}: seconds is not the sum of its shots")
+            vertical = pick.height > pick.width
+            if vertical and any(by_id[sid].crop_9x16 is None for sid in pick.shots):
+                raise ValueError(f"profile {name}: a shot has no 9:16 crop")
+        return self
+
+
+class ShotPlanDecision(Contract):
+    """Hamid's decision on one plan file (create-only, next to the plan)."""
+
+    CONTRACT: ClassVar[str] = "shot_plan_decision"
+    VERSION: ClassVar[int] = 1
+
+    date: IsoDate
+    plan_sha256: str = Field(pattern=SHA256)  # of the plan file's bytes
+    decision: Literal["approved", "rejected"]
+    decided_at: str = Field(min_length=1)
+    note: str = ""
+
+
+def _inside(crop: CropWindow, area: tuple[int, int, int, int]) -> bool:
+    x, y, w, h = area
+    return (
+        crop.x >= x
+        and crop.y >= y
+        and crop.x + crop.width <= x + w
+        and crop.y + crop.height <= y + h
+    )
+
+
+def _is_name(name: str) -> bool:
+    return re.fullmatch(PROFILE_NAME, name) is not None
