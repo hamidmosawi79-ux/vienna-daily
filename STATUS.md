@@ -210,6 +210,10 @@ their own git worktree and log the commit SHA.
   recipe. Dependabot: pip + github-actions, weekly, grouped, max 2 open PRs each, no
   auto-merge (docs/EXTENDING.md "Dependency updates"). After merging, in each clone:
   `pip install -c requirements.txt -e ".[dev]"`.
+- Stage 5.5 item 9b (2026-12-06): one-command rollback, devtools/rollback (plan by default,
+  --apply: git switch --detach <tag> + reinstall from the tag's lock). Refuses a dirty tree, a
+  non-release tag, and any database newer than the tag's code (store: restore a backup first;
+  clips.db: rebuildable). Real dry run to v0.1.0 refuses (content.db v2, clips.db v1).
 
 ## Known limits (accepted 2026-12-06)
 - Publish is at-least-once in two cases: the process dies during an upload, or publish.db
@@ -224,8 +228,8 @@ their own git worktree and log the commit SHA.
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 
 ## Next
-- Stage 5.5, in order, one PR each (items 1, 2, 5, 6 and 7 done): 8 -> 9b;
-  checkpoint C: report, CHANGELOG, tag v0.2.0.
+- Stage 5.5: every item done. Checkpoint C: report, CHANGELOG, tag v0.2.0 (waits for the
+  lead's approval).
 - Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
   a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in
   config), with tests. Why: Windows counted 2 h of sleep and failed a healthy 0010 encode.

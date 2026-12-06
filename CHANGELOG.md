@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- One-command rollback (Stage 5.5 item 9b): `python -m vienna_daily.devtools.rollback <tag>`
+  shows the plan and checks; `--apply` switches to the tag and reinstalls from its lock file.
+  Refuses if a database is newer than the tag's code (docs/EXTENDING.md).
 - Dependabot (Stage 5.5 item 8): weekly grouped updates for pip and GitHub Actions, at most
   2 open PRs each, merged by hand one at a time after green CI (docs/EXTENDING.md).
   The lock file is renamed `requirements.lock` -> `requirements.txt` (Dependabot does not
