@@ -176,6 +176,16 @@ skips work whose inputs did not change and resumes after an interruption (ingest
 files are skipped, proxies rebuilt only when not confirmed for that exact source). Read-only
 commands (e.g. `ingest --list`) write no manifest.
 
+In `data/store` (precious) the recorder runs with `create_only=True`: no file under
+`data/store/runs/` is ever overwritten, renamed or deleted. The start is recorded in
+`<name>.started.json` and the end in `<name>.json` (a run that died has only the first).
+`daily_fact --date` writes to `data/store/runs/daily_fact/`. If the start cannot be recorded
+the run is refused before any API call; if only the end cannot, the saved fact is kept and
+printed (exit code 1). Back up and restore these files (and `content/`) with
+`python -m vienna_daily.devtools.store_files backup` / `restore BACKUP DEST`: verified copies
+with SHA256SUMS in `paths.backup_dir`; restore is create-only (an identical file is skipped,
+a different one is never overwritten and is reported).
+
 ## Change a stage contract
 
 Data that crosses a stage boundary is a contract model in `vienna_daily/contracts/`
@@ -257,7 +267,7 @@ migration backup to a copy and compared it with the Checkpoint A backup. Both we
 
 | Folder (`config/settings.yaml`) | Holds | Rule |
 |---|---|---|
-| `paths.store_dir` (`data/store`) | **Precious**, cannot be rebuilt: `content.db`, `content/` (approved facts and their audit trail) | Never deleted, moved or replaced without a verified backup outside the project first |
+| `paths.store_dir` (`data/store`) | **Precious**, cannot be rebuilt: `content.db`, `content/` (approved facts and their audit trail), `runs/` (run manifests, create-only) | Never deleted, moved or replaced without a verified backup outside the project first |
 | `paths.work_dir` (`data/work`) | **Rebuildable** only: `clips.db`, `proxies/` | May be deleted and rebuilt from the source footage |
 | `paths.output_dir` (`data/output`) | Finished outputs (previews, videos) | Rebuildable from store + work |
 

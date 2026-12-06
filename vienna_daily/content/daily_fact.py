@@ -26,6 +26,10 @@ Flow for one date (see make()):
   is rejected, NoFactToday is raised. There is never a fallback to an unverified fact.
 Output: data/store/content/<date>_daily_fact.json (with the research answer as an audit trail)
 and a "draft" row in data/store/content.db. Nothing is published.
+Each --date run records a run manifest in data/store/runs/daily_fact/ (core/run_manifest.py,
+create-only: files there are never overwritten, renamed or deleted). If the start cannot be
+recorded, the run is refused before any API call; if only the end cannot, the saved fact is
+kept and printed, and the exit code is 1.
 
 Human review: --approve / --reject show the draft and ask y/N; only drafts can be reviewed.
 Later stages may use a fact only once its status is "approved" (FactStore.approved).
@@ -81,6 +85,7 @@ from vienna_daily.contracts import (
 )
 from vienna_daily.contracts.overlay import OverlayText
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
+from vienna_daily.core.run_manifest import RunManifestError, RunRecorder, file_ref
 from vienna_daily.overlay import (
     Brand,
     BrandError,
@@ -912,14 +917,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings = load_content_settings()
         zone = ZoneInfo(config.timezone)
         content_dir = paths.store_dir / "content"
-        with FactStore(
-            paths.store_dir / "content.db",
-            settings.repeat_similarity_threshold,
-        ) as store:
-            source = plugins.fact_source(
-                FactSourceContext(config, store, lambda: datetime.now(zone))
-            )
-            if args.date is None:
+        db_path = paths.store_dir / "content.db"
+        if args.date is None:
+            with FactStore(db_path, settings.repeat_similarity_threshold) as store:
+                source = plugins.fact_source(
+                    FactSourceContext(config, store, lambda: datetime.now(zone))
+                )
                 _utf8_stdout()
                 decision = "approve" if args.approve is not None else "reject"
                 day = (args.approve or args.reject).isoformat()
@@ -935,10 +938,42 @@ def main(argv: Sequence[str] | None = None) -> int:
                     source.recheck,
                 )
                 return 0
-            # Refuse before any API call (no tokens spent) if this date's fact is protected.
-            store.check_replaceable(args.date.isoformat())
-            fact = source.make(args.date)
-            json_path = save_fact_file(fact, content_dir, store)
+        recorder = RunRecorder(
+            "daily_fact",
+            paths.store_dir / "runs" / "daily_fact",
+            config.project_root,
+            ["vienna_daily.content.daily_fact", *(sys.argv[1:] if argv is None else argv)],
+            lambda: datetime.now(zone),
+            databases={"content.db": db_path},
+            models={
+                "research": settings.research_models,
+                "writing": settings.writing_models,
+                "verify": settings.verify_models,
+            },
+            create_only=True,  # data/store is precious: new files only
+        )
+        json_path: Path | None = None
+        manifest_error: RunManifestError | None = None
+        try:
+            with recorder as run:  # refuses before any API call if it cannot record the start
+                with FactStore(db_path, settings.repeat_similarity_threshold) as store:
+                    source = plugins.fact_source(
+                        FactSourceContext(config, store, lambda: datetime.now(zone))
+                    )
+                    # Refuse before any API call (no tokens spent) if the date is protected.
+                    store.check_replaceable(args.date.isoformat())
+                    fact = source.make(args.date)
+                    json_path = save_fact_file(fact, content_dir, store)
+                try:  # after closing the store: content.db is complete
+                    run.add_output(file_ref("fact_json", json_path))
+                    run.add_output(file_ref("content_db", db_path))
+                except OSError as exc:
+                    raise RunManifestError(f"cannot record the outputs: {exc}") from exc
+        except RunManifestError as exc:
+            if json_path is None:
+                raise
+            manifest_error = exc  # the fact is saved; only its run manifest is incomplete
+        assert json_path is not None  # set whenever the run did not raise
         print(json_path.resolve())
         if args.preview is not None:
             png = save_preview(
@@ -950,7 +985,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 plugins.overlay_template(),
             )
             print(png.resolve())
+        if manifest_error is not None:
+            raise manifest_error
     except (
+        RunManifestError,
         NoFactToday,
         GeminiError,
         ConfigError,

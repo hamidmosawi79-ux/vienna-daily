@@ -14,6 +14,11 @@ leaves "running" behind. Exceptions are never swallowed. Each write goes to a te
 first and then replaces the manifest, so a manifest is never half-written. A manifest file is
 created exclusively: two runs can never share one. A manifest that cannot be written is a
 RunManifestError (with the stage's own error, it is only logged: the stage's error wins).
+
+create_only=True (for data/store, which is precious): no file in runs_dir is ever
+overwritten, renamed or deleted, not even this run's own. The start is recorded in
+<name>.started.json and the end in <name>.json, each created exclusively and written once
+(validated before the file is created). A run that died has only the .started.json file.
 """
 
 from __future__ import annotations
@@ -42,6 +47,7 @@ from vienna_daily.core.migrations import read_only_uri
 from vienna_daily.core.safe_files import sha256
 
 STAGING_SUFFIX = ".incomplete"
+STARTED_SUFFIX = ".started.json"
 log = logging.getLogger("vienna_daily.core.run_manifest")
 
 
@@ -148,6 +154,7 @@ class RunRecorder:
         version_of: Callable[[str], str] = tool_version,
         exit_codes: Mapping[type[BaseException], int] | None = None,
         code: str | None = None,
+        create_only: bool = False,
     ) -> None:
         self.runs_dir = runs_dir
         self.clock = clock
@@ -161,7 +168,10 @@ class RunRecorder:
         self._exit_codes = dict(exit_codes or {})
         started = clock()
         run_id = uuid.uuid4().hex
+        self.create_only = create_only
         self.path = runs_dir / manifest_name(stage, started, run_id)
+        # create_only: the "running" record has its own file (see the module docstring).
+        self.started_path = self.path.with_suffix(STARTED_SUFFIX) if create_only else self.path
         refs = config_refs(project_root / "config")
         self._data: dict[str, Any] = {
             "schema_version": RunManifest.VERSION,
@@ -211,6 +221,9 @@ class RunRecorder:
             self.runs_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:  # also FileExistsError: a file where the folder should be
             raise RunManifestError(f"cannot create run manifest {self.path}: {exc}") from exc
+        if self.create_only:
+            self._create(self.started_path)
+            return self
         try:
             self.path.open("x", encoding="utf-8").close()  # exclusive: never share a file
         except FileExistsError as exc:
@@ -246,7 +259,10 @@ class RunRecorder:
         self._data["exit_code"] = code
         self._data["finished_at"] = self.clock().isoformat()
         try:
-            self._write()
+            if self.create_only:
+                self._create(self.path)
+            else:
+                self._write()
         except RunManifestError as exc:
             if kind is not None:  # the stage's own error must win; this one is only logged
                 log.error("Could not record the end of the run: %s", exc)
@@ -266,12 +282,30 @@ class RunRecorder:
         """Validate and write the manifest atomically; any failure is a RunManifestError."""
         staging = self.path.with_name(self.path.name + STAGING_SUFFIX)
         try:
-            self._write_to(staging)
+            _write_text(staging, "w", self._render())
+            staging.replace(self.path)
         except (OSError, sqlite3.Error, ContractError) as exc:
             staging.unlink(missing_ok=True)
             raise RunManifestError(f"cannot write run manifest {self.path}: {exc}") from exc
 
-    def _write_to(self, staging: Path) -> None:
+    def _create(self, path: Path) -> None:
+        """create_only: validate first, then create `path` exclusively and write it once.
+        Nothing is ever removed: a file that failed half-way stays (and is reported)."""
+        try:
+            text = self._render()
+        except (OSError, sqlite3.Error, ContractError) as exc:
+            raise RunManifestError(f"cannot write run manifest {path}: {exc}") from exc
+        try:
+            _write_text(path, "x", text)
+        except FileExistsError as exc:
+            raise RunManifestError(f"{path} already exists; it was not touched") from exc
+        except OSError as exc:
+            raise RunManifestError(
+                f"cannot write run manifest {path}: {exc} (a partly written file is left "
+                "there: runs folders in data/store are create-only)"
+            ) from exc
+
+    def _render(self) -> str:
         versions = {name: database_version(path) for name, path in self._databases.items()}
         data = {
             **self._data,
@@ -281,12 +315,14 @@ class RunRecorder:
             "summary": dict(self._summary),
         }
         manifest = validate(RunManifest, _plain(data), f"run manifest {self.path.name}")
-        text = json.dumps(manifest.model_dump(mode="json"), indent=2, ensure_ascii=False)
-        with staging.open("w", encoding="utf-8", newline="\n") as handle:
-            handle.write(text + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        staging.replace(self.path)
+        return json.dumps(manifest.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n"
+
+
+def _write_text(path: Path, mode: str, text: str) -> None:
+    with path.open(mode, encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
 
 
 def _version(name: str, version_of: Callable[[str], str]) -> str:

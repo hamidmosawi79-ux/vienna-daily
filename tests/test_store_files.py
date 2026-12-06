@@ -1,0 +1,110 @@
+"""devtools.store_files: backup and create-only restore of data/store/runs and content/."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from vienna_daily.core.config import Config
+from vienna_daily.core.safe_files import SUMS_FILE, sha256
+from vienna_daily.devtools import store_files
+from vienna_daily.devtools.store_files import StoreFilesError, backup, read_sums, restore
+
+
+def make_store(root: Path) -> Path:
+    store = root / "data" / "store"
+    runs = store / "runs" / "daily_fact"
+    runs.mkdir(parents=True)
+    (runs / "daily_fact_20261206T090000_aaaaaaaa.started.json").write_text("{}\n", "utf-8")
+    (runs / "daily_fact_20261206T090000_aaaaaaaa.json").write_text('{"s": 1}\n', "utf-8")
+    (store / "content").mkdir()
+    (store / "content" / "2026-12-02_daily_fact.json").write_text('{"f": 1}\n', "utf-8")
+    (store / "content.db").write_bytes(b"database: not part of this backup")
+    return store
+
+
+def test_backup_then_restore_drill(tmp_path: Path) -> None:
+    store = make_store(tmp_path / "project")
+    made = backup(store, tmp_path / "backups")
+    assert set(made.sums) == {
+        "runs/daily_fact/daily_fact_20261206T090000_aaaaaaaa.started.json",
+        "runs/daily_fact/daily_fact_20261206T090000_aaaaaaaa.json",
+        "content/2026-12-02_daily_fact.json",
+    }
+    assert (made.folder / SUMS_FILE).is_file()
+    # Drill: restore into a new folder; every file comes back identical.
+    copy = tmp_path / "restored"
+    result = restore(made.folder, copy)
+    assert sorted(result.copied) == sorted(made.sums)
+    for name, digest in made.sums.items():
+        assert sha256(copy / name) == digest == sha256(store / name)
+    # Into the live store: identical files are left alone, nothing is overwritten.
+    again = restore(made.folder, store)
+    assert again.copied == [] and sorted(again.already_there) == sorted(made.sums)
+
+
+def test_restore_puts_back_a_lost_run_manifest_and_never_overwrites(tmp_path: Path) -> None:
+    store = make_store(tmp_path / "project")
+    made = backup(store, tmp_path / "backups")
+    lost = store / "runs" / "daily_fact" / "daily_fact_20261206T090000_aaaaaaaa.json"
+    lost.unlink()
+    changed = store / "content" / "2026-12-02_daily_fact.json"
+    changed.write_text('{"f": 2}\n', "utf-8")
+    result = restore(made.folder, store)
+    assert result.copied == ["runs/daily_fact/daily_fact_20261206T090000_aaaaaaaa.json"]
+    assert result.conflicts == ["content/2026-12-02_daily_fact.json"]
+    assert lost.read_text("utf-8") == '{"s": 1}\n'
+    assert changed.read_text("utf-8") == '{"f": 2}\n'  # kept, not overwritten
+
+
+def test_a_damaged_backup_restores_nothing(tmp_path: Path) -> None:
+    made = backup(make_store(tmp_path / "project"), tmp_path / "backups")
+    (made.folder / "content" / "2026-12-02_daily_fact.json").write_text("x", "utf-8")
+    with pytest.raises(StoreFilesError, match="damaged"):
+        restore(made.folder, tmp_path / "restored")
+    assert not (tmp_path / "restored").exists()
+
+
+@pytest.mark.parametrize("line", ["abc  x.json", f"{'0' * 64}  ../x.json", f"{'0' * 64}"])
+def test_unreadable_sums_are_refused(tmp_path: Path, line: str) -> None:
+    (tmp_path / SUMS_FILE).write_text(line + "\n", "utf-8")
+    with pytest.raises(StoreFilesError, match="unreadable line"):
+        read_sums(tmp_path)
+    with pytest.raises(StoreFilesError, match="not a verified backup"):
+        read_sums(tmp_path / "none")
+
+
+def test_backup_refuses_an_empty_store_and_a_backup_inside_it(tmp_path: Path) -> None:
+    with pytest.raises(StoreFilesError, match="No files"):
+        backup(tmp_path, tmp_path / "backups")
+    store = make_store(tmp_path / "project")
+    with pytest.raises(StoreFilesError, match="must be outside"):
+        backup(store, store / "backups")
+
+
+def test_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "project"
+    store = make_store(root)
+    config = Config(
+        project_root=root,
+        data_dir=root / "data",
+        work_dir=root / "data" / "work",
+        store_dir=store,
+        output_dir=root / "data" / "output",
+        timezone="Europe/Vienna",
+        backup_dir=tmp_path / "backups",
+    )
+    monkeypatch.setattr(store_files, "load_config", lambda: config)
+    assert store_files.main(["backup"]) == 0
+    assert "BACKED UP 3 files" in capsys.readouterr().out
+    (folder,) = (tmp_path / "backups").iterdir()
+    assert store_files.main(["restore", str(folder), str(tmp_path / "copy")]) == 0
+    assert "RESTORED 3 files" in capsys.readouterr().out
+    (store / "content" / "2026-12-02_daily_fact.json").write_text("other", "utf-8")
+    assert store_files.main(["restore", str(folder), str(store)]) == 1
+    assert "CONFLICT content/2026-12-02_daily_fact.json" in capsys.readouterr().err
+    assert store_files.main(["restore", str(tmp_path / "none"), str(store)]) == 1
+    assert "StoreFilesError" in capsys.readouterr().err

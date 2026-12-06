@@ -302,3 +302,36 @@ def test_code_version_ignores_git_variables_from_a_hook(
     monkeypatch.setenv("GIT_DIR", git_dir)
     monkeypatch.setenv("GIT_INDEX_FILE", str(Path(git_dir) / "index"))
     assert run_manifest.code_version(tmp_path) == "unknown (not a git checkout)"
+
+
+# ------------------------------------------------------------------ create-only (data/store)
+
+
+def test_create_only_writes_two_files_and_never_replaces(tmp_path: Path) -> None:
+    with recorder(tmp_path, create_only=True) as run:
+        assert read_manifest(run.started_path).status == "running"
+        assert not run.path.exists()
+    assert read_manifest(run.path).status == "ok"
+    assert read_manifest(run.started_path).status == "running"  # never rewritten
+    assert run.started_path.name.endswith(".started.json")
+
+
+def test_create_only_validates_before_creating_a_file(tmp_path: Path) -> None:
+    run = recorder(tmp_path, create_only=True)
+    run._data["stage"] = "Not A Stage"
+    with pytest.raises(RunManifestError, match="stage"):
+        run.__enter__()
+    assert list((tmp_path / "runs").iterdir()) == []
+
+
+def test_create_only_leaves_a_partly_written_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(fd: int) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full)
+    run = recorder(tmp_path, create_only=True)
+    with pytest.raises(RunManifestError, match="partly written file is left"):
+        run.__enter__()
+    assert run.started_path.exists()  # create-only: not even its own file is deleted

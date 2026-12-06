@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import sqlite3
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -61,6 +62,9 @@ from vienna_daily.content.settings import (
 from vienna_daily.content.store import FactStore, StoreError
 from vienna_daily.contracts import ContractError, SourceRef
 from vienna_daily.core.config import Config
+from vienna_daily.core.migrations import read_only_uri, table_checksums
+from vienna_daily.core.run_manifest import RunManifestError, RunRecorder, read_manifest
+from vienna_daily.core.safe_files import sha256
 from vienna_daily.overlay import Brand, OverlayError, load_brand, render_overlay
 from vienna_daily.overlay.preview import PreviewError
 from vienna_daily.plugins.protocols import NoSettings
@@ -1226,3 +1230,198 @@ def test_running_as_main_uses_the_imported_module(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(SystemExit) as exit_info:
         runpy.run_module("vienna_daily.content.daily_fact", run_name="__main__")
     assert exit_info.value.code == 7
+
+
+# ------------------------------------------------------- run manifest (Stage 5.5 item 7b)
+
+
+class _FixedDatetime(datetime):
+    @classmethod
+    def now(cls, tz: Any = None) -> _FixedDatetime:
+        return cls(2026, 12, 6, 9, 0, 0, tzinfo=tz)
+
+
+def _runs(tmp_path: Path) -> Path:
+    return tmp_path / "data" / "store" / "runs" / "daily_fact"
+
+
+def _script_good_fact(fake: FakeGenerate) -> None:
+    fake.research.extend([_good_research(), _supported()])
+    fake.writing.append(json_response(ENGLISH, PERSIAN_RING))
+
+
+def _store_state(store: Path) -> dict[str, Any]:
+    """Every file in data/store except runs/, with its bytes (content.db: its rows)."""
+    state: dict[str, Any] = {}
+    for path in sorted(p for p in store.rglob("*") if p.is_file()):
+        relative = path.relative_to(store).as_posix()
+        if relative.startswith("runs/"):
+            continue
+        if path.suffix == ".db":
+            with sqlite3.connect(read_only_uri(path), uri=True) as conn:
+                state[relative] = table_checksums(conn)
+            conn.close()
+        else:
+            state[relative] = path.read_bytes()
+    return state
+
+
+def test_a_fact_run_records_a_create_only_manifest(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _script_good_fact(cli)
+    assert main(["--date", "2026-12-02"]) == 0
+    runs = _runs(tmp_path)
+    (started,) = runs.glob("*.started.json")
+    (final,) = (p for p in runs.glob("*.json") if not p.name.endswith(".started.json"))
+    assert started.name.removesuffix(".started.json") == final.name.removesuffix(".json")
+    assert read_manifest(started).status == "running"
+    run = read_manifest(final)
+    assert run.stage == "daily_fact" and run.status == "ok" and run.exit_code == 0
+    assert run.command == ("vienna_daily.content.daily_fact", "--date", "2026-12-02")
+    assert run.models["research"] and run.models["writing"] and run.models["verify"]
+    assert run.databases == {"content.db": 2}
+    fact_json = tmp_path / "data" / "store" / "content" / "2026-12-02_daily_fact.json"
+    refs = {ref.role: ref for ref in run.outputs}
+    assert refs["fact_json"].sha256 == sha256(fact_json)
+    assert refs["content_db"].sha256 == sha256(tmp_path / "data" / "store" / "content.db")
+    assert str(fact_json.resolve()) in capsys.readouterr().out
+
+
+def test_the_manifest_changes_nothing_else_in_the_store(
+    cli: FakeGenerate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fact JSON and content.db are written exactly as without a manifest."""
+    monkeypatch.setattr(daily_fact, "datetime", _FixedDatetime)
+    _script_good_fact(cli)
+    assert main(["--date", "2026-12-02"]) == 0
+    with_manifest = _store_state(tmp_path / "data" / "store")
+
+    other = tmp_path / "other"
+    config = Config(
+        project_root=other,
+        data_dir=other / "data",
+        work_dir=other / "data" / "work",
+        store_dir=other / "data" / "store",
+        output_dir=other / "data" / "output",
+        timezone="Europe/Vienna",
+        secrets={ENV_NAME: FAKE_CREDENTIAL},
+    )
+    monkeypatch.setattr(daily_fact, "load_config", lambda: config)
+
+    class NoRecord:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def __enter__(self) -> NoRecord:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            pass
+
+        def add_output(self, ref: object) -> None:
+            pass
+
+    monkeypatch.setattr(daily_fact, "RunRecorder", NoRecord)
+    _script_good_fact(cli)
+    assert main(["--date", "2026-12-02"]) == 0
+    assert _store_state(other / "data" / "store") == with_manifest
+    assert set(with_manifest) == {"content.db", "content/2026-12-02_daily_fact.json"}
+
+
+def test_the_runs_folder_is_create_only(
+    cli: FakeGenerate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = _runs(tmp_path)
+    runs.mkdir(parents=True)
+    earlier = runs / "daily_fact_20261201T090000_aaaaaaaa.json"
+    earlier.write_bytes(b'{"an": "earlier run"}\n')
+    touched: list[str] = []
+    for name in ("replace", "rename", "unlink"):
+        original = getattr(Path, name)
+
+        def spy(self: Path, *args: Any, _name: str = name, _original: Any = original) -> Any:
+            if runs in self.resolve().parents or self.resolve() == runs:
+                touched.append(f"{_name} {self.name}")
+            return _original(self, *args)
+
+        monkeypatch.setattr(Path, name, spy)
+    _script_good_fact(cli)
+    assert main(["--date", "2026-12-02"]) == 0
+    _script_good_fact(cli)
+    assert main(["--date", "2026-12-02"]) == 0  # a draft may be remade: a second run
+    assert touched == []
+    assert earlier.read_bytes() == b'{"an": "earlier run"}\n'
+    assert len(list(runs.glob("*.started.json"))) == 2
+    assert len(list(runs.iterdir())) == 5
+
+
+def test_an_existing_manifest_file_is_never_overwritten(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    run = RunRecorder("daily_fact", runs, tmp_path, ["x"], datetime.now, create_only=True)
+    runs.mkdir()
+    run.started_path.write_bytes(b"keep me")
+    with pytest.raises(RunManifestError, match="already exists; it was not touched"):
+        run.__enter__()
+    assert run.started_path.read_bytes() == b"keep me"
+    run.path.write_bytes(b"keep me too")  # the end record must not overwrite either
+    with pytest.raises(RunManifestError, match="already exists; it was not touched"):
+        run.__exit__(None, None, None)
+    assert run.path.read_bytes() == b"keep me too"
+
+
+def test_no_api_call_if_the_start_cannot_be_recorded(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _runs(tmp_path).parent.mkdir(parents=True)
+    _runs(tmp_path).write_text("a file where the folder should be", encoding="utf-8")
+    assert main(["--date", "2026-12-02"]) == 1
+    assert "error: RunManifestError: cannot create run manifest" in capsys.readouterr().err
+    assert cli.calls == []
+    assert not (tmp_path / "data" / "store" / "content").exists()
+
+
+def test_a_saved_fact_survives_a_manifest_that_cannot_be_finished(
+    cli: FakeGenerate,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    original = RunRecorder._create
+
+    def full_at_the_end(self: RunRecorder, path: Path) -> None:
+        if path == self.path:
+            raise RunManifestError(f"cannot write run manifest {path}: disk full")
+        original(self, path)
+
+    monkeypatch.setattr(RunRecorder, "_create", full_at_the_end)
+    _script_good_fact(cli)
+    assert main(["--date", "2026-12-02"]) == 1
+    captured = capsys.readouterr()
+    fact_json = tmp_path / "data" / "store" / "content" / "2026-12-02_daily_fact.json"
+    assert str(fact_json.resolve()) in captured.out  # the fact is kept and shown
+    assert "only its manifest is incomplete" in captured.err
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
+        assert [f.date for f in db.all()] == ["2026-12-02"]
+    (started,) = _runs(tmp_path).glob("*.started.json")
+    assert read_manifest(started).status == "running"
+
+
+def test_a_failed_fact_run_is_recorded(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli.research.extend(response(ENGLISH, []) for _ in range(4))
+    assert main(["--date", "2026-12-02"]) == 1
+    assert "NoFactToday" in capsys.readouterr().err
+    (final,) = (p for p in _runs(tmp_path).glob("*.json") if ".started" not in p.name)
+    run = read_manifest(final)
+    assert run.status == "failed" and run.exit_code == 1
+    assert run.error is not None and run.error.startswith("NoFactToday")
+    assert run.outputs == ()
+
+
+def test_review_writes_no_manifest(cli: FakeGenerate, tmp_path: Path) -> None:
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
+        db.add(stored_fact("2026-12-02", "t", ENGLISH, PERSIAN_RING))
+    main(["--reject", "2026-12-02"])
+    assert not _runs(tmp_path).exists()
