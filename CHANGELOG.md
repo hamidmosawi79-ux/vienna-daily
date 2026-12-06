@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 6b: `scenes/analysis.py`, shot candidates (scene cuts, plus 6 s windows every 2 s
+  in long runs; nothing crosses a cut) and raw measures from the 540p proxies, inside the
+  usable area: sharpness, brightness, clipped share and motion at 2 fps, and EBU R128
+  momentary loudness. Raw measures are cached per clip in `<work_dir>/scenes/` keyed by the
+  analysis / numpy / OpenCV / model versions, sample rate, scene threshold, usable area and
+  the proxy file; candidates and 0..1 scores are derived from the cache each time.
+
 - Launcher menu for Hamid: `vienna.bat` starts `python -m vienna_daily.devtools.menu`
   (numbered, grouped tasks; each shows its command and exit code; typed confirmations for
   risky ones; one heavy job at a time via the shared job lock (below) and publish.lock;
