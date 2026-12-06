@@ -24,6 +24,7 @@ from vienna_daily.contracts.clip import ClipRecord
 from vienna_daily.contracts.scenes import ShotPlan
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
 from vienna_daily.core.job_lock import JobLock, JobLockError, lock_dir
+from vienna_daily.core.media_tools import ToolError
 from vienna_daily.core.run_manifest import code_version
 from vienna_daily.edit.profiles import DEFAULT_RENDER, RenderProfileError, load_render_profiles
 from vienna_daily.ingest.errors import IngestError
@@ -35,10 +36,9 @@ from vienna_daily.scenes.plan import (
     PlanError,
     build_plan,
     next_plan_path,
-    plan_text,
     stored_plans,
     used_spans,
-    write_create_only,
+    write_plan,
 )
 from vienna_daily.scenes.settings import DEFAULT_SCENES, ScenesConfigError, load_scenes_settings
 
@@ -112,7 +112,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         log.info("%s started, code %s", job, code)
         with JobLock(lock_dir(config.project_root, paths.work_dir), job):
             stored = stored_plans(folder)
-            target = next_plan_path(folder, stored, date)  # refuse before the long analysis
+            # refuse before the long analysis (a dry run writes nothing: never refused)
+            target = None if args.dry_run else next_plan_path(folder, stored, date)
             used = used_spans(stored, date, settings.look_back_days)
             with ClipIndex(db_path, config.backup_dir) as index:
                 clips, skipped = usable_clips(index.all())
@@ -141,7 +142,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.dry_run:
                 print("Dry run: no plan written.")
                 return 0
-            write_create_only(target, plan_text(plan))
+            assert target is not None  # set whenever this is not a dry run
+            write_plan(target, plan)
         print(f"Plan written (draft, to approve or reject): {target}")
         log.info("%s: wrote %s", job, target)
         return 0
@@ -154,6 +156,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         RenderProfileError,
         IngestError,
         JobLockError,
+        ToolError,
+        OSError,
     ) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

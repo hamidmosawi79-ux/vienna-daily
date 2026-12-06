@@ -9,6 +9,7 @@ import pytest
 from test_scenes_plan import CLIPS, clip, fake_measures
 
 from vienna_daily.core.config import Config
+from vienna_daily.core.media_tools import ToolError
 from vienna_daily.ingest.index import ClipIndex
 from vienna_daily.scenes import cli
 from vienna_daily.scenes.analysis import Tools
@@ -65,6 +66,7 @@ def test_a_plan_is_written_once(project: Config, capsys: pytest.CaptureFixture[s
     assert stored.plan.code == "abc1234" and len(stored.plan.config_sha256) == 64
     assert cli.main(["--date", "2026-12-10"]) == 1
     assert "not decided yet" in capsys.readouterr().err
+    assert cli.main(["--date", "2026-12-10", "--dry-run"]) == 0  # a dry run is never refused
 
 
 def test_errors_are_reported(project: Config, capsys: pytest.CaptureFixture[str]) -> None:
@@ -73,6 +75,19 @@ def test_errors_are_reported(project: Config, capsys: pytest.CaptureFixture[str]
     index(project, CLIPS[:1])
     assert cli.main(["--date", "2026-12-10"]) == 1
     assert "PlanError: long_16x9: only" in capsys.readouterr().err
+
+
+def test_a_missing_tool_is_an_error_not_a_traceback(
+    project: Config, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    index(project, CLIPS)
+
+    def missing(cls: type[Tools]) -> Tools:
+        raise ToolError("ffmpeg was not found")
+
+    monkeypatch.setattr(Tools, "find", classmethod(missing))
+    assert cli.main(["--date", "2026-12-10"]) == 1
+    assert "ToolError: ffmpeg was not found" in capsys.readouterr().err
 
 
 def test_the_summary_without_flags() -> None:

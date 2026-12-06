@@ -4,7 +4,10 @@ Selection is deterministic (no randomness; ties go to the clip path, then the ti
 
 1. Every candidate of every clip (6b) is framed (6c). Excluded candidates (a close-up face,
    or no 16:9 window without upscaling) and candidates that overlap a shot of an APPROVED
-   plan within `look_back_days` of the date (before or after it) are dropped.
+   plan within `look_back_days` of the date (before or after it; matched by the clip's
+   fingerprint) are dropped. Drafts never block each other: the no-reuse rule is enforced
+   when a plan is APPROVED (`decide` re-checks every shot against every approved plan in
+   the look-back, both directions, and refuses on overlap: the draft is made again).
 2. Greedy by total score for the horizontal profile: a shot is taken unless it overlaps, or
    comes closer than `variety.min_gap_seconds` to, a shot already taken from the same clip,
    or would make the variety rule impossible to keep (see `feasible`), or would pass the
@@ -35,6 +38,9 @@ import secrets
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import ValidationError
 
 from vienna_daily.contracts.base import ContractError, validate
 from vienna_daily.contracts.clip import ClipRecord
@@ -219,8 +225,8 @@ def build_plan(
     used: Mapping[str, Sequence[Span]],
     meta: Meta,
 ) -> ShotPlan:
-    """The plan for `date` (see the module docstring). `used`: per clip path, the spans of
-    approved plans in the look-back."""
+    """The plan for `date` (see the module docstring). `used`: per clip FINGERPRINT (so a
+    renamed or moved file keeps its history), the spans of approved plans in the look-back."""
     (wide_name, wide), (tall_name, tall) = _orientations(profiles)
     limit = settings.crop.max_upscale_9x16
     options: list[Option] = []
@@ -238,7 +244,7 @@ def build_plan(
                 clip.info,
                 usable,
                 settings.faces,
-                limit,
+                settings.crop,
                 (wide.width, wide.height),
                 (tall.width, tall.height),
             )
@@ -253,7 +259,7 @@ def build_plan(
             notes[clip.path].append(NO_SHOTS)
         elif all(o.framing.crop_9x16 is None for o in framed):
             notes[clip.path].append(ONLY_16X9.format(limit=limit))
-        history = used.get(clip.path, ())
+        history = used.get(clip.fingerprint, ())
         options += [o for o in framed if not any(overlaps(o.span, h) for h in history)]
 
     in_a_row = settings.variety.max_same_clip_in_a_row
@@ -297,7 +303,7 @@ def build_plan(
     for clip in sorted(clips, key=lambda c: c.path):
         assert clip.info is not None  # checked above
         width, height = upright_size(clip.info)
-        taken = [*used.get(clip.path, ()), *(o.span for o in long if o.clip == clip.path)]
+        taken = [*used.get(clip.fingerprint, ()), *(o.span for o in long if o.clip == clip.path)]
         plan_clips.append(
             PlanClip(
                 path=clip.path,
@@ -318,7 +324,7 @@ def build_plan(
         warnings.append(
             f"unused footage left: {left:.1f} plans (below {settings.warn_below_plans})"
         )
-    return ShotPlan(
+    return _plan(
         date=date.isoformat(),
         created_at=meta.created_at,
         code=meta.code,
@@ -385,19 +391,97 @@ def stored_plans(folder: Path) -> list[StoredPlan]:
     return found
 
 
+def _plan(**fields: Any) -> ShotPlan:
+    try:
+        return ShotPlan(**fields)
+    except ValidationError as exc:
+        raise PlanError(f"the plan breaks its contract: {exc}") from None
+
+
+def _in_window(item: StoredPlan, date: dt.date, look_back_days: int) -> bool:
+    return abs((dt.date.fromisoformat(item.plan.date) - date).days) <= look_back_days
+
+
+def _fingerprints(plan: ShotPlan) -> dict[str, str]:
+    return {clip.path: clip.fingerprint for clip in plan.clips}
+
+
 def used_spans(
     stored: Iterable[StoredPlan], date: dt.date, look_back_days: int
 ) -> dict[str, list[Span]]:
-    """Per clip path, the shots of approved plans dated within `look_back_days` of `date`."""
+    """Per clip fingerprint, the shots of APPROVED plans dated within `look_back_days` of
+    `date`, before or after it. Drafts never count (they never block each other)."""
     used: dict[str, list[Span]] = {}
     for item in stored:
-        if not item.approved:
+        if not item.approved or not _in_window(item, date, look_back_days):
             continue
-        if abs((dt.date.fromisoformat(item.plan.date) - date).days) > look_back_days:
-            continue
+        prints = _fingerprints(item.plan)
         for shot in item.plan.shots:
-            used.setdefault(shot.clip, []).append((shot.start, shot.end))
+            used.setdefault(prints[shot.clip], []).append((shot.start, shot.end))
     return used
+
+
+def conflicts(plan: ShotPlan, stored: Iterable[StoredPlan], look_back_days: int) -> list[str]:
+    """Every shot of `plan` that overlaps a shot of an APPROVED plan dated within
+    `look_back_days` of it (before or after), as readable lines."""
+    found = []
+    prints = _fingerprints(plan)
+    for item in stored:
+        if not item.approved or not _in_window(
+            item, dt.date.fromisoformat(plan.date), look_back_days
+        ):
+            continue
+        theirs = _fingerprints(item.plan)
+        for shot in plan.shots:
+            for other in item.plan.shots:
+                if theirs[other.clip] == prints[shot.clip] and overlaps(
+                    (shot.start, shot.end), (other.start, other.end)
+                ):
+                    found.append(
+                        f"{shot.id} ({Path(shot.clip).name} {shot.start:g}-{shot.end:g} s) "
+                        f"overlaps {other.id} of {item.path.name} (date {item.plan.date})"
+                    )
+    return found
+
+
+def decide(
+    path: Path,
+    decision: Literal["approved", "rejected"],
+    look_back_days: int,
+    decided_at: str,
+    note: str = "",
+) -> Path:
+    """Write the decision on the plan at `path` (create-only, naming the plan's SHA-256 as it
+    is now). Approving re-checks every shot against all approved plans in the look-back,
+    both directions in time, and refuses on any overlap: the draft must be made again."""
+    stored = stored_plans(path.parent)
+    mine = next((s for s in stored if s.path == path), None)
+    if mine is None:
+        raise PlanError(f"{path} is not a shot plan in {path.parent}")
+    if mine.decision is not None:
+        raise PlanError(f"{path.name} is already {mine.decision.decision}")
+    if decision == "approved":
+        same_day = [s for s in stored if s.approved and s.plan.date == mine.plan.date]
+        if same_day:
+            raise PlanError(f"{same_day[0].path.name} is already approved for {mine.plan.date}")
+        found = conflicts(mine.plan, stored, look_back_days)
+        if found:
+            raise PlanError(
+                f"{path.name} reuses shots of approved plans (make the plan again):\n  "
+                + "\n  ".join(found)
+            )
+    record = ShotPlanDecision(
+        date=mine.plan.date,
+        plan_sha256=mine.sha256,
+        decision=decision,
+        decided_at=decided_at,
+        note=note,
+    )
+    target = decision_path(path)
+    write_create_only(
+        target, json.dumps(record.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n"
+    )
+    return target
 
 
 def next_plan_path(folder: Path, stored: Iterable[StoredPlan], date: dt.date) -> Path:
@@ -410,6 +494,17 @@ def next_plan_path(folder: Path, stored: Iterable[StoredPlan], date: dt.date) ->
             raise PlanError(f"{item.path.name} is already approved for {date.isoformat()}")
     numbers = [int(m.group(2)) for s in same if (m := PLAN_FILE.match(s.path.name))]
     return folder / f"shot-plan-{date.isoformat()}-{max(numbers, default=0) + 1:02d}.json"
+
+
+def write_plan(path: Path, plan: ShotPlan) -> None:
+    """Write `plan` create-only, after reading the text back through the strict contract
+    check (a file every later run must read is never written unreadable)."""
+    text = plan_text(plan)
+    try:
+        validate(ShotPlan, json.loads(text), path.name)
+    except ContractError as exc:
+        raise PlanError(f"the plan would not read back: {exc}") from None
+    write_create_only(path, text)
 
 
 def write_create_only(path: Path, text: str) -> None:

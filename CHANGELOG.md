@@ -15,8 +15,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   vertical_9x16 takes the best 9:16-capable of those shots (45-60 s); too little footage
   gives no plan. Every clip reports its unused footage; the plan warns below 7 plans. Plans
   are written create-only as drafts to `data/store/shot_plans/shot-plan-<date>-<nn>.json`; a
-  new plan for a date is refused while one is approved or undecided. Runs under the heavy-job
-  lock.
+  new plan for a date is refused while one is approved or undecided. Drafts never block
+  each other: approving (`plan.decide`) re-checks every shot against all approved plans
+  within 30 days, before or after, and refuses with the overlapping shots and dates. History
+  is matched by clip fingerprint. Runs under the heavy-job lock.
 - Crop placement (lead's review of 6b/6c): a centre prior. A window's position scores its
   share of the shot's edges, minus `crop.fast_motion_penalty` (1.0) x the fast
   motion it holds (roadside objects rushing past, blurred), minus `crop.center_bias` (0.5) x its

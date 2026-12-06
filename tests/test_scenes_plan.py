@@ -11,9 +11,11 @@ from typing import Any, Literal
 import pytest
 from test_scenes_analysis import clip_record, measures
 
+from vienna_daily.contracts.base import ContractError
 from vienna_daily.contracts.clip import ClipRecord, MediaInfo
 from vienna_daily.contracts.scenes import ShotPlan, ShotPlanDecision
 from vienna_daily.edit.profiles import load_render_profiles
+from vienna_daily.scenes import plan as plan_module
 from vienna_daily.scenes.analysis import ClipMeasures
 from vienna_daily.scenes.plan import (
     NO_SHOTS,
@@ -24,6 +26,7 @@ from vienna_daily.scenes.plan import (
     arrange,
     build_plan,
     choose,
+    conflicts,
     decision_path,
     feasible,
     file_sha256,
@@ -34,6 +37,7 @@ from vienna_daily.scenes.plan import (
     unused_seconds,
     used_spans,
     write_create_only,
+    write_plan,
 )
 from vienna_daily.scenes.settings import NO_RULE, load_scenes_settings
 
@@ -162,10 +166,13 @@ def test_approved_shots_are_not_used_again() -> None:
     long_clips = [clip(c.name, duration=600.0) for c in CLIPS]
     first = make(long_clips)
     used: dict[str, list[tuple[float, float]]] = {}
+    prints = {c.path: c.fingerprint for c in first.clips}
     for shot in first.shots:
-        used.setdefault(shot.clip, []).append((shot.start, shot.end))
+        used.setdefault(prints[shot.clip], []).append((shot.start, shot.end))
     second = make(long_clips, used)
-    assert not any(overlaps((s.start, s.end), span) for s in second.shots for span in used[s.clip])
+    assert not any(
+        overlaps((s.start, s.end), span) for s in second.shots for span in used[prints[s.clip]]
+    )
 
 
 def test_clips_with_only_faces_have_no_shots() -> None:
@@ -273,3 +280,69 @@ def test_bad_files_are_reported(tmp_path: Path, plan: ShotPlan) -> None:
     (tmp_path / "shot-plan-2026-12-11-01.json").write_text("{", encoding="utf-8")
     with pytest.raises(PlanError, match="not a valid shot plan"):
         stored_plans(tmp_path)
+
+
+# ------------------------------------------------------------------- approving (no reuse)
+
+AT = "2026-12-07T09:00:00+01:00"
+
+
+def test_drafts_never_block_each_other_approving_does(tmp_path: Path, plan: ShotPlan) -> None:
+    first = next_plan_path(tmp_path, [], DAY)
+    write_plan(first, plan)
+    later = plan.model_copy(update={"date": "2026-12-11"})  # the same shots, the next day
+    second = next_plan_path(tmp_path, stored_plans(tmp_path), dt.date(2026, 12, 11))
+    write_plan(second, later)  # a draft for another date is never refused
+    assert plan_module.decide(first, "approved", 30, AT).name.endswith("-01.decision.json")
+    with pytest.raises(PlanError, match="reuses shots of approved plans") as refused:
+        plan_module.decide(second, "approved", 30, AT)
+    assert "s001 (" in str(refused.value) and "(date 2026-12-10)" in str(refused.value)
+    assert not decision_path(second).exists()  # nothing written: the draft is made again
+    plan_module.decide(second, "rejected", 30, AT, note="reuses 12-10")
+    (rejected,) = [s for s in stored_plans(tmp_path) if s.plan.date == "2026-12-11"]
+    assert rejected.decision is not None and rejected.decision.note == "reuses 12-10"
+
+
+def test_the_check_looks_both_ways_in_time_and_only_at_approved(
+    tmp_path: Path, plan: ShotPlan
+) -> None:
+    later = tmp_path / "shot-plan-2026-12-30-01.json"
+    write_plan(later, plan.model_copy(update={"date": "2026-12-30"}))
+    earlier = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_plan(earlier, plan)
+    assert conflicts(plan, stored_plans(tmp_path), 30) == []  # drafts do not count
+    plan_module.decide(later, "approved", 30, AT)  # 20 days AFTER the earlier plan
+    assert len(conflicts(plan, stored_plans(tmp_path), 30)) == len(plan.shots)
+    assert conflicts(plan, stored_plans(tmp_path), 10) == []  # outside a 10-day window
+
+
+def test_decisions_are_refused_when_they_make_no_sense(tmp_path: Path, plan: ShotPlan) -> None:
+    with pytest.raises(PlanError, match="is not a shot plan"):
+        plan_module.decide(tmp_path / "shot-plan-2026-12-10-01.json", "approved", 30, AT)
+    first = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_plan(first, plan)
+    plan_module.decide(first, "rejected", 30, AT)
+    with pytest.raises(PlanError, match="already rejected"):
+        plan_module.decide(first, "approved", 30, AT)
+    other = tmp_path / "shot-plan-2026-12-10-02.json"
+    write_plan(other, plan.model_copy(update={"shots": plan.shots}))
+    third = tmp_path / "shot-plan-2026-12-10-03.json"
+    write_plan(third, plan)
+    plan_module.decide(other, "approved", 0, AT)
+    with pytest.raises(PlanError, match="already approved for 2026-12-10"):
+        plan_module.decide(third, "approved", 0, AT)
+
+
+def test_a_plan_that_breaks_its_contract_is_a_plan_error(
+    tmp_path: Path, plan: ShotPlan, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(PlanError, match="breaks its contract"):
+        plan_module._plan(date="not a date")
+
+    def unreadable(*args: Any) -> Any:
+        raise ContractError("too new")
+
+    monkeypatch.setattr(plan_module, "validate", unreadable)
+    with pytest.raises(PlanError, match="would not read back: too new"):
+        write_plan(tmp_path / "shot-plan-2026-12-10-01.json", plan)
+    assert list(tmp_path.iterdir()) == []
