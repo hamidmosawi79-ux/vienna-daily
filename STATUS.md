@@ -228,8 +228,8 @@ their own git worktree and log the commit SHA.
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 
 ## Next
-- Stage 5.5: every item done. Checkpoint C: report, CHANGELOG, tag v0.2.0 (waits for the
-  lead's approval).
+- Stage 5.5: every item done. Checkpoint C: release PR (CHANGELOG [0.2.0], version 0.2.0)
+  open; merge and tag v0.2.0 only after the lead's approval.
 - Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
   a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in
   config), with tests. Why: Windows counted 2 h of sleep and failed a healthy 0010 encode.
