@@ -10,15 +10,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Launcher menu for Hamid: `vienna.bat` starts `python -m vienna_daily.devtools.menu`
   (numbered, grouped tasks; each shows its command and exit code; typed confirmations for
-  risky ones; one heavy job at a time via `<work_dir>/menu-job.lock` and publish.lock;
+  risky ones; one heavy job at a time via the shared job lock (below) and publish.lock;
   update only on a clean main; restore only into a new folder; desktop shortcut on request).
   `daily_fact --pending` lists the drafts waiting for review.
 - `devtools/backup_db`: verified backup of content.db, publish.db and clips.db at any time
   (read-only source; integrity and row checksums; SHA256SUMS; create-only). The menu's backup,
   and the backup before rollback / migrate apply, now take files AND databases.
-- Shared heavy-job lock (`core/job_lock`, `<work_dir>/menu-job.lock`): the menu,
-  `ingest --scan` and every run_detached job take it; a child shares its parent's lock (token
-  in the environment). A stale lock is reported, never silently removed; `python -m
+- Shared heavy-job lock (`core/job_lock`, `menu-job.lock` in the repository's `.git` folder,
+  shared by all worktrees): the menu, `ingest --scan` and every run_detached job take it; a
+  child joins its parent's lock (token in the environment) and keeps it running if the parent
+  is killed; holders are recorded with their process start time (no pid-reuse mix-ups). A stale lock is reported, never silently removed; `python -m
   vienna_daily.core.job_lock status|clear|run` and a menu item clear it (stale only, typed
   CLEAR). run_detached refuses a commit without the lock module. `pid_alive` moved to
   core/job_lock (publish.lock imports it).

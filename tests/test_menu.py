@@ -72,6 +72,7 @@ def context(
         root=Path("D:/proj"),
         python=PY,
         work_dir=tmp_path / "work",
+        lock_dir=tmp_path / "lock",
         store_dir=tmp_path / "store",
         backup_dir=backup_dir,
         log_file=tmp_path / "output" / "logs" / "menu.log",
@@ -568,10 +569,11 @@ def test_vienna_bat_pauses_after_an_error() -> None:
 
 
 def lock_owner(ctx: menu.Context, pid: int, host: str | None = None, token: str = "t") -> None:
-    ctx.work_dir.mkdir(parents=True, exist_ok=True)
-    owner = {"pid": pid, "host": host or socket.gethostname(), "started": "2026-12-06T10:00:00",
-             "job": "ingest --scan --proxies", "token": token}  # fmt: skip
-    (ctx.work_dir / LOCK_NAME).write_text(json.dumps(owner), encoding="utf-8")
+    ctx.lock_dir.mkdir(parents=True, exist_ok=True)
+    owner = {"host": host or socket.gethostname(), "started": "2026-12-06T10:00:00",
+             "job": "ingest --scan --proxies", "token": token,
+             "holders": [{"pid": pid, "created": ""}]}  # fmt: skip
+    (ctx.lock_dir / LOCK_NAME).write_text(json.dumps(owner), encoding="utf-8")
 
 
 def test_a_heavy_job_holds_the_shared_lock_and_passes_its_token(tmp_path: Path) -> None:
@@ -580,13 +582,13 @@ def test_a_heavy_job_holds_the_shared_lock_and_passes_its_token(tmp_path: Path) 
     seen: list[tuple[str, str | None]] = []
 
     def job(c: menu.Context) -> None:
-        state = lock_state(c.work_dir / LOCK_NAME, c.alive)
+        state = lock_state(c.lock_dir / LOCK_NAME, c.alive)
         seen.append((state.detail, os.environ.get(TOKEN_ENV)))
         assert state.token == os.environ[TOKEN_ENV]  # children (ingest) share the lock
 
     menu.perform(ctx, menu.Action("2 Footage", "Scan", job, heavy=True))
     assert seen and seen[0][0].startswith("'menu: Scan' (process 1111")
-    assert not (ctx.work_dir / LOCK_NAME).exists() and TOKEN_ENV not in os.environ
+    assert not (ctx.lock_dir / LOCK_NAME).exists() and TOKEN_ENV not in os.environ
 
 
 def test_a_running_job_or_a_publish_blocks_heavy_jobs(tmp_path: Path) -> None:
@@ -598,7 +600,7 @@ def test_a_running_job_or_a_publish_blocks_heavy_jobs(tmp_path: Path) -> None:
     )
     menu.perform(ctx, by_label(ctx, "List the clips"))  # light actions still work
     assert fake.modules() == ["-m vienna_daily.ingest --list"]
-    (ctx.work_dir / LOCK_NAME).unlink()
+    (ctx.lock_dir / LOCK_NAME).unlink()
     ctx.store_dir.mkdir(parents=True)
     (ctx.store_dir / "publish.lock").write_text(
         json.dumps({"pid": 4242, "host": socket.gethostname(), "started": "now"})
@@ -613,7 +615,7 @@ def test_a_stale_lock_is_reported_and_left_in_place(tmp_path: Path) -> None:
     menu.perform(ctx, by_label(ctx, "Scan the footage"))
     assert fake.ran == [] and "Stale job lock: 'ingest --scan --proxies'" in screen.text
     assert "job_lock clear" in screen.text
-    assert (ctx.work_dir / LOCK_NAME).exists()  # never removed automatically
+    assert (ctx.lock_dir / LOCK_NAME).exists()  # never removed automatically
 
 
 @pytest.mark.parametrize(

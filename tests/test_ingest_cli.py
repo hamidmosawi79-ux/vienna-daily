@@ -643,12 +643,12 @@ def test_scan_holds_the_heavy_job_lock_and_list_does_not(
     import os
     import socket
 
-    from vienna_daily.core.job_lock import LOCK_NAME
+    from vienna_daily.core.job_lock import DIR_ENV, LOCK_NAME
 
-    lock = tmp_path / "data" / "work" / LOCK_NAME
+    lock = Path(os.environ[DIR_ENV]) / LOCK_NAME  # tests: the override folder (conftest)
     lock.parent.mkdir(parents=True, exist_ok=True)
-    owner = {"pid": os.getpid(), "host": socket.gethostname(), "started": "x",
-             "job": "menu: Run the tests", "token": "other"}  # fmt: skip
+    owner = {"host": socket.gethostname(), "started": "x", "job": "menu: Run the tests",
+             "token": "other", "holders": [{"pid": os.getpid(), "created": ""}]}  # fmt: skip
     lock.write_text(json.dumps(owner), encoding="utf-8")
     assert cli.main(["--scan", "--proxies"]) == 1
     err = capsys.readouterr().err

@@ -166,8 +166,8 @@ def test_jobs_run_under_the_job_lock(
 ) -> None:
     lock_dir = tmp_path / "job-lock"
     lock_dir.mkdir(exist_ok=True)
-    owner = {"pid": os.getpid(), "host": socket.gethostname(), "started": "x", "job": "other",
-             "token": "t"}  # fmt: skip
+    owner = {"host": socket.gethostname(), "started": "x", "job": "other", "token": "t",
+             "holders": [{"pid": os.getpid(), "created": ""}]}  # fmt: skip
     (lock_dir / "menu-job.lock").write_text(json.dumps(owner), encoding="utf-8")
     log = tmp_path / "busy.log"
     assert run_job(worktree, log, "job", ["0"], awake=lambda on: None) == 1

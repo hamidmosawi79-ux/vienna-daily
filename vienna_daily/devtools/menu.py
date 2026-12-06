@@ -6,7 +6,7 @@ Rules:
 - Every action prints the exact command before it runs and its exit code after.
 - Errors are shown in plain words; the traceback goes to data/output/logs/menu.log.
 - Heavy actions (ingest, facts, backup, restore, tests, update, rollback, migrations) hold
-  <work_dir>/menu-job.lock (core/job_lock, also taken by ingest --scan and run_detached), so
+  menu-job.lock (core/job_lock, in .git; also taken by ingest --scan and run_detached), so
   no two heavy jobs run at once, and none starts while a publish holds publish.lock. A stale
   lock (its job crashed) is reported; the "Clear a stale job lock" item removes it.
 - Risky actions need the exact word shown typed back (anything else: nothing runs);
@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Protocol
 
 from vienna_daily.core.config import PROJECT_ROOT
-from vienna_daily.core.job_lock import JobLock, JobLockError, pid_alive
+from vienna_daily.core.job_lock import JobLock, JobLockError, lock_dir, pid_alive
 from vienna_daily.publish.lock import LOCK_NAME as PUBLISH_LOCK
 from vienna_daily.publish.lock import lock_state
 
@@ -71,6 +71,7 @@ class Context:
     root: Path
     python: str
     work_dir: Path
+    lock_dir: Path  # core/job_lock: the repository's .git folder (shared by worktrees)
     store_dir: Path
     backup_dir: Path | None
     log_file: Path
@@ -154,7 +155,7 @@ def job_lock(ctx: Context, job: str) -> Iterator[None]:
     if publish.status != "free":
         raise MenuError(f"publish.lock is {publish.status} ({publish.detail}); doctor shows it.")
     try:
-        with JobLock(ctx.work_dir, f"menu: {job}", alive=ctx.alive, pid=ctx.pid):
+        with JobLock(ctx.lock_dir, f"menu: {job}", alive=ctx.alive, pid=ctx.pid):
             yield
     except JobLockError as exc:
         raise MenuError(str(exc)) from None
@@ -556,6 +557,7 @@ def build_context(screen: Screen | None = None) -> Context:
         root=root,
         python=sys.executable,
         work_dir=paths.work_dir,
+        lock_dir=lock_dir(root, paths.work_dir),
         store_dir=paths.store_dir,
         backup_dir=config.backup_dir,
         log_file=paths.output_dir / "logs" / "menu.log",

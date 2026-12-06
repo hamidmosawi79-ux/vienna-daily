@@ -39,7 +39,7 @@ from zoneinfo import ZoneInfo
 
 from vienna_daily.contracts import ClipRecord, FileRef
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
-from vienna_daily.core.job_lock import JobLock, JobLockError
+from vienna_daily.core.job_lock import JobLock, JobLockError, lock_dir
 from vienna_daily.core.media_tools import tool_version
 from vienna_daily.core.run_manifest import RunManifestError, RunRecorder, code_version, file_ref
 from vienna_daily.ingest import hwaccel
@@ -372,7 +372,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         zone = ZoneInfo(config.timezone)
         job = "ingest " + " ".join(sys.argv[1:] if argv is None else argv)
         with (
-            JobLock(paths.work_dir, job),
+            JobLock(lock_dir(config.project_root, paths.work_dir), job),
             RunRecorder(
                 "ingest",
                 runs_dir,
