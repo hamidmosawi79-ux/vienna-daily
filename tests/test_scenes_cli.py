@@ -13,7 +13,7 @@ from vienna_daily.core.config import Config
 from vienna_daily.core.media_tools import ToolError
 from vienna_daily.ingest.index import ClipIndex
 from vienna_daily.scenes import cli
-from vienna_daily.scenes.analysis import Tools
+from vienna_daily.scenes.analysis import AnalysisError, Tools
 from vienna_daily.scenes.plan import stored_plans
 
 
@@ -152,6 +152,8 @@ def test_approve_reject_sheet_and_test_crop(
         (["--date", "2026-12-10", "--note", "x"], "--note is only used with"),
         (["--test-crop", PLAN], "--test-crop needs --shot"),
         (["--date", "2026-12-10", "--shot", "s001"], "--test-crop needs --shot"),
+        (["--date", "2026-12-10", "--seconds", "5"], "--seconds is only used with --test-crop"),
+        (["--test-crop", PLAN, "--shot", "s001", "--seconds", "0"], "more than 0 and at most 60"),
     ],
 )
 def test_option_mistakes(argv: list[str], message: str, capsys: pytest.CaptureFixture[str]) -> None:
@@ -168,3 +170,20 @@ def test_the_sheet_needs_valid_proxies(project: Config, capsys: pytest.CaptureFi
     capsys.readouterr()
     assert cli.main(["--sheet", PLAN]) == 1
     assert "no valid proxy for DJI_20261112_0010.MP4 (contact sheet)" in capsys.readouterr().err
+
+
+def test_no_plan_is_written_when_its_sheet_fails(
+    project: Config, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    index(project, CLIPS)
+
+    def broken(proxies: Any, tools: Any) -> Any:
+        def frame_at(clip: str, seconds: float) -> Any:
+            raise AnalysisError("no frame at 3.0 s")
+
+        return frame_at
+
+    monkeypatch.setattr(cli, "proxy_frames", broken)
+    assert cli.main(["--date", "2026-12-10"]) == 1
+    assert "no frame at 3.0 s" in capsys.readouterr().err
+    assert stored_plans(project.store_dir / "shot_plans") == []  # nothing half-done

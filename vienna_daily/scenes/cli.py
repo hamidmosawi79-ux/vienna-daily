@@ -152,7 +152,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="with --date: choose and show; write no plan")  # fmt: skip
     parser.add_argument("--note", default="", help="with --approve / --reject")
     parser.add_argument("--shot", help="with --test-crop: the shot id, e.g. s003")
-    parser.add_argument("--seconds", type=float, default=10.0, help="with --test-crop")
+    parser.add_argument("--seconds", type=float, help="with --test-crop (default 10)")
     args = parser.parse_args(argv)
     if args.dry_run and args.date is None:
         parser.error("--dry-run is only used with --date")
@@ -160,6 +160,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--note is only used with --approve or --reject")
     if bool(args.shot) != bool(args.test_crop):
         parser.error("--test-crop needs --shot, and --shot is only used with --test-crop")
+    if args.seconds is not None and not args.test_crop:
+        parser.error("--seconds is only used with --test-crop")
+    if args.seconds is not None and not 0 < args.seconds <= 60:
+        parser.error("--seconds must be more than 0 and at most 60")
     try:
         config = load_config()
         settings = load_scenes_settings()
@@ -184,7 +188,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         tools = Tools.find()
         if args.sheet:
             item = _stored(folder, args.sheet)
-            sheet = write_sheet(item.plan, item.path.stem, sheets, db_path, config, tools)
+            with JobLock(lock, f"scenes --sheet {item.path.name}"):  # reads the proxies
+                sheet = write_sheet(item.plan, item.path.stem, sheets, db_path, config, tools)
             for line in offset_report(item.plan):
                 print(line)
             print(f"Contact sheet: {sheet}")
@@ -193,7 +198,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             item = _stored(folder, args.test_crop)
             with JobLock(lock, f"scenes --test-crop {item.path.name} --shot {args.shot}"):
                 clip, notes = crop_preview(item.plan, args.shot, paths.output_dir / "test_crops",
-                                           item.path.stem, tools, args.seconds)  # fmt: skip
+                                           item.path.stem, tools, args.seconds or 10.0)  # fmt: skip
             for line in notes:
                 print(line)
             print(f"Test crop: {clip}")
@@ -252,14 +257,14 @@ def _make(date: dt.date, dry_run: bool, config: Config, settings: ScenesSettings
         plan = build_plan(date, clips, measures_for, settings, profiles, used, meta)
         for line in [*summary(plan), *offset_report(plan)]:
             print(line)
+        # the sheet first: if it fails, no plan was written (the error says so plainly)
+        name = f"dry-run-{date.isoformat()}" if target is None else target.stem
+        sheet = write_sheet(plan, name, sheets, db_path, config, tools)
+        print(f"Contact sheet: {sheet}")
         if target is None:
-            sheet = write_sheet(plan, f"dry-run-{date.isoformat()}", sheets, db_path, config, tools)
-            print(f"Contact sheet: {sheet}")
             print("Dry run: no plan written.")
             return 0
         write_plan(target, plan)
     print(f"Plan written (draft, to approve or reject): {target}")
     log.info("%s: wrote %s", job, target)
-    sheet = write_sheet(plan, target.stem, sheets, db_path, config, tools)
-    print(f"Contact sheet: {sheet}")
     return 0

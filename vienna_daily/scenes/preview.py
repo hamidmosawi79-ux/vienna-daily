@@ -10,6 +10,7 @@ source looks flat here (render decides HDR -> SDR in Stage 7).
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 from vienna_daily.contracts.scenes import ShotPlan
@@ -30,7 +31,9 @@ def crop_preview(
     window = shot.crop_9x16
     if window is None:
         raise AnalysisError(f"{shot_id} has no 9:16 window")
-    tall = next(p for p in plan.profiles.values() if p.vertical)
+    tall = next((p for p in plan.profiles.values() if p.vertical), None)
+    if tall is None:
+        raise AnalysisError(f"{plan_name} has no vertical profile")
     clip = next(c for c in plan.clips if c.path == shot.clip)
     source = Path(clip.path)
     if not source.is_file():
@@ -45,13 +48,17 @@ def crop_preview(
         f"crop={window.width}:{window.height}:{window.x}:{window.y},"
         f"scale={tall.width}:{tall.height}:flags=lanczos,format=yuv420p"
     )
-    result = tools.run(
-        [tools.ffmpeg, "-v", "error", "-nostdin", "-n", "-ss", f"{shot.start:.3f}",
+    try:
+        result = tools.run(
+            [tools.ffmpeg, "-v", "error", "-nostdin", "-n", "-ss", f"{shot.start:.3f}",
          "-t", f"{seconds:.3f}", "-i", str(source), "-vf", filters, "-an",
          "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-movflags", "+faststart",
          str(target)],
-        capture_output=True, check=False, timeout=TIMEOUT,
-    )  # fmt: skip
+            capture_output=True, check=False, timeout=TIMEOUT,
+        )  # fmt: skip
+    except subprocess.TimeoutExpired:
+        target.unlink(missing_ok=True)  # a partial file would block the next try
+        raise AnalysisError(f"the test crop timed out after {TIMEOUT:.0f} s") from None
     if result.returncode != 0:
         target.unlink(missing_ok=True)
         raise AnalysisError(f"the test crop failed: {_last_line(result.stderr)}")

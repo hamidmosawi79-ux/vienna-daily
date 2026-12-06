@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -91,11 +92,14 @@ def offset_report(plan: ShotPlan) -> list[str]:
 
 def grab_frame(proxy: Path, seconds: float, tools: Tools) -> np.ndarray:
     """One upright BGR frame of the proxy at `seconds`."""
-    result = tools.run(
-        [tools.ffmpeg, "-v", "error", "-nostdin", "-ss", f"{seconds:.3f}", "-i", str(proxy),
+    try:
+        result = tools.run(
+            [tools.ffmpeg, "-v", "error", "-nostdin", "-ss", f"{seconds:.3f}", "-i", str(proxy),
          "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"],
-        capture_output=True, check=False, timeout=120,
-    )  # fmt: skip
+            capture_output=True, check=False, timeout=120,
+        )  # fmt: skip
+    except subprocess.TimeoutExpired:
+        raise AnalysisError(f"no frame at {seconds:.1f} s in {proxy}: timed out") from None
     image = None
     if result.returncode == 0 and result.stdout:
         image = cv2.imdecode(np.frombuffer(result.stdout, np.uint8), cv2.IMREAD_COLOR)
@@ -166,7 +170,10 @@ def tile(shot: Shot, clip: PlanClip, frame: np.ndarray, profiles: Sequence[str],
 def contact_sheet(plan: ShotPlan, frame_at: FrameAt) -> np.ndarray:
     """The whole sheet (see the module docstring)."""
     clips = {c.path: c for c in plan.clips}
-    order = next(p for p in plan.profiles.values() if not p.vertical).shots
+    wide = next((p for p in plan.profiles.values() if not p.vertical), None)
+    if wide is None or not wide.shots:
+        raise AnalysisError(f"the plan of {plan.date} has no horizontal shots to show")
+    order = wide.shots
     vertical = {sid for p in plan.profiles.values() if p.vertical for sid in p.shots}
     by_id = {s.id: s for s in plan.shots}
     tiles = []

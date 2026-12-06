@@ -199,3 +199,40 @@ def test_a_real_test_crop_at_the_real_upscale(tmp_path: Path) -> None:
     assert (stream["width"], stream["height"]) == (1080, 1920)
     assert "upscaled 1.25x to 1080x1920 (lanczos)" in notes[0]
     assert notes[1].startswith("HDR source (arib-std-b67): not tone-mapped")
+
+
+class Hanging:
+    def __init__(self, leave: Path | None = None) -> None:
+        self.leave = leave
+
+    def __call__(self, command: list[str], **kwargs: Any) -> Any:
+        if self.leave is not None:
+            self.leave.write_bytes(b"partial")
+        raise subprocess.TimeoutExpired(command, kwargs.get("timeout", 0))
+
+
+def test_hung_ffmpeg_is_an_error_and_leaves_no_partial_crop(tmp_path: Path) -> None:
+    with pytest.raises(AnalysisError, match="timed out"):
+        grab_frame(Path("p.mp4"), 1.0, Tools("ffmpeg", "ffprobe", run=Hanging()))
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"x" * 100)
+    plan, sid = with_source(PLAN, source)
+    target = tmp_path / "out" / f"p-{sid}-9x16.mp4"
+    (tmp_path / "out").mkdir()
+    with pytest.raises(AnalysisError, match="the test crop timed out"):
+        crop_preview(
+            plan, sid, tmp_path / "out", "p", Tools("ffmpeg", "ffprobe", run=Hanging(target))
+        )
+    assert not target.exists()
+
+
+def test_plans_without_a_profile_are_errors_not_tracebacks() -> None:
+    no_tall = PLAN.model_copy(update={"profiles": {"long_16x9": PLAN.profiles["long_16x9"]}})
+    sid = next(s.id for s in PLAN.shots if s.crop_9x16 is not None)
+    with pytest.raises(AnalysisError, match="has no vertical profile"):
+        crop_preview(no_tall, sid, Path(), "p", Tools("ffmpeg", "ffprobe", run=Failing()))
+    no_wide = PLAN.model_copy(
+        update={"profiles": {"vertical_9x16": PLAN.profiles["vertical_9x16"]}}
+    )
+    with pytest.raises(AnalysisError, match="no horizontal shots to show"):
+        contact_sheet(no_wide, grey)
