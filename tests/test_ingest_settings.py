@@ -73,10 +73,12 @@ def _with(dotted: str, value: Any) -> dict[str, Any]:
         ("proxy.preset", "turbo", "must be one of"),
         ("proxy.audio_bitrate", "96", "look like '96k'"),
         ("proxy.audio_bitrate", 96, "look like '96k'"),
-        ("proxy.stall_minutes", 0, "number from 1 to 240"),
-        ("proxy.stall_minutes", 241, "number from 1 to 240"),
-        ("proxy.stall_minutes", True, "number from 1 to 240"),
-        ("proxy.stall_minutes", "10", "number from 1 to 240"),
+        ("proxy.stall_minutes", 0, r"in config/ingest\.yaml must be at least 1 minute, got 0"),
+        ("proxy.stall_minutes", 0.5, "must be at least 1 minute, got 0.5"),
+        ("proxy.stall_minutes", -3, "must be at least 1 minute"),
+        ("proxy.stall_minutes", 241, "must be at most 240 minutes"),
+        ("proxy.stall_minutes", True, "must be a number of minutes"),
+        ("proxy.stall_minutes", "10", "must be a number of minutes"),
         ("proxy.stall_minutes", _DELETE, "Missing required ingest setting 'proxy.stall_minutes'"),
         ("source", _DELETE, "Missing required ingest setting 'source'"),
         ("proxy.crf", _DELETE, "Missing required ingest setting 'proxy.crf'"),
@@ -116,3 +118,10 @@ def test_a_version_1_file_gets_the_default_stall_time(caplog: pytest.LogCaptureF
 
 def test_a_fractional_stall_time_is_allowed() -> None:
     assert parse_ingest_settings(_with("proxy.stall_minutes", 2.5)).proxy.stall_minutes == 2.5
+
+
+def test_a_version_0_file_migrates_through_to_version_2() -> None:
+    data = _with("config_version", 0)
+    del data["config_version"]  # version 0: written before config_version existed
+    del data["proxy"]["stall_minutes"]
+    assert parse_ingest_settings(data).proxy.stall_minutes == 10.0

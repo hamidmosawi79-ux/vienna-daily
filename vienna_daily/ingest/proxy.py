@@ -83,6 +83,8 @@ def proxy_command(
         "-map_metadata",
         "-1",  # no container metadata in proxies (no GPS/location tags either)
         "-movflags",
+        # +faststart rewrites the file after the last frame, with no progress lines meanwhile
+        # (seconds for a proxy). It counts toward the stall time: keep stall_minutes >= 1.
         "+faststart",
         str(output),
     ]

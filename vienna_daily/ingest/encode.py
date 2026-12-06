@@ -30,7 +30,9 @@ from typing import IO, Protocol
 
 from vienna_daily.ingest.errors import ProxyError
 
-POLL_SECONDS = 5.0  # how often the stall timer is checked
+# How often the stall timer is checked. Short, because on Windows a blocked queue.get() is not
+# interrupted by Ctrl+C: cleanup can start at most this late (ffmpeg gets the Ctrl+C itself).
+POLL_SECONDS = 1.0
 SLEEP_GAP_SECONDS = 60.0  # two checks further apart than this: the PC slept (or was suspended)
 STOP_WAIT_SECONDS = 10.0  # after "q", wait this long before killing ffmpeg
 PROGRESS_ARGS = ("-progress", "pipe:1", "-nostats")
@@ -135,10 +137,11 @@ def _keep_tail(stream: Iterable[str], tail: deque[str]) -> None:
 
 def stop(process: Process) -> None:
     """Ask ffmpeg to stop ("q"); kill it if it has not exited after STOP_WAIT_SECONDS."""
-    with contextlib.suppress(OSError, ValueError):  # stdin may already be closed
-        if process.stdin is not None:
+    if process.stdin is not None:
+        with contextlib.suppress(OSError, ValueError):  # stdin may already be closed
             process.stdin.write("q\n")
             process.stdin.flush()
+        with contextlib.suppress(OSError, ValueError):
             process.stdin.close()
     try:
         process.wait(timeout=STOP_WAIT_SECONDS)
@@ -146,6 +149,14 @@ def stop(process: Process) -> None:
         log.warning("ffmpeg did not stop after %s s; killing it", STOP_WAIT_SECONDS)
         process.kill()
         process.wait()
+
+
+def _stop_stalled(process: Process, watch: StallWatch, stall_seconds: float, name: str) -> None:
+    stop(process)
+    raise ProxyError(
+        f"ffmpeg made no progress for {stall_seconds / 60:g} min on {name} "
+        f"(last progress at {watch.last_progress_wall:%H:%M:%S}, {watch.position()}); stopped"
+    )
 
 
 def run_encode(
@@ -162,6 +173,7 @@ def run_encode(
     process = start(command)
     if process.stdout is None or process.stderr is None:
         process.kill()
+        process.wait()  # release the process (and its hold on the output file) now
         raise ProxyError(f"ffmpeg for {name} was started without output pipes")
     lines: queue.Queue[str | None] = queue.Queue()
     tail: deque[str] = deque(maxlen=20)
@@ -184,13 +196,16 @@ def run_encode(
             except queue.Empty:
                 pass
             if not finished and watch.stalled():
-                stop(process)
-                raise ProxyError(
-                    f"ffmpeg made no progress for {stall_seconds / 60:g} min on {name} "
-                    f"(last progress at {watch.last_progress_wall:%H:%M:%S}, "
-                    f"{watch.position()}); stopped"
-                )
-        code = process.wait()
+                _stop_stalled(process, watch, stall_seconds, name)
+        # stdout is closed; ffmpeg should exit at once. Still bounded by the stall check, so a
+        # process that hangs on exit cannot hang ingest.
+        while True:
+            try:
+                code = process.wait(timeout=poll_seconds)
+                break
+            except subprocess.TimeoutExpired:
+                if watch.stalled():
+                    _stop_stalled(process, watch, stall_seconds, name)
     finally:
         if process.poll() is None:  # interrupted (Ctrl+C) or an error above: never leave it
             process.kill()

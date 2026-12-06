@@ -214,14 +214,14 @@ their own git worktree and log the commit SHA.
   --apply: git switch --detach <tag> + reinstall from the tag's lock). Refuses a dirty tree, a
   non-release tag, and any database newer than the tag's code (store: restore a backup first;
   clips.db: rebuildable). Real dry run to v0.1.0 refuses (content.db v2, clips.db v1).
+- Stage 5.6 (2026-12-06): proxy stall timeout. ingest/encode.py runs ffmpeg with
+  `-progress pipe:1 -nostats` and fails only after proxy.stall_minutes (config/ingest.yaml
+  v2, default 10, at least 1 enforced) with NO progress (out_time_us / total_size). No
+  wall-clock limit. Two checks more than 60 s apart (the PC slept) restart the stall timer,
+  logged. A stall sends "q", kills after 10 s, removes only the partial proxy, and names the
+  clip and the last progress time. A finished proxy is still checked with ffprobe.
 
 ## Releases
-- Stage 5.6 (2026-12-06): proxy stall timeout. ingest/encode.py runs ffmpeg with
-  `-progress pipe:1 -nostats` and fails only after proxy.stall_minutes (config/ingest.yaml v2,
-  default 10) with NO progress (out_time_us / total_size). No wall-clock limit. Two checks
-  more than 60 s apart (the PC slept) restart the stall timer, logged. A stall sends "q",
-  kills after 10 s, removes only the partial proxy, and names the clip and the last progress
-  time. A finished proxy is still checked with ffprobe.
 - v0.2.0 (2026-12-06, tag on 13e3d96, GitHub Release): Stage 5.5 complete, accepted at
   Checkpoint C. Rollback check: `rollback v0.2.0` plan reports every database ok.
   Dependabot: #14 closed (tenacity clash; ignore rule, PR #18), #15 cryptography 51 merged.

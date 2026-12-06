@@ -25,6 +25,7 @@ from typing import Any
 import yaml
 
 VERSION_KEY = "config_version"
+DEFAULT_STALL_MINUTES = 10  # ingest proxy.stall_minutes: the default, also for v1 files
 log = logging.getLogger("vienna_daily.core.config_schema")
 
 Migration = Callable[[dict[str, Any]], dict[str, Any]]
@@ -135,7 +136,7 @@ def _ingest_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     proxy = data.get("proxy")
     if not isinstance(proxy, Mapping):
         return data  # the parser reports the problem
-    return {**data, "proxy": {"stall_minutes": 10, **proxy}}
+    return {**data, "proxy": {"stall_minutes": DEFAULT_STALL_MINUTES, **proxy}}
 
 
 def _content_1_to_2(data: dict[str, Any]) -> dict[str, Any]:

@@ -4,17 +4,23 @@ real encode. One test runs a tiny Python script as the "ffmpeg" to cover the rea
 from __future__ import annotations
 
 import logging
+import os
+import shutil
 import subprocess
 import sys
 import threading
 from collections.abc import Iterator, Sequence
 from datetime import datetime
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from vienna_daily.ingest import encode
 from vienna_daily.ingest.encode import StallWatch, run_encode, start_ffmpeg
 from vienna_daily.ingest.errors import ProxyError
+from vienna_daily.ingest.proxy import proxy_command
+from vienna_daily.ingest.settings import ProxySettings
 
 WALL = datetime(2026, 12, 6, 14, 30, 5)
 STALL = 600.0  # 10 min
@@ -296,3 +302,104 @@ def test_real_pipes_with_a_stand_in_process() -> None:
 def test_the_constants_fit_together() -> None:
     assert encode.SLEEP_GAP_SECONDS > 5 * encode.POLL_SECONDS
     assert encode.PROGRESS_ARGS == ("-progress", "pipe:1", "-nostats")
+
+
+def test_a_hang_after_stdout_closes_is_still_a_stall() -> None:
+    # stdout ends (EOF) but the process never exits: bounded by the stall check.
+    process = FakeProcess(progress(1, 1), hang=True)
+    process.stdout = FakeStream(progress(1, 1))  # EOF at once, process still running
+    with pytest.raises(ProxyError, match="no progress for 1 min"):
+        run(process, FakeClock(step=5.0), stall=60.0)
+    assert process.stdin.written == "q\n"
+
+
+def test_a_sleep_during_a_hang_delays_but_does_not_prevent_the_stall(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = FakeClock(step=5.0)
+    clock.jumps[6] = 7200.0  # the PC slept 2 h during the hang
+    process = FakeProcess(hang=True)
+    with (
+        caplog.at_level(logging.WARNING, "vienna_daily.ingest.encode"),
+        pytest.raises(ProxyError, match="no progress for 1 min"),
+    ):
+        run(process, clock, stall=60.0)
+    assert "stall timer restarted" in caplog.text
+    assert clock.now >= 7200.0 + 60.0  # failed only 1 min after waking, not at once
+
+
+STDIN_SCRIPT = (
+    "import sys\n"
+    "print('out_time_us=1000000', flush=True)\n"
+    "print('progress=continue', flush=True)\n"
+    "line = sys.stdin.readline()\n"  # hangs with no progress until it is told to stop
+    "sys.exit(0 if line.strip() == 'q' else 7)\n"
+)
+
+
+def test_q_reaches_a_real_process_through_its_stdin() -> None:
+    clock = FakeClock(step=10.0)  # 10 s per check: a 30 s stall time passes quickly
+    with pytest.raises(ProxyError, match=r"no progress for 0\.5 min"):
+        run_encode(
+            [sys.executable, "-c", STDIN_SCRIPT],
+            "a.MP4",
+            30.0,
+            start=start_ffmpeg,
+            clock=clock,
+            wall=lambda: WALL,
+            poll_seconds=0.05,
+        )
+
+
+# ------------------------------------------------------------------- real ffmpeg (CI: required)
+
+HAVE_FFMPEG = shutil.which("ffmpeg") is not None
+REQUIRED = os.environ.get("VIENNA_REQUIRE_FFMPEG") == "1"
+
+
+def test_a_real_ffmpeg_encode_reports_progress_and_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The real `-progress pipe:1` output is parsed and progress=end finishes the encode."""
+    if not HAVE_FFMPEG:
+        if REQUIRED:
+            pytest.fail("VIENNA_REQUIRE_FFMPEG=1 but ffmpeg is not on PATH")
+        pytest.skip("ffmpeg not available")
+    clip = tmp_path / "clip.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=320x180:rate=25",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(clip),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    watches: list[StallWatch] = []
+
+    class Recording(StallWatch):
+        def __init__(self, *args: Any) -> None:
+            super().__init__(*args)
+            watches.append(self)
+
+    monkeypatch.setattr(encode, "StallWatch", Recording)
+    settings = ProxySettings(height=90, crf=30, preset="ultrafast", audio_bitrate="96k")
+    out = tmp_path / "proxy.partial.mp4"
+    with caplog.at_level(logging.WARNING, "vienna_daily.ingest.encode"):
+        run_encode(proxy_command("ffmpeg", clip, out, settings, has_audio=False), "clip.mp4", 60.0)
+    (watch,) = watches
+    assert watch.ended  # progress=end was read
+    assert watch.out_time_us >= 1_900_000  # about 2 s of video encoded
+    assert watch.total_size > 0
+    assert "without progress=end" not in caplog.text
+    assert out.stat().st_size > 0
