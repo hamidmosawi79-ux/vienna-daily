@@ -293,5 +293,14 @@ their own git worktree and log the commit SHA.
   scenes/sheet.py contact sheet with the usable area, both windows, offsets, upscale and face
   flags, notes, and the offset report; `--approve/--reject PLAN [--note]`, `--sheet PLAN`,
   `--test-crop PLAN --shot ID` (scenes/preview.py, lanczos from the source, fingerprint
-  checked)); then the real run in the clean main checkout: verified store_files backup, the
-  real plan + contact sheet, a 10 s 9:16 test crop from 0010 -> stop for the lead's review.
+  checked), #31); real run 2026-12-06 in the clean main checkout at df2d26d: verified
+  store_files backup D:\ViennaDaily-backups\store-files-20261206-204500 (5 files); plan
+  data/store/shot_plans/shot-plan-2026-12-07-01.json (DRAFT, 3 clips analysed in 3 min:
+  long_16x9 30 shots 180 s, vertical_9x16 8 shots 48 s, 9:16 windows at 1.25x, no face
+  close-ups, no warning: 84 min unused = ~27 plans; 0009 is 1080p: 16:9 only, no
+  usable-area rule; offsets 16:9 27/30 centred, largest 14 %; 9:16 5/8 centred, largest
+  24 % (s003)); contact sheet data/output/shot_plans/shot-plan-2026-12-07-01.png; test crop
+  data/output/test_crops/shot-plan-2026-12-07-01-s003-9x16.mp4 (0010, 10 s, 862x1534 ->
+  1080x1920 lanczos, keeps the source's 119.88 fps). STOPPED for the lead's review.
+  Follow-ups: store_files backs up runs/ and content/ only, not shot_plans/; the
+  "9:16 upscaled" summary line counts every shot with a 9:16 window, not only the 8 used.
