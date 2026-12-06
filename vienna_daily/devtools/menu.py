@@ -38,7 +38,7 @@ from vienna_daily.publish.lock import lock_state, pid_alive
 
 log = logging.getLogger("vienna_daily.devtools.menu")
 LOCK_NAME = "menu-job.lock"
-BACKUP_PREFIX = "store-files-"
+BACKUP_PREFIXES = ("store-files-", "db-")  # devtools/store_files, devtools/backup_db
 TAG = re.compile(r"^v\d+\.\d+\.\d+$")
 # Later stages: shown in group 6 only when `python -m <module>` exists. Each stage's own PR
 # adds its entries (publish: never with an option that bypasses dry_run / real_publish).
@@ -247,16 +247,20 @@ def fact_review(ctx: Context) -> None:
     execute(ctx, ctx.py("-m", "vienna_daily.content.daily_fact", flag, day))
 
 
-def backup_command(ctx: Context) -> list[str]:
-    return ctx.py("-m", "vienna_daily.devtools.store_files", "backup")
+def backup_commands(ctx: Context) -> list[list[str]]:
+    """The full backup: the files of data/store, then the databases (both verified)."""
+    return [
+        ctx.py("-m", "vienna_daily.devtools.store_files", "backup"),
+        ctx.py("-m", "vienna_daily.devtools.backup_db"),
+    ]
 
 
 def safety_backup(ctx: Context) -> None:
     ctx.screen.say(
-        "Copies the fact files and run records of data/store (runs/, content/) to the backup "
-        "folder and checks every copy (SHA-256). The databases (content.db) are NOT in it."
+        "Copies the fact files and run records (data/store runs/, content/) and the databases "
+        "(content.db, publish.db, clips.db) to the backup folder and checks every copy."
     )
-    execute(ctx, backup_command(ctx))
+    run_all(ctx, backup_commands(ctx))
 
 
 def backups(ctx: Context) -> list[Path]:
@@ -265,7 +269,7 @@ def backups(ctx: Context) -> list[Path]:
     if not ctx.backup_dir.is_dir():
         return []
     return sorted(
-        p for p in ctx.backup_dir.iterdir() if p.is_dir() and p.name.startswith(BACKUP_PREFIX)
+        p for p in ctx.backup_dir.iterdir() if p.is_dir() and p.name.startswith(BACKUP_PREFIXES)
     )
 
 
@@ -293,11 +297,22 @@ def safety_restore(ctx: Context) -> None:
         raise MenuError("Restore never goes into (or around) data/store; choose a new folder.")
     if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
         raise MenuError(f"{dest} is not a new, empty folder.")
-    if typed(ctx, "RESTORE", f"Restore {source.name} into {dest}."):
-        execute(
-            ctx,
-            ctx.py("-m", "vienna_daily.devtools.store_files", "restore", str(source), str(dest)),
+    if source.name.startswith("db-"):
+        databases = sorted(source.glob("*.db"))
+        if len(databases) != 1:
+            raise MenuError(f"{source.name} should hold exactly one .db file; it is not restored.")
+        command = ctx.py(
+            "-m",
+            "vienna_daily.devtools.restore_db",
+            str(databases[0]),
+            str(dest / databases[0].name),
         )
+    else:
+        command = ctx.py(
+            "-m", "vienna_daily.devtools.store_files", "restore", str(source), str(dest)
+        )
+    if typed(ctx, "RESTORE", f"Restore {source.name} into {dest}."):
+        execute(ctx, command)
 
 
 def maint_tests(ctx: Context) -> None:
@@ -343,11 +358,11 @@ def maint_rollback_apply(ctx: Context) -> None:
     if typed(
         ctx,
         tag,
-        f"This switches the project to {tag}; a fresh file backup (no databases) is made first.",
+        f"This switches the project to {tag}; a fresh backup (files + databases) is made first.",
     ):
         run_all(
             ctx,
-            [backup_command(ctx), ctx.py("-m", "vienna_daily.devtools.rollback", tag, "--apply")],
+            [*backup_commands(ctx), ctx.py("-m", "vienna_daily.devtools.rollback", tag, "--apply")],
         )
 
 
@@ -361,11 +376,11 @@ def maint_migrate_apply(ctx: Context) -> None:
     if typed(
         ctx,
         "MIGRATE",
-        "This migrates the real databases. A fresh file backup is made first; migrate_db backs up "
-        "the databases itself before it changes them.",
+        "This migrates the real databases; a fresh backup (files + databases) is made first.",
     ):
         run_all(
-            ctx, [backup_command(ctx), ctx.py("-m", "vienna_daily.devtools.migrate_db", "--apply")]
+            ctx,
+            [*backup_commands(ctx), ctx.py("-m", "vienna_daily.devtools.migrate_db", "--apply")],
         )
 
 
@@ -410,7 +425,10 @@ def actions(ctx: Context) -> list[Action]:
         Action("3 Daily fact", "List facts waiting for review", fact_pending),
         Action("3 Daily fact", "Approve or reject a fact", fact_review, heavy=True),
         Action(
-            "4 Safety", "Back up fact files + run records (no databases)", safety_backup, heavy=True
+            "4 Safety",
+            "Back up data/store + databases (and check the copies)",
+            safety_backup,
+            heavy=True,
         ),
         Action("4 Safety", "List backups", safety_list),
         Action("4 Safety", "Restore a backup into a NEW folder", safety_restore, heavy=True),

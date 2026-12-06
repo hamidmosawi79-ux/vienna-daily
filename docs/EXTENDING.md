@@ -238,8 +238,10 @@ is not a safe place for the only copy of precious data.
 
 ## Restore a database backup
 
-Each migration backup is a folder `<paths.backup_dir>/<db>-v<version>-<timestamp>/`. It holds
-the database file and a `SHA256SUMS` file. Restoring never overwrites anything:
+Each migration backup is a folder `<paths.backup_dir>/<db>-v<version>-<timestamp>/`; a backup
+made at any other time (`python -m vienna_daily.devtools.backup_db`, or the menu's backup item)
+is `<paths.backup_dir>/db-<db>-<timestamp>/`. Both hold the database file and a `SHA256SUMS`
+file. Restoring never overwrites anything:
 
 1. **Restore to a copy and check it.** The destination must not exist yet:
 

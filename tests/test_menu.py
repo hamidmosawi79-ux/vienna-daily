@@ -162,7 +162,11 @@ def test_end_of_input_leaves_the_loop(tmp_path: Path) -> None:
             ["2026-12-10", "R"],
             ["-m vienna_daily.content.daily_fact --reject 2026-12-10"],
         ),
-        ("Back up", [], ["-m vienna_daily.devtools.store_files backup"]),
+        (
+            "Back up",
+            [],
+            ["-m vienna_daily.devtools.store_files backup", "-m vienna_daily.devtools.backup_db"],
+        ),
         ("Run the tests", [], ["-m pytest"]),
         ("Rollback: show", ["v0.2.0"], ["-m vienna_daily.devtools.rollback v0.2.0"]),
         ("migration: show", [], ["-m vienna_daily.devtools.migrate_db"]),
@@ -172,6 +176,7 @@ def test_end_of_input_leaves_the_loop(tmp_path: Path) -> None:
             [
                 "-m vienna_daily.devtools.rollback v0.2.0",
                 "-m vienna_daily.devtools.store_files backup",
+                "-m vienna_daily.devtools.backup_db",
                 "-m vienna_daily.devtools.rollback v0.2.0 --apply",
             ],
         ),
@@ -181,6 +186,7 @@ def test_end_of_input_leaves_the_loop(tmp_path: Path) -> None:
             [
                 "-m vienna_daily.devtools.migrate_db",
                 "-m vienna_daily.devtools.store_files backup",
+                "-m vienna_daily.devtools.backup_db",
                 "-m vienna_daily.devtools.migrate_db --apply",
             ],
         ),
@@ -575,12 +581,26 @@ def test_ctrl_c_or_end_of_input_at_the_pause_leaves_quietly(
     assert fake.modules() == ["-m vienna_daily.devtools.doctor"]
 
 
-def test_the_backup_says_the_databases_are_not_in_it(tmp_path: Path) -> None:
-    ctx, screen, _ = context(tmp_path, ["MIGRATE"])
-    menu.perform(ctx, by_label(ctx, "Back up fact files"))
-    assert "The databases (content.db) are NOT in it." in screen.text
-    menu.perform(ctx, by_label(ctx, "migration: APPLY"))
-    assert "migrate_db backs up the databases itself" in screen.text
+def test_the_backup_covers_files_and_databases_and_stops_on_a_failure(tmp_path: Path) -> None:
+    ctx, screen, fake = context(tmp_path, codes={"store_files backup": 1})
+    menu.perform(ctx, by_label(ctx, "Back up"))
+    assert "content.db, publish.db, clips.db" in screen.text
+    assert fake.modules() == ["-m vienna_daily.devtools.store_files backup"]  # stopped
+
+
+def test_a_database_backup_is_restored_with_restore_db(tmp_path: Path) -> None:
+    dest = tmp_path / "restored"
+    ctx, screen, fake = context(tmp_path, ["1", str(dest), "1", str(dest), "RESTORE"])
+    make_backups(ctx, "db-content-20261207-090000")
+    folder = tmp_path / "backups" / "db-content-20261207-090000"
+    menu.perform(ctx, by_label(ctx, "Restore"))
+    assert "should hold exactly one .db file" in screen.text and fake.ran == []
+    (folder / "content.db").write_bytes(b"x")
+    menu.perform(ctx, by_label(ctx, "Restore"))
+    assert fake.ran == [
+        [PY, "-m", "vienna_daily.devtools.restore_db", str(folder / "content.db"),
+         str(dest / "content.db")]
+    ]  # fmt: skip
 
 
 def test_vienna_bat_pauses_after_an_error() -> None:

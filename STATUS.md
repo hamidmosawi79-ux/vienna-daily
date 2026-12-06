@@ -245,7 +245,9 @@ their own git worktree and log the commit SHA.
   only on a clean main; restore only into a new empty folder; plain-word errors, tracebacks in
   data/output/logs/menu.log. No heavy-job lock existed besides publish.lock, so the menu
   holds <work_dir>/menu-job.lock (ingest or run_detached jobs started outside the menu do not
-  take it yet). New: daily_fact --pending.
+  take it yet). New: daily_fact --pending, devtools/backup_db (verified DB backup; the menu
+  backup = store_files + backup_db; first real run 2026-12-06: content.db and clips.db backed
+  up, content.db restore-checked identical; publish.db not present yet).
 - Stage 6a (2026-12-06): contract shot_plan v1 + shot_plan_decision (create-only plan files in
   data/store/shot_plans; only approved plans count for the 30-day no-reuse history; render
   refuses an unapproved plan). config/scenes.yaml v1. numpy + opencv-python-headless and the
