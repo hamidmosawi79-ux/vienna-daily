@@ -142,13 +142,15 @@ def probe_json(data: Mapping[str, Any]) -> bytes:
     return json.dumps(data).encode()
 
 
-def proxy_info(source: MediaInfo, height: int = 540, duration: float | None = None) -> MediaInfo:
-    """What ffprobe would report for a good proxy of `source`."""
+def proxy_info(
+    source: MediaInfo, height: int = 540, duration: float | None = None, fps: float | None = None
+) -> MediaInfo:
+    """What ffprobe would report for a good proxy of `source` (at most 30 fps)."""
     return MediaInfo(
         duration=source.duration if duration is None else duration,
         width=round(source.width * height / source.height / 2) * 2,
         height=height,
-        fps=source.fps,
+        fps=min(source.fps or 30.0, 30.0) if fps is None else fps,
         codec="h264",
         pix_fmt="yuv420p",
         bit_depth=8,

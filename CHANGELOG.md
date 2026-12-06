@@ -8,6 +8,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- Faster proxies: at most `proxy.max_fps` (30) frames per second (119.88 / 59.94 fps sources
+  become 29.97), and hardware decode (`proxy.hwaccel`: auto times the real proxy pipeline on
+  the CPU and d3d11va / qsv / cuda / d3d12va once per run and uses the fastest; qsv also
+  scales on the GPU, and turns 180-degree clips there; the CPU is the fallback for any clip).
+  Rebuilt proxies say why.
+- Run manifests are contract `run_manifest` v2: a `details` section (ingest: the decode
+  choice, its sample timings and each clip's decoder). v1 manifests still read. `config/ingest.yaml` is
+  config_version 3; older files get the defaults. Existing proxies above 30 fps count as
+  outdated and are rebuilt by the next proxy run.
+- `python -m vienna_daily.devtools.proxy_benchmark`: before/after proxy timings on the first
+  seconds of real clips, with an estimate for a full rebuild.
+
 - Proxy encodes (Stage 5.6) have no wall-clock timeout any more: ffmpeg reports progress
   (`-progress pipe:1`) and is stopped only after `proxy.stall_minutes` (new in
   `config/ingest.yaml`, config_version 2, default 10) without progress. A PC sleep restarts

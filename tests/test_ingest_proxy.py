@@ -18,6 +18,10 @@ from vienna_daily.ingest.proxy import (
     is_valid_proxy,
     proxy_command,
     proxy_path,
+    proxy_problem,
+    proxy_rate,
+    proxy_width,
+    qsv_supports,
     remove_stale_partials,
 )
 from vienna_daily.ingest.settings import ProxySettings
@@ -356,3 +360,231 @@ def _raise(error: Exception) -> Callable[..., Any]:
         raise error
 
     return fail
+
+
+def test_fast_sources_are_reduced_to_max_fps_before_scaling() -> None:
+    def vf(fps: float) -> str:
+        command = proxy_command("f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, fps)
+        return command[command.index("-vf") + 1]
+
+    # Whole-number steps, so frames are dropped evenly and none is repeated.
+    assert vf(119.88) == "fps=30000/1001,scale=-2:540,format=yuv420p"
+    assert vf(59.94) == "fps=30000/1001,scale=-2:540,format=yuv420p"
+    assert vf(50.0) == "fps=25/1,scale=-2:540,format=yuv420p"
+    assert vf(120.0) == "fps=30/1,scale=-2:540,format=yuv420p"
+    for fps in (29.97, 30.0, 30.4, 25.0):  # at or below max_fps (with margin): kept as is
+        assert vf(fps) == "scale=-2:540,format=yuv420p"
+    assert proxy_rate(None, 30.0) is None and proxy_rate(0.0, 30.0) is None
+
+
+def test_hwaccel_goes_before_the_input() -> None:
+    command = proxy_command("f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, 30.0, "d3d11va")
+    assert command[command.index("-hwaccel") + 1] == "d3d11va"
+    assert command.index("-hwaccel") < command.index("-i")
+    assert "-hwaccel_output_format" not in command  # frames come back for the CPU filters
+    assert "-hwaccel" not in proxy_command("f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False)
+
+
+def test_qsv_keeps_the_frames_on_the_gpu() -> None:
+    command = proxy_command(
+        "f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, 119.88, "qsv", (3840, 2160)
+    )
+    assert command[command.index("-hwaccel_output_format") + 1] == "qsv"
+    assert command[command.index("-vf") + 1] == (
+        "fps=30000/1001,vpp_qsv=w=960:h=540:format=nv12,hwdownload,format=nv12,format=yuv420p"
+    )
+    assert proxy_width((1080, 1920), 540) == 304  # portrait: even width, aspect kept
+    with pytest.raises(ValueError, match="source size"):
+        proxy_command("f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, 30.0, "qsv")
+
+
+def test_a_proxy_faster_than_max_fps_is_not_valid(tmp_path: Path) -> None:
+    out = tmp_path / "x.mp4"
+    out.write_bytes(b"old 60 fps proxy")
+    fast = proxy_info(SOURCE_1080P, fps=59.94)
+    assert proxy_problem(out, SOURCE_1080P, SETTINGS, lambda p: fast) == (
+        "59.94 fps, more than proxy.max_fps 30"
+    )
+    assert is_valid_proxy(out, SOURCE_1080P, SETTINGS, lambda p: proxy_info(SOURCE_1080P))
+    # A source at or below max_fps is not filtered, so its proxy's rate is not checked.
+    slow = SOURCE_NO_AUDIO.model_copy(update={"fps": 29.97})
+    assert is_valid_proxy(out, slow, SETTINGS, lambda p: proxy_info(slow, fps=31.0))
+
+
+def test_why_a_proxy_does_not_match(tmp_path: Path) -> None:
+    out = tmp_path / "x.mp4"
+    out.write_bytes(b"x")
+    good = proxy_info(SOURCE_1080P)
+
+    def problem(info: MediaInfo) -> str | None:
+        return proxy_problem(out, SOURCE_1080P, SETTINGS, lambda p: info)
+
+    assert problem(good) is None
+    assert problem(good.model_copy(update={"height": 720})) == "height 720, not 540"
+    assert problem(good.model_copy(update={"bit_depth": 10})) == "10-bit, not 8-bit"
+    assert problem(good.model_copy(update={"duration": 10.0})) == (
+        "duration 10.0 s, source 2012.6 s"
+    )
+    assert proxy_problem(out, SOURCE_1080P, SETTINGS, _probe_for(None)) == (
+        "unreadable (unreadable)"
+    )
+
+
+def test_an_outdated_proxy_is_rebuilt_and_says_why(tmp_path: Path) -> None:
+    out = tmp_path / "x.mp4"
+    out.write_bytes(b"old 60 fps proxy")
+    notes: list[str] = []
+    probes = iter([proxy_info(SOURCE_1080P, fps=59.94), proxy_info(SOURCE_1080P)])
+
+    def encode(command: list[str], name: str, stall_seconds: float) -> None:
+        Path(command[-1]).write_bytes(b"new proxy")
+
+    made = build_proxy(
+        tmp_path / "s.mp4", SOURCE_1080P, out, SETTINGS, [],
+        probe=lambda p: next(probes), encode=encode, ffmpeg="f", notify=notes.append,
+    )  # fmt: skip
+    assert made and out.read_bytes() == b"new proxy"
+    assert notes == ["s.mp4: rebuilding the proxy (59.94 fps, more than proxy.max_fps 30)"]
+
+
+def test_a_failed_hardware_encode_is_redone_on_the_cpu(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls: list[list[str]] = []
+    notes: list[str] = []
+
+    def encode(command: list[str], name: str, stall_seconds: float) -> None:
+        calls.append(command)
+        Path(command[-1]).write_bytes(b"half" if "-hwaccel" in command else b"proxy")
+        if "-hwaccel" in command:
+            raise ProxyError(f"ffmpeg failed for {name}: Failed setup for format d3d11")
+
+    out = tmp_path / "x.mp4"
+    made = build_proxy(
+        tmp_path / "s.mp4", SOURCE_1080P, out, SETTINGS, [],
+        probe=lambda p: proxy_info(SOURCE_1080P), encode=encode, ffmpeg="f",
+        hwaccel="d3d11va", notify=notes.append,
+    )  # fmt: skip
+    assert made and out.read_bytes() == b"proxy"
+    assert ["-hwaccel" in c for c in calls] == [True, False]
+    assert "d3d11va failed" in caplog.text and "encoding on the CPU" in caplog.text
+    assert len(notes) == 1 and notes[0].startswith("s.mp4: d3d11va failed")
+
+
+def test_a_hardware_proxy_that_fails_its_check_is_redone_on_the_cpu(tmp_path: Path) -> None:
+    probes = iter([proxy_info(SOURCE_1080P, height=720), proxy_info(SOURCE_1080P)])
+    calls: list[list[str]] = []
+
+    def encode(command: list[str], name: str, stall_seconds: float) -> None:
+        calls.append(command)
+        Path(command[-1]).write_bytes(b"proxy")
+
+    assert build_proxy(
+        tmp_path / "s.mp4", SOURCE_1080P, tmp_path / "x.mp4", SETTINGS, [],
+        probe=lambda p: next(probes), encode=encode, ffmpeg="f", hwaccel="qsv",
+    )  # fmt: skip
+    assert ["-hwaccel" in c for c in calls] == [True, False]
+
+
+def test_when_the_cpu_retry_also_fails_nothing_is_left(tmp_path: Path) -> None:
+    def encode(command: list[str], name: str, stall_seconds: float) -> None:
+        Path(command[-1]).write_bytes(b"half")
+        raise ProxyError(f"ffmpeg made no progress for 10 min on {name}")
+
+    with pytest.raises(ProxyError, match="no progress"):
+        build_proxy(
+            tmp_path / "s.mp4", SOURCE_1080P, tmp_path / "x.mp4", SETTINGS, [],
+            probe=lambda p: proxy_info(SOURCE_1080P), encode=encode, ffmpeg="f",
+            hwaccel="d3d11va",
+        )  # fmt: skip
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_rotated_clip_is_not_sent_to_the_qsv_gpu_path(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+    rotated = SOURCE_1080P.model_copy(update={"rotation": 90})
+
+    def encode(command: list[str], name: str, stall_seconds: float) -> None:
+        calls.append(command)
+        Path(command[-1]).write_bytes(b"proxy")
+
+    build_proxy(
+        tmp_path / "s.mp4", rotated, tmp_path / "x.mp4", SETTINGS, [],
+        probe=lambda p: proxy_info(rotated), encode=encode, ffmpeg="f", hwaccel="qsv",
+    )  # fmt: skip
+    assert "-hwaccel" not in calls[0]
+
+
+def test_a_180_degree_clip_is_turned_on_the_gpu_and_its_tag_cleared() -> None:
+    command = proxy_command(
+        "f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, 119.88, "qsv", (3840, 2160), -180
+    )
+    assert command[command.index("-display_rotation") + 1] == "0"
+    assert command.index("-display_rotation") < command.index("-i")
+    assert "vpp_qsv=w=960:h=540:format=nv12:transpose=reversal" in command[command.index("-vf") + 1]
+    upright = proxy_command(
+        "f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, 119.88, "qsv", (3840, 2160)
+    )
+    assert "-display_rotation" not in upright and "transpose" not in ",".join(upright)
+    with pytest.raises(ValueError, match="90-degree"):
+        proxy_command("f", Path("i"), Path("o"), SETTINGS, False, 30.0, "qsv", (1, 1), 90)
+    assert qsv_supports(0) and qsv_supports(180) and qsv_supports(-180)
+    assert not qsv_supports(90) and not qsv_supports(-90) and not qsv_supports(270)
+
+
+def test_a_cpu_failure_is_not_retried(tmp_path: Path) -> None:
+    ffmpeg = FakeFfmpeg("ffmpeg failed for {name}: Conversion failed!")
+    with pytest.raises(ProxyError, match="Conversion failed"):
+        build_proxy(
+            tmp_path / "s.mp4",
+            SOURCE_1080P,
+            tmp_path / "x.mp4",
+            SETTINGS,
+            [],
+            probe=_probe_for(None),
+            encode=ffmpeg,
+            ffmpeg="f",
+        )
+    assert len(ffmpeg.calls) == 1
+
+
+def test_the_decoder_used_is_reported(tmp_path: Path) -> None:
+    used: list[tuple[str, str | None]] = []
+
+    def encode(command: list[str], name: str, stall_seconds: float) -> None:
+        Path(command[-1]).write_bytes(b"proxy")
+        if "-hwaccel" in command and "d3d11va" in command:
+            raise ProxyError("ffmpeg failed for s.mp4: boom")
+
+    def make(info: MediaInfo, method: str | None, name: str) -> None:
+        build_proxy(
+            tmp_path / "s.mp4", info, tmp_path / name, SETTINGS, [],
+            probe=lambda p: proxy_info(info), encode=encode, ffmpeg="f", hwaccel=method,
+            decoded=lambda d, why: used.append((d, why)),
+        )  # fmt: skip
+
+    make(SOURCE_1080P, "qsv", "a.mp4")
+    make(SOURCE_1080P, None, "b.mp4")
+    make(SOURCE_1080P, "d3d11va", "c.mp4")
+    make(SOURCE_1080P.model_copy(update={"rotation": 90}), "qsv", "d.mp4")
+    assert used == [
+        ("qsv", None),
+        ("cpu", None),
+        ("cpu", "d3d11va failed: ffmpeg failed for s.mp4: boom"),
+        ("cpu", "qsv does not handle a 90-degree rotation"),
+    ]
+
+
+def test_a_failed_cpu_retry_still_reports_why_the_cpu_was_tried(tmp_path: Path) -> None:
+    used: list[tuple[str, str | None]] = []
+
+    def encode(command: list[str], name: str, stall_seconds: float) -> None:
+        raise ProxyError("ffmpeg failed for s.mp4: broken")
+
+    with pytest.raises(ProxyError):
+        build_proxy(
+            tmp_path / "s.mp4", SOURCE_1080P, tmp_path / "x.mp4", SETTINGS, [],
+            probe=lambda p: proxy_info(SOURCE_1080P), encode=encode, ffmpeg="f",
+            hwaccel="d3d11va", decoded=lambda d, why: used.append((d, why)),
+        )  # fmt: skip
+    assert used == [("cpu", "d3d11va failed: ffmpeg failed for s.mp4: broken")]

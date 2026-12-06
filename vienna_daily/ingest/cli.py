@@ -30,15 +30,18 @@ import logging
 import sys
 import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from vienna_daily.contracts import ClipRecord, FileRef
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
 from vienna_daily.core.media_tools import tool_version
 from vienna_daily.core.run_manifest import RunManifestError, RunRecorder, code_version, file_ref
+from vienna_daily.ingest import hwaccel
 from vienna_daily.ingest.errors import IngestError, SourceChangedError
 from vienna_daily.ingest.index import (
     INTERRUPTED_PROBE,
@@ -50,7 +53,7 @@ from vienna_daily.ingest.index import (
     ScanResult,
     scan,
 )
-from vienna_daily.ingest.probe import probe_file
+from vienna_daily.ingest.probe import find_tool, probe_file
 from vienna_daily.ingest.proxy import build_proxy, proxy_path, remove_stale_partials
 from vienna_daily.ingest.safety import (
     ensure_outside,
@@ -98,6 +101,8 @@ class ProxyCounts:
     ok: int = 0
     failed: int = 0
     skipped: int = 0
+    # For the run manifest: how this run chose to decode, and what each made proxy used.
+    decode: dict[str, Any] = field(default_factory=dict)
 
 
 def run_scan(
@@ -215,6 +220,48 @@ def _record(
         ("failures", failures),
     ):
         run.count(name, value)
+    if counts.decode:
+        run.detail("proxy_decode", counts.decode)
+
+
+def _choose_hwaccel(
+    index: ClipIndex, files: Sequence[Path], settings: IngestSettings, decode: dict[str, Any]
+) -> str | None:
+    """The decode method for this proxy run (proxy.hwaccel; "auto" measures it on the most
+    demanding indexed clip: the most pixels per second). None: the CPU. Printed, logged and
+    put in `decode` (setting, choice, sample clip and timings) for the run manifest."""
+    setting = settings.proxy.hwaccel
+    timings: dict[str, float | None] = {}
+    indexed = [
+        (path, record.info)
+        for path in files
+        if (record := index.get(path)) is not None
+        and record.status == STATUS_OK
+        and record.info is not None
+    ]
+    method: str | None = None
+    if setting != "none" and indexed:
+        infos = dict(indexed)
+        sample = hwaccel.demanding(infos)
+        info = infos[sample]
+        if setting == "auto":
+            decode["sample"] = sample.name
+        try:
+            method = hwaccel.choose(
+                setting, find_tool("ffmpeg"), sample, info, settings.proxy, report=timings
+            )
+        except IngestError as exc:  # ffmpeg not found: the proxies report it per clip
+            log.warning("hwaccel: cannot choose (%s); using the CPU", exc)
+            decode["error"] = str(exc)
+    decode.update(setting=setting, chosen=method or "cpu")
+    if timings:
+        decode["sample_seconds"] = timings
+    print(f"decode   {method or 'cpu'} (proxy.hwaccel: {setting})")
+    return method
+
+
+def _note_decoder(clips: dict[str, dict[str, str]], clip: str, used: str, why: str | None) -> None:
+    clips[clip] = {"decoder": used} | ({"fell_back_to_cpu": why} if why else {})
 
 
 def _make_proxies(
@@ -226,6 +273,9 @@ def _make_proxies(
         log.warning("Removed stale partial proxy %s", stale)
     counts = ProxyCounts()
     total = 0
+    method = _choose_hwaccel(index, files, settings, counts.decode)
+    clips: dict[str, dict[str, str]] = {}
+    counts.decode["clips"] = clips
     for path in files:
         record = index.get(path)
         if record is None or record.status != STATUS_OK or record.info is None:
@@ -248,6 +298,9 @@ def _make_proxies(
                 settings.proxy,
                 settings.sources,
                 probe=lambda p: probe_file(p, settings.probe_timeout),
+                hwaccel=method,
+                notify=lambda message: print(f"note     {message}"),
+                decoded=partial(_note_decoder, clips, str(path)),
             )
         except (IngestError, OSError) as exc:
             index.set_proxy_status(path, PROXY_FAILED, str(exc))

@@ -17,7 +17,8 @@ from vienna_daily.contracts import MediaInfo
 from vienna_daily.core.config import Config
 from vienna_daily.core.run_manifest import read_manifest
 from vienna_daily.ingest import cli
-from vienna_daily.ingest.errors import IngestError
+from vienna_daily.ingest import hwaccel as hwaccel_module
+from vienna_daily.ingest.errors import IngestError, ProbeError
 from vienna_daily.ingest.settings import IngestSettings
 
 
@@ -53,12 +54,23 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         settings: Any,
         sources: Sequence[Path],
         probe: Any,
+        hwaccel: str | None = None,
+        notify: Any = None,
+        decoded: Any = None,
     ) -> bool:
         state["proxy_calls"].append(source_file)
+        if notify is not None and source_file.name == "a_1080p.MP4":
+            notify("a_1080p.MP4: rebuilding the proxy (59.94 fps, more than proxy.max_fps 30)")
+        state["hwaccel"] = hwaccel
         if output.exists():
             return False
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(b"p" * 2048)
+        if decoded is not None:  # the .mov "fails" on the hardware and is redone on the CPU
+            if hwaccel is not None and source_file.suffix == ".mov":
+                decoded("cpu", f"{hwaccel} failed: boom")
+            else:
+                decoded(hwaccel or "cpu", None)
         return True
 
     monkeypatch.setattr(cli, "load_config", lambda: config)
@@ -67,6 +79,10 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(cli, "probe_file", probe_file)
     monkeypatch.setattr(cli, "build_proxy", build_proxy)
     monkeypatch.setattr(cli, "tool_version", lambda name: f"{name} 9.1-test")
+    monkeypatch.setattr(cli, "find_tool", lambda name: name)
+    monkeypatch.setattr(
+        hwaccel_module, "choose", lambda setting, ffmpeg, sample, info, settings, report: "d3d11va"
+    )
     return state
 
 
@@ -535,3 +551,86 @@ def test_a_manifest_that_cannot_be_written_is_a_clean_error(
     assert cli.main(["--scan"]) == 1
     assert "error: RunManifestError: cannot create run manifest" in capsys.readouterr().err
     assert project["probe_calls"] == []  # refused before the scan started
+
+
+def test_the_decode_method_is_chosen_once_and_passed_to_every_proxy(
+    project: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    samples: list[Path] = []
+
+    def choose(
+        setting: str, ffmpeg: str, sample: Path, info: object, spec: object, report: Any
+    ) -> str:
+        report["cpu"], report["qsv"] = 9.5, 1.25
+        samples.append(sample)
+        return "qsv"
+
+    monkeypatch.setattr(hwaccel_module, "choose", choose)
+    cli.main(["--scan", "--proxies"])
+    # b_hlg4k.mov has more pixels per second but is turned 90 degrees (qsv cannot take it)
+    assert [p.name for p in samples] == ["a_1080p.MP4"]
+    assert project["hwaccel"] == "qsv"
+    assert "decode   qsv (proxy.hwaccel: auto)" in capsys.readouterr().out
+
+
+def test_hwaccel_none_and_a_missing_ffmpeg_mean_the_cpu(
+    project: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dataclasses import replace
+
+    settings = project["settings"]
+    project["settings"] = replace(settings, proxy=replace(settings.proxy, hwaccel="none"))
+    cli.main(["--scan", "--proxies"])
+    assert project["hwaccel"] is None
+    assert "decode   cpu (proxy.hwaccel: none)" in capsys.readouterr().out
+
+    def no_ffmpeg(name: str) -> str:
+        raise ProbeError("ffmpeg not found")
+
+    project["settings"] = settings
+    monkeypatch.setattr(cli, "find_tool", no_ffmpeg)
+    cli.main(["--scan", "--proxies"])
+    assert project["hwaccel"] is None
+    assert "decode   cpu (proxy.hwaccel: auto)" in capsys.readouterr().out
+
+
+def test_rebuild_and_fallback_notes_are_printed(
+    project: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli.main(["--scan", "--proxies"])
+    out = capsys.readouterr().out
+    assert "note     a_1080p.MP4: rebuilding the proxy (59.94 fps, more than" in out
+
+
+def test_the_decode_choice_and_each_clips_decoder_go_into_the_run_manifest(
+    project: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def choose(
+        setting: str, ffmpeg: str, sample: Path, info: object, spec: object, report: Any
+    ) -> str:
+        report["cpu"], report["qsv"], report["cuda"] = 9.5, 1.25, None
+        return "qsv"
+
+    monkeypatch.setattr(hwaccel_module, "choose", choose)
+    cli.main(["--scan", "--proxies"])
+    (path,) = (project["source"].parent / "data" / "work" / "runs").glob("ingest_*.json")
+    decode = read_manifest(path).details["proxy_decode"]
+    assert decode["setting"] == "auto" and decode["chosen"] == "qsv"
+    assert decode["sample"] == "a_1080p.MP4"  # b_hlg4k.mov is turned 90 degrees
+    assert decode["sample_seconds"] == {"cpu": 9.5, "qsv": 1.25, "cuda": None}
+    clips = {Path(k).name: v for k, v in decode["clips"].items()}
+    assert clips["a_1080p.MP4"] == {"decoder": "qsv"}
+    assert clips["b_hlg4k.mov"] == {"decoder": "cpu", "fell_back_to_cpu": "qsv failed: boom"}
+
+
+def test_a_missing_ffmpeg_is_recorded_in_the_decode_details(
+    project: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_ffmpeg(name: str) -> str:
+        raise ProbeError("ffmpeg not found")
+
+    monkeypatch.setattr(cli, "find_tool", no_ffmpeg)
+    cli.main(["--scan", "--proxies"])
+    (path,) = (project["source"].parent / "data" / "work" / "runs").glob("ingest_*.json")
+    decode = read_manifest(path).details["proxy_decode"]
+    assert decode["chosen"] == "cpu" and decode["error"] == "ffmpeg not found"

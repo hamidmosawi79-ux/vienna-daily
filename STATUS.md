@@ -88,7 +88,8 @@ their own git worktree and log the commit SHA.
     (old clips.db + the 0009 proxy + a stale partial). content.db and data\work\content (the
     Stage 4 fact store) stayed live in data\work (moved back unchanged, same SHA-256); since
     Stage 5.5 item 3 they live in data\store.
-  - Known limits: 4K 120 fps proxies are slow (~0.42x realtime, decode-bound); a same-size
+  - Known limits: 4K 120 fps proxies are slow (~0.42x realtime, decode-bound; ~3.9x with
+    qsv since the proxy performance PR); a same-size
     edit in the middle of a file with its mtime restored is not detected (head + tail
     fingerprint).
 
@@ -220,6 +221,19 @@ their own git worktree and log the commit SHA.
   wall-clock limit. Two checks more than 60 s apart (the PC slept) restart the stall timer,
   logged. A stall sends "q", kills after 10 s, removes only the partial proxy, and names the
   clip and the last progress time. A finished proxy is still checked with ffprobe.
+- Proxy performance (2026-12-06): config/ingest.yaml v3 adds proxy.max_fps (30: faster
+  sources get an even fps step, 119.88/59.94 -> 29.97, before the scale) and proxy.hwaccel
+  (auto: once per run, the real proxy pipeline is timed for 5 s of the most demanding clip on
+  the CPU and every listed method (d3d11va, qsv, cuda, d3d12va); the fastest clean one wins).
+  qsv keeps frames on the GPU (fps + vpp_qsv scale; a 180-degree clip, as all DJI clips are,
+  is turned on the GPU and its tag cleared, like the CPU proxy; 90-degree clips use the CPU).
+  A clip whose hardware encode or check fails is redone on the CPU; rebuilds and take-overs
+  are printed. The run manifest (contract run_manifest v2: `details`) records the auto choice,
+  its sample timings and each clip's decoder (and why the CPU took over). CPU and QSV proxies
+  match (ffprobe fields identical; SSIM 0.966 DJI SDR, 0.985 synthetic HLG). HLG proxies stay
+  8-bit HLG-tagged, not tone-mapped, on both paths (as before). A proxy above max_fps is no longer valid, so the NEXT proxy run rebuilds every
+  existing proxy (not run yet: waits for the lead's OK). devtools/proxy_benchmark times
+  before/after on real clips; timings in the PR.
 
 ## Releases
 - v0.2.0 (2026-12-06, tag on 13e3d96, GitHub Release): Stage 5.5 complete, accepted at
@@ -237,8 +251,9 @@ their own git worktree and log the commit SHA.
   computer always counts as running.
 - No command yet to resolve a publish.db row in `needs_review` (a person checks the platform
   and fixes the row by hand) -> Stage 8 adds a resolve command.
+- HLG/HDR sources: proxies are HLG-tagged, not tone-mapped; decide HDR->SDR handling in
+  Stage 6 render.
 
 ## Next
-- The proxy performance PR: x realtime per clip, hardware decode (d3d11va / qsv / cuda,
-  auto-detected, CPU fallback) and 30 fps proxies, encode time before/after for each. Then
-  rebuild all proxies once with the final proxy spec. Then Stage 6.
+- Rebuild all proxies once with the final proxy spec (`ingest --scan --proxies`, in its own
+  worktree), after the lead's OK. Then Stage 6.
