@@ -8,6 +8,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 6d: `scenes/plan.py` and `python -m vienna_daily.scenes --date YYYY-MM-DD
+  [--dry-run]`. Deterministic greedy selection by score: no overlap, at least 20 s between
+  picks from one clip, at most 2 shots from one clip in a row, nothing that overlaps an
+  APPROVED plan within 30 days of the date. long_16x9 fills to the middle of 150-210 s,
+  vertical_9x16 takes the best 9:16-capable of those shots (45-60 s); too little footage
+  gives no plan. Every clip reports its unused footage; the plan warns below 7 plans. Plans
+  are written create-only as drafts to `data/store/shot_plans/shot-plan-<date>-<nn>.json`; a
+  new plan for a date is refused while one is approved or undecided. Runs under the heavy-job
+  lock.
 - Crop placement (lead's review of 6b/6c): a centre prior. A window's position scores its
   share of the shot's edges, minus `crop.fast_motion_penalty` (1.0) x the fast
   motion it holds (roadside objects rushing past, blurred), minus `crop.center_bias` (0.5) x its

@@ -1,0 +1,275 @@
+"""scenes.plan (6d): selection, the plan and its storage."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from itertools import groupby, pairwise
+from pathlib import Path
+from typing import Any, Literal
+
+import pytest
+from test_scenes_analysis import clip_record, measures
+
+from vienna_daily.contracts.clip import ClipRecord, MediaInfo
+from vienna_daily.contracts.scenes import ShotPlan, ShotPlanDecision
+from vienna_daily.edit.profiles import load_render_profiles
+from vienna_daily.scenes.analysis import ClipMeasures
+from vienna_daily.scenes.plan import (
+    NO_SHOTS,
+    ONLY_16X9,
+    Meta,
+    Option,
+    PlanError,
+    arrange,
+    build_plan,
+    choose,
+    decision_path,
+    feasible,
+    file_sha256,
+    next_plan_path,
+    overlaps,
+    plan_text,
+    stored_plans,
+    unused_seconds,
+    used_spans,
+    write_create_only,
+)
+from vienna_daily.scenes.settings import NO_RULE, load_scenes_settings
+
+SETTINGS = load_scenes_settings()
+PROFILES = load_render_profiles()
+DAY = dt.date(2026, 12, 10)
+META = Meta("2026-12-06T10:00:00+01:00", "abc1234", "0" * 64, {"numpy": "2.0"})
+
+
+def clip(name: str, width: int = 3840, height: int = 2160, duration: float = 300.0) -> ClipRecord:
+    info = MediaInfo(duration=duration, width=width, height=height, fps=59.94, codec="hevc",
+                     pix_fmt="yuv420p10le", bit_depth=10, color_transfer="bt709",
+                     color_primaries="bt709", rotation=0, has_audio=False,
+                     creation_time="")  # fmt: skip
+    return clip_record(Path("p.mp4"), path=f"D:/footage/{name}", name=name, info=info,
+                       fingerprint=name.ljust(64, "0"))  # fmt: skip
+
+
+def fake_measures(record: ClipRecord, **changes: Any) -> ClipMeasures:
+    assert record.info is not None
+    count = int(record.info.duration * 2)
+    samples = [(i / 2, 60.0 + (i * 37 % 400), 0.45, 0.0, 0.03 if i else 0.0)
+               for i in range(count)]  # fmt: skip
+    return measures(samples, clip=record.path, duration=record.info.duration, **changes)
+
+
+CLIPS = [
+    clip("DJI_20261112_0010.MP4"),
+    clip("DJI_20261112_0011.MP4"),
+    clip("DJI_20250101_0012.MP4"),
+]
+
+
+def make(clips: list[ClipRecord], used: dict[str, list[tuple[float, float]]] | None = None,
+         settings: Any = SETTINGS, measures_for: Any = fake_measures) -> ShotPlan:  # fmt: skip
+    return build_plan(DAY, clips, measures_for, settings, PROFILES, used or {}, META)
+
+
+def most_in_a_row(plan: ShotPlan, profile: str) -> int:
+    by_id = {s.id: s for s in plan.shots}
+    clips = [by_id[sid].clip for sid in plan.profiles[profile].shots]
+    return max(len(list(run)) for _, run in groupby(clips))
+
+
+# ------------------------------------------------------------------------------- helpers
+
+
+def test_overlaps_and_gaps() -> None:
+    assert overlaps((0, 6), (5, 11)) and not overlaps((0, 6), (6, 12))
+    assert overlaps((0, 6), (20, 26), gap=20) and not overlaps((0, 6), (26, 32), gap=20)
+
+
+def test_feasible() -> None:
+    assert feasible({}, 2) and feasible({"a": 2}, 2) and not feasible({"a": 3}, 2)
+    assert feasible({"a": 4, "b": 1}, 2) and not feasible({"a": 5, "b": 1}, 2)
+
+
+def option(clip_path: str, start: float) -> Option:
+    from vienna_daily.scenes.analysis import Candidate
+    from vienna_daily.scenes.framing import Framing
+
+    candidate = Candidate(clip_path, start, start + 6, 1, 1, 0, 0, 1, 1, 1, None)
+    return Option(candidate, Framing(None, None, 0.0, False, ""), 1.0)
+
+
+def test_arrange_keeps_the_run_limit_and_time_order() -> None:
+    picked = [option("a", t) for t in (90, 0, 30, 60)] + [option("b", 0)]
+    ordered = [(o.clip, o.candidate.start) for o in arrange(picked, 2)]
+    assert ordered == [("a", 0), ("a", 30), ("b", 0), ("a", 60), ("a", 90)]
+    with pytest.raises(PlanError, match="at most 2 in a row"):
+        arrange([option("a", t) for t in (0, 30, 60)], 2)
+
+
+def test_choose_never_passes_the_maximum() -> None:
+    options = [option(name, 0) for name in ("a", "b", "c")]
+    assert len(choose(options, 5, 8, SETTINGS, "test")) == 1  # 6 s; a second would be 12
+
+
+def test_unused_seconds() -> None:
+    assert unused_seconds([(0, 6), (2, 8), (20, 26)], [(4, 10)]) == 10.0
+    assert unused_seconds([(0, 6)], []) == 6.0 and unused_seconds([], [(0, 6)]) == 0.0
+
+
+# ---------------------------------------------------------------------------------- plans
+
+
+def test_a_plan_keeps_every_rule() -> None:
+    plan = make(CLIPS)
+    long, short = plan.profiles["long_16x9"], plan.profiles["vertical_9x16"]
+    assert 180 <= long.seconds <= 210 and 45 <= short.seconds <= 60
+    assert set(short.shots) <= set(long.shots)
+    assert [s.id for s in plan.shots] == list(long.shots)  # ids in the long order
+    assert most_in_a_row(plan, "long_16x9") <= 2 and most_in_a_row(plan, "vertical_9x16") <= 2
+    for _, shots in groupby(sorted(plan.shots, key=lambda s: (s.clip, s.start)), lambda s: s.clip):
+        ordered = list(shots)
+        assert all(b.start - a.end >= 20 for a, b in pairwise(ordered))
+    dashboard = [s for s in plan.shots if "20261112" in s.clip]
+    assert dashboard and all(s.crop_16x9.y + s.crop_16x9.height <= 1534 for s in dashboard)
+    assert {s.crop_9x16.upscale for s in dashboard if s.crop_9x16} == {1.2516}
+    notes = {Path(c.path).name: c.notes for c in plan.clips}
+    assert notes["DJI_20250101_0012.MP4"] == (NO_RULE,) and notes["DJI_20261112_0010.MP4"] == ()
+    assert plan.warnings and plan.warnings[0].startswith("unused footage left: ")
+    assert "(below 7)" in plan.warnings[0]
+    used = sum(s.seconds for s in plan.shots)
+    assert sum(c.unused_seconds for c in plan.clips) == pytest.approx(900 - used)
+
+
+def test_the_same_inputs_give_the_same_plan() -> None:
+    assert make(CLIPS) == make(list(reversed(CLIPS)))
+
+
+def test_no_warning_when_enough_is_left() -> None:
+    relaxed = SETTINGS.model_copy(update={"warn_below_plans": 0})
+    assert make(CLIPS, settings=relaxed).warnings == ()
+
+
+def test_1080p_clips_are_16x9_only() -> None:
+    plan = make([*CLIPS, clip("DJI_20250101_0009.MP4", 1920, 1080)])
+    notes = {Path(c.path).name: c.notes for c in plan.clips}
+    assert ONLY_16X9.format(limit=1.26) in notes["DJI_20250101_0009.MP4"]
+    by_id = {s.id: s for s in plan.shots}
+    assert all(by_id[sid].crop_9x16 is not None for sid in plan.profiles["vertical_9x16"].shots)
+
+
+def test_approved_shots_are_not_used_again() -> None:
+    long_clips = [clip(c.name, duration=600.0) for c in CLIPS]
+    first = make(long_clips)
+    used: dict[str, list[tuple[float, float]]] = {}
+    for shot in first.shots:
+        used.setdefault(shot.clip, []).append((shot.start, shot.end))
+    second = make(long_clips, used)
+    assert not any(overlaps((s.start, s.end), span) for s in second.shots for span in used[s.clip])
+
+
+def test_clips_with_only_faces_have_no_shots() -> None:
+    def faces_in_0012(record: ClipRecord) -> ClipMeasures:
+        if "0012" not in record.name:
+            return fake_measures(record)
+        count = 300 * 2
+        return fake_measures(record, faces=[[(0.0, 0.0, 0.5, 0.5)]] * count)
+
+    plan = make([*CLIPS, clip("DJI_20250101_0013.MP4")], measures_for=faces_in_0012)
+    notes = {Path(c.path).name: c.notes for c in plan.clips}
+    assert NO_SHOTS in notes["DJI_20250101_0012.MP4"]
+    assert not any("0012" in s.clip for s in plan.shots)
+
+
+def test_too_little_footage_gives_no_plan() -> None:
+    with pytest.raises(PlanError, match=r"long_16x9: only 12 s .*\(needs 150 s"):
+        make([clip("DJI_20250101_0012.MP4")])  # one clip: 2 shots at most (variety)
+    wide_only = [clip(f"DJI_x_{n}.MP4", 1920, 1080) for n in range(4)]
+    with pytest.raises(PlanError, match="vertical_9x16: only 0 s"):
+        make(wide_only)
+
+
+def test_a_plan_needs_one_profile_per_orientation() -> None:
+    with pytest.raises(PlanError, match="one horizontal and one vertical"):
+        build_plan(DAY, CLIPS, fake_measures, SETTINGS,
+                   {"long_16x9": PROFILES["long_16x9"]}, {}, META)  # fmt: skip
+
+
+def test_a_clip_without_media_info_is_refused() -> None:
+    broken = CLIPS[0].model_copy(update={"info": None})
+    with pytest.raises(PlanError, match="no media info"):
+        make([broken])
+
+
+# -------------------------------------------------------------------------------- storage
+
+
+@pytest.fixture(scope="module")
+def plan() -> ShotPlan:
+    return make(CLIPS)
+
+
+def decide(
+    path: Path,
+    decision: Literal["approved", "rejected"],
+    sha: str | None = None,
+    date: str = "2026-12-10",
+) -> None:
+    data = ShotPlanDecision(
+        date=date,
+        plan_sha256=sha or file_sha256(path),
+        decision=decision,
+        decided_at="2026-12-07T09:00:00+01:00",
+    )
+    decision_path(path).write_text(json.dumps(data.model_dump(mode="json")), encoding="utf-8")
+
+
+def test_plans_are_numbered_and_create_only(tmp_path: Path, plan: ShotPlan) -> None:
+    assert stored_plans(tmp_path / "missing") == []
+    first = next_plan_path(tmp_path, [], DAY)
+    assert first.name == "shot-plan-2026-12-10-01.json"
+    write_create_only(first, plan_text(plan))
+    with pytest.raises(PlanError, match="never replaced"):
+        write_create_only(first, "other")
+    assert [p.name for p in tmp_path.iterdir()] == [first.name]  # no temp file left
+    with pytest.raises(PlanError, match="not decided yet"):
+        next_plan_path(tmp_path, stored_plans(tmp_path), DAY)
+    decide(first, "rejected")
+    (tmp_path / "notes.txt").write_text("ignored", encoding="utf-8")
+    (stored,) = stored_plans(tmp_path)
+    assert stored.plan == plan and not stored.approved
+    second = next_plan_path(tmp_path, [stored], DAY)
+    assert second.name == "shot-plan-2026-12-10-02.json"
+    write_create_only(second, plan_text(plan))
+    decide(second, "approved")
+    with pytest.raises(PlanError, match="already approved"):
+        next_plan_path(tmp_path, stored_plans(tmp_path), DAY)
+
+
+def test_only_approved_plans_in_the_look_back_count(tmp_path: Path, plan: ShotPlan) -> None:
+    path = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_create_only(path, plan_text(plan))
+    assert used_spans(stored_plans(tmp_path), DAY, 30) == {}  # undecided
+    decide(path, "approved")
+    stored = stored_plans(tmp_path)
+    used = used_spans(stored, dt.date(2026, 11, 20), 30)  # 20 days before: counts
+    assert sum(len(spans) for spans in used.values()) == len(plan.shots)
+    assert used_spans(stored, dt.date(2027, 1, 10), 30) == {}  # 31 days later: free again
+
+
+def test_bad_files_are_reported(tmp_path: Path, plan: ShotPlan) -> None:
+    path = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_create_only(path, plan_text(plan))
+    decide(path, "approved", sha="0" * 64)
+    with pytest.raises(PlanError, match="does not belong to"):
+        stored_plans(tmp_path)
+    decision_path(path).write_text("{}", encoding="utf-8")
+    with pytest.raises(PlanError, match="not a valid decision"):
+        stored_plans(tmp_path)
+    decision_path(path).unlink()
+    (tmp_path / "shot-plan-2026-12-11-01.json").write_text(plan_text(plan), encoding="utf-8")
+    with pytest.raises(PlanError, match="holds the plan of 2026-12-10"):
+        stored_plans(tmp_path)
+    (tmp_path / "shot-plan-2026-12-11-01.json").write_text("{", encoding="utf-8")
+    with pytest.raises(PlanError, match="not a valid shot plan"):
+        stored_plans(tmp_path)
