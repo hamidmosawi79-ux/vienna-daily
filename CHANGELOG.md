@@ -16,6 +16,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `devtools/backup_db`: verified backup of content.db, publish.db and clips.db at any time
   (read-only source; integrity and row checksums; SHA256SUMS; create-only). The menu's backup,
   and the backup before rollback / migrate apply, now take files AND databases.
+- Shared heavy-job lock (`core/job_lock`, `<work_dir>/menu-job.lock`): the menu,
+  `ingest --scan` and every run_detached job take it; a child shares its parent's lock (token
+  in the environment). A stale lock is reported, never silently removed; `python -m
+  vienna_daily.core.job_lock status|clear|run` and a menu item clear it (stale only, typed
+  CLEAR). run_detached refuses a commit without the lock module. `pid_alive` moved to
+  core/job_lock (publish.lock imports it).
 - backup_db review fixes: one read snapshot for the whole backup (no live integrity check that
   holds a lock); a missing data folder or no database at all is an error; the menu backup runs
   both parts even if one fails and says the backup is NOT complete; unfinished

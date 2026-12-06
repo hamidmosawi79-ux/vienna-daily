@@ -26,6 +26,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+LOCK_MODULE = "vienna_daily.core.job_lock"
+LOCK_FILE = Path("vienna_daily") / "core" / "job_lock.py"
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
 
@@ -85,7 +87,9 @@ def run_job(
                 f"module={module} args={' '.join(args)} python={python}\n"
             )
             out.flush()
-            command = [python, "-X", "utf8", "-u", "-m", module, *args]
+            # The job holds the heavy-job lock of the worktree (core/job_lock); if another
+            # heavy job runs, it refuses (exit 1, reason in this log).
+            command = [python, "-X", "utf8", "-u", "-m", LOCK_MODULE, "run", "--", module, *args]
             try:
                 code = subprocess.run(
                     command,
@@ -163,6 +167,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_job(worktree, log, module, args)
     if not worktree.is_dir():
         print(f"error: worktree not found: {worktree}", file=sys.stderr)
+        return 1
+    if not (worktree / LOCK_FILE).is_file():
+        print(
+            f"error: {worktree} has no {LOCK_FILE} (an older commit): its job could not hold "
+            "the heavy-job lock, so it is not started",
+            file=sys.stderr,
+        )
         return 1
     command_line = wmi_command(worktree, log, module, args, sys.executable)
     try:

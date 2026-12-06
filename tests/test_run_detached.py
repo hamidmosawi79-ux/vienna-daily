@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import json
+import os
 import runpy
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -152,6 +155,29 @@ def test_start_detached_failure(tmp_path: Path) -> None:
         start_detached("x", tmp_path, run=run)
 
 
+def has_lock_module(worktree: Path) -> None:
+    """Only the front side looks for this file; the job itself runs the real core.job_lock."""
+    (worktree / run_detached.LOCK_FILE).parent.mkdir(parents=True)
+    (worktree / run_detached.LOCK_FILE).write_text("", encoding="utf-8")
+
+
+def test_jobs_run_under_the_job_lock(
+    worktree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock_dir = tmp_path / "job-lock"
+    lock_dir.mkdir(exist_ok=True)
+    owner = {"pid": os.getpid(), "host": socket.gethostname(), "started": "x", "job": "other",
+             "token": "t"}  # fmt: skip
+    (lock_dir / "menu-job.lock").write_text(json.dumps(owner), encoding="utf-8")
+    log = tmp_path / "busy.log"
+    assert run_job(worktree, log, "job", ["0"], awake=lambda on: None) == 1
+    text = log.read_text(encoding="utf-8")
+    assert "Another heavy job is running: 'other'" in text and "hello" not in text
+    (lock_dir / "menu-job.lock").unlink()
+    assert run_job(worktree, tmp_path / "ok.log", "job", ["0"], awake=lambda on: None) == 0
+    assert not (lock_dir / "menu-job.lock").exists()  # released at the end
+
+
 def test_main_starts_and_reports(
     worktree: Path,
     tmp_path: Path,
@@ -165,6 +191,7 @@ def test_main_starts_and_reports(
         return 77
 
     monkeypatch.setattr(run_detached, "start_detached", fake_start)
+    has_lock_module(worktree)
     log = tmp_path / "x.log"
     assert main(["--worktree", str(worktree), "--log", str(log), "--", "job", "0"]) == 0
     assert f"Started detached job pid=77; log: {log}" in capsys.readouterr().out
@@ -184,7 +211,11 @@ def test_main_errors(
     def failing(command_line: str, cwd: Path) -> int:
         raise RuntimeError("WMI could not start the job (code 2)")
 
+    assert main(["--worktree", str(worktree), "--log", log, "--", "job"]) == 1
+    assert "has no vienna_daily" in capsys.readouterr().err  # an older commit: not started
+
     monkeypatch.setattr(run_detached, "start_detached", failing)
+    has_lock_module(worktree)
     assert main(["--worktree", str(worktree), "--log", log, "--", "job"]) == 1
     assert "WMI could not start" in capsys.readouterr().err
 

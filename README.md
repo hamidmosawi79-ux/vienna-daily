@@ -32,8 +32,9 @@ comes back. `0` exits.
   first. Restore only writes into a NEW, empty folder.
 - The backup item copies the files of data/store and the databases (content.db, publish.db,
   clips.db), and checks every copy.
-- Only one heavy task runs at a time, also across two open menus, and none while a publish is
-  running. Update works only on `main` with no uncommitted changes.
+- Only one heavy task runs at a time: across two open menus, and against `ingest --scan` or a
+  run_detached job started elsewhere; none starts while a publish is running. After a crash
+  the menu reports a STALE lock; item "Clear a stale job lock" removes it (type `CLEAR`). Update works only on `main` with no uncommitted changes.
 - Errors are shown in plain words; the details go to `data/output/logs/menu.log`.
 
 ## Update the lock file

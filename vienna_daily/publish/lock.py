@@ -21,7 +21,6 @@ import contextlib
 import json
 import os
 import socket
-import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -30,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 from types import TracebackType
 
+from vienna_daily.core.job_lock import pid_alive  # shared with the heavy-job lock
 from vienna_daily.publish.log import PublishError
 
 LOCK_NAME = "publish.lock"
@@ -41,40 +41,6 @@ CLOCK_TOLERANCE = 5.0  # seconds a fresh file's time may be ahead of time.time()
 
 class PublishLockedError(PublishError):
     """Another publish holds the lock, or a stale lock is left from a crashed run."""
-
-
-def pid_alive(pid: int) -> bool:
-    """Whether a process with this id exists on this computer (never signals it)."""
-    if pid <= 0:
-        return False
-    if sys.platform == "win32":
-        import ctypes
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-        kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
-        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        query_limited_information = 0x1000
-        handle = kernel32.OpenProcess(query_limited_information, False, pid)
-        if not handle:
-            # 5 = access denied: the process exists but belongs to someone else.
-            return ctypes.get_last_error() == 5
-        try:
-            code = wintypes.DWORD()
-            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
-            still_active = 259
-            return bool(ok) and code.value == still_active
-        finally:
-            kernel32.CloseHandle(handle)
-    try:  # POSIX: signal 0 only checks that the process exists
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
 
 
 @dataclass(frozen=True)

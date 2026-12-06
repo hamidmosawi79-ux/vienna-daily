@@ -244,8 +244,9 @@ their own git worktree and log the commit SHA.
   code after; typed confirmations; rollback/migrate apply take a fresh backup first; update
   only on a clean main; restore only into a new empty folder; plain-word errors, tracebacks in
   data/output/logs/menu.log. No heavy-job lock existed besides publish.lock, so the menu
-  holds <work_dir>/menu-job.lock (ingest or run_detached jobs started outside the menu do not
-  take it yet). New: daily_fact --pending, devtools/backup_db (verified DB backup; the menu
+  holds <work_dir>/menu-job.lock, now shared (core/job_lock): ingest --scan and every
+  run_detached job take it too; a stale lock is reported, never removed automatically
+  (menu item / `job_lock clear`). New: daily_fact --pending, devtools/backup_db (verified DB backup; the menu
   backup = store_files + backup_db; first real run 2026-12-06: content.db and clips.db backed
   up, content.db restore-checked identical; publish.db not present yet). Separate review of
   backup_db: fixes in their own PR (snapshot, missing folders = error, menu runs both parts).

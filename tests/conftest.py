@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -57,3 +58,11 @@ def _no_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(socket, "create_connection", _blocked("connect to"))
     for lookup in ("getaddrinfo", "gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
         monkeypatch.setattr(socket, lookup, _blocked("look up"))
+
+
+@pytest.fixture(autouse=True)
+def _own_job_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test ever sees or takes the real heavy-job lock (core/job_lock), nor inherits a
+    lock token from a menu that started pytest."""
+    monkeypatch.setenv("VIENNA_DAILY_JOB_LOCK_DIR", str(tmp_path / "job-lock"))
+    monkeypatch.delenv("VIENNA_DAILY_JOB_TOKEN", raising=False)

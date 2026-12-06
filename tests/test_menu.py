@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import socket
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -12,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from vienna_daily.core.job_lock import LOCK_NAME, TOKEN_ENV, lock_state
 from vienna_daily.devtools import menu
 
 PY = "D:/proj/.venv/Scripts/python.exe"
@@ -126,7 +129,7 @@ def test_the_loop_returns_to_the_menu_and_0_exits(tmp_path: Path) -> None:
     assert menu.loop(ctx) == 0
     assert fake.modules() == ["-m vienna_daily.devtools.doctor"]
     assert screen.text.count("=== Vienna Daily") == 4  # shown before each of the 4 choices
-    assert "Please type a number from 0 to 18." in screen.text
+    assert "Please type a number from 0 to 19." in screen.text
     assert "Press Enter to return to the menu" in screen.text
 
 
@@ -359,48 +362,6 @@ def test_restore_without_backups_or_a_backup_folder(tmp_path: Path) -> None:
 # -------------------------------------------------------------------------------- the lock
 
 
-def test_a_heavy_job_holds_the_lock_and_releases_it(tmp_path: Path) -> None:
-    ctx, _, _ = context(tmp_path)
-    seen: list[dict[str, int]] = []
-
-    def job(c: menu.Context) -> None:
-        seen.append(json.loads((c.work_dir / menu.LOCK_NAME).read_text()))
-
-    menu.perform(ctx, menu.Action("2 Footage", "job", job, heavy=True))
-    assert seen == [{"pid": 1111}] and not (ctx.work_dir / menu.LOCK_NAME).exists()
-
-
-def test_a_running_job_or_a_publish_blocks_heavy_jobs(tmp_path: Path) -> None:
-    ctx, screen, fake = context(tmp_path)
-    ctx.work_dir.mkdir(parents=True)
-    (ctx.work_dir / menu.LOCK_NAME).write_text(json.dumps({"pid": 4242}))  # alive
-    menu.perform(ctx, by_label(ctx, "Scan the footage"))
-    assert fake.ran == [] and "Another menu is running a job (process 4242)" in screen.text
-    menu.perform(ctx, by_label(ctx, "List the clips"))  # light actions still work
-    assert fake.modules() == ["-m vienna_daily.ingest --list"]
-    (ctx.work_dir / menu.LOCK_NAME).unlink()
-    ctx.store_dir.mkdir(parents=True)
-    import socket
-
-    (ctx.store_dir / "publish.lock").write_text(
-        json.dumps({"pid": 4242, "host": socket.gethostname(), "started": "now"})
-    )
-    menu.perform(ctx, by_label(ctx, "Scan the footage"))
-    assert "publish.lock is running" in screen.text and len(fake.ran) == 1
-
-
-def test_a_lock_whose_process_is_gone_is_taken_over(tmp_path: Path) -> None:
-    ctx, _, fake = context(tmp_path)
-    ctx.work_dir.mkdir(parents=True)
-    (ctx.work_dir / menu.LOCK_NAME).write_text("{not json")
-    menu.perform(ctx, by_label(ctx, "Scan the footage"))
-    assert fake.modules() == ["-m vienna_daily.ingest --scan"]
-    assert not (ctx.work_dir / menu.LOCK_NAME).exists()
-
-
-# ------------------------------------------------------------------------- errors / health
-
-
 def test_an_unexpected_error_is_shown_plainly_and_logged(tmp_path: Path) -> None:
     ctx, screen, _ = context(tmp_path)
 
@@ -539,25 +500,6 @@ def test_update_refuses_when_git_fails(
     assert fake.ran == [] and message in screen.text
 
 
-def test_a_lock_taken_by_another_menu_during_takeover_is_respected(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    ctx, screen, fake = context(tmp_path)
-    ctx.work_dir.mkdir(parents=True)
-    (ctx.work_dir / menu.LOCK_NAME).write_text(json.dumps({"pid": 99}))  # gone
-    monkeypatch.setattr(menu, "_link", lambda temp, path: False)  # the other menu always wins
-    menu.perform(ctx, by_label(ctx, "Scan the footage"))
-    assert fake.ran == [] and "Another menu has just started a job" in screen.text
-    assert not list(ctx.work_dir.glob("*.tmp"))  # the temp file is always removed
-
-
-def test_the_lock_never_appears_empty(tmp_path: Path) -> None:
-    ctx, _, _ = context(tmp_path)
-    with menu.job_lock(ctx):
-        assert json.loads((ctx.work_dir / menu.LOCK_NAME).read_text()) == {"pid": 1111}
-        assert not list(ctx.work_dir.glob("*.tmp"))
-
-
 def test_the_shortcut_quotes_a_path_with_an_apostrophe() -> None:
     command = menu.shortcut_command(Path("D:/Hamid's/ViennaDaily"))
     expected = str(Path("D:/Hamid's/ViennaDaily")).replace("'", "''")
@@ -620,3 +562,76 @@ def test_a_database_backup_is_restored_with_restore_db(tmp_path: Path) -> None:
 def test_vienna_bat_pauses_after_an_error() -> None:
     text = (Path(menu.__file__).parents[2] / "vienna.bat").read_text(encoding="ascii")
     assert 'if not "%code%"=="0" pause' in text and "exit /b %code%" in text
+
+
+# ------------------------------------------------- the shared heavy-job lock (core/job_lock)
+
+
+def lock_owner(ctx: menu.Context, pid: int, host: str | None = None, token: str = "t") -> None:
+    ctx.work_dir.mkdir(parents=True, exist_ok=True)
+    owner = {"pid": pid, "host": host or socket.gethostname(), "started": "2026-12-06T10:00:00",
+             "job": "ingest --scan --proxies", "token": token}  # fmt: skip
+    (ctx.work_dir / LOCK_NAME).write_text(json.dumps(owner), encoding="utf-8")
+
+
+def test_a_heavy_job_holds_the_shared_lock_and_passes_its_token(tmp_path: Path) -> None:
+    ctx, _, _ = context(tmp_path)
+    ctx.alive = lambda pid: pid in (1111, 4242)
+    seen: list[tuple[str, str | None]] = []
+
+    def job(c: menu.Context) -> None:
+        state = lock_state(c.work_dir / LOCK_NAME, c.alive)
+        seen.append((state.detail, os.environ.get(TOKEN_ENV)))
+        assert state.token == os.environ[TOKEN_ENV]  # children (ingest) share the lock
+
+    menu.perform(ctx, menu.Action("2 Footage", "Scan", job, heavy=True))
+    assert seen and seen[0][0].startswith("'menu: Scan' (process 1111")
+    assert not (ctx.work_dir / LOCK_NAME).exists() and TOKEN_ENV not in os.environ
+
+
+def test_a_running_job_or_a_publish_blocks_heavy_jobs(tmp_path: Path) -> None:
+    ctx, screen, fake = context(tmp_path)
+    lock_owner(ctx, 4242)  # alive
+    menu.perform(ctx, by_label(ctx, "Scan the footage"))
+    assert (
+        fake.ran == [] and "Another heavy job is running: 'ingest --scan --proxies'" in screen.text
+    )
+    menu.perform(ctx, by_label(ctx, "List the clips"))  # light actions still work
+    assert fake.modules() == ["-m vienna_daily.ingest --list"]
+    (ctx.work_dir / LOCK_NAME).unlink()
+    ctx.store_dir.mkdir(parents=True)
+    (ctx.store_dir / "publish.lock").write_text(
+        json.dumps({"pid": 4242, "host": socket.gethostname(), "started": "now"})
+    )
+    menu.perform(ctx, by_label(ctx, "Scan the footage"))
+    assert "publish.lock is running" in screen.text and len(fake.ran) == 1
+
+
+def test_a_stale_lock_is_reported_and_left_in_place(tmp_path: Path) -> None:
+    ctx, screen, fake = context(tmp_path)
+    lock_owner(ctx, 99)  # gone: a crashed job
+    menu.perform(ctx, by_label(ctx, "Scan the footage"))
+    assert fake.ran == [] and "Stale job lock: 'ingest --scan --proxies'" in screen.text
+    assert "job_lock clear" in screen.text
+    assert (ctx.work_dir / LOCK_NAME).exists()  # never removed automatically
+
+
+@pytest.mark.parametrize(
+    ("status", "answers", "expected", "message"),
+    [
+        (0, [], ["-m vienna_daily.core.job_lock status"], "nothing to clear"),
+        (
+            1,
+            ["CLEAR"],
+            ["-m vienna_daily.core.job_lock status", "-m vienna_daily.core.job_lock clear"],
+            "",
+        ),
+        (1, ["clear"], ["-m vienna_daily.core.job_lock status"], "Cancelled"),
+    ],
+)
+def test_clearing_a_stale_lock_needs_the_typed_word(
+    tmp_path: Path, status: int, answers: list[str], expected: list[str], message: str
+) -> None:
+    ctx, screen, fake = context(tmp_path, answers, codes={"job_lock status": status})
+    menu.perform(ctx, by_label(ctx, "stale job lock"))
+    assert fake.modules() == expected and message in screen.text
