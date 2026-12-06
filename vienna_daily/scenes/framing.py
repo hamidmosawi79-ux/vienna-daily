@@ -89,21 +89,32 @@ def _even(value: float) -> int:
     return int(value) // 2 * 2
 
 
+def _even_box(box: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """The usable box shrunk to even edges (yuv420 crops need even offsets and sizes)."""
+    x, y, w, h = box
+    x0, y0 = x + x % 2, y + y % 2
+    return x0, y0, _even(x + w - x0), _even(y + h - y0)
+
+
 def _window(
     usable: tuple[int, int, int, int],
     aspect: float,
     output_height: int,
     start: float,
-) -> CropWindow:
-    """The largest `aspect` (w/h) window inside the usable box, at `start` across it."""
-    ux, uy, uw, uh = usable
-    height = _even(uh)
+    max_upscale: float,
+) -> CropWindow | None:
+    """The largest `aspect` (w/h) window inside the usable box, at `start` across it; None
+    when it would need more than `max_upscale` (checked before the window is built)."""
+    ux, uy, uw, uh = _even_box(usable)
+    height = uh
     width = _even(round(height * aspect))
     if width > uw:  # the usable area is narrower than the aspect: use its full width
-        width = _even(uw)
+        width = uw
         height = _even(round(width / aspect))
+    if height <= 0 or output_height / height > max_upscale + 1e-9:
+        return None
     x = ux + _even(round(start * uw))
-    x = max(ux, min(x, ux + uw - width))
+    x = max(ux, min(x, ux + uw - width))  # all even: x stays even
     y = uy + _even((uh - height) / 2)
     return CropWindow(
         x=x, y=y, width=width, height=height, upscale=round(output_height / height, 4)
@@ -127,15 +138,13 @@ def frame(
 
     wide_aspect = out_16x9[0] / out_16x9[1]
     wide_width = min(uw, uh * wide_aspect)
-    wide = _window(box, wide_aspect, out_16x9[1], place(candidate.energy, wide_width / uw))
-    if wide.upscale > 1.0:
+    wide = _window(box, wide_aspect, out_16x9[1], place(candidate.energy, wide_width / uw), 1.0)
+    if wide is None:  # 16:9 never upscales
         return Framing(None, None, penalty, closeup, EXCLUDED_16X9)
 
     tall_aspect = out_9x16[0] / out_9x16[1]
     tall_width = min(uw, uh * tall_aspect)
-    tall: CropWindow | None = _window(
-        box, tall_aspect, out_9x16[1], place(candidate.energy, tall_width / uw)
+    tall = _window(
+        box, tall_aspect, out_9x16[1], place(candidate.energy, tall_width / uw), max_upscale_9x16
     )
-    if tall is not None and tall.upscale > max_upscale_9x16 + 1e-9:
-        tall = None
     return Framing(wide, tall, penalty, closeup, EXCLUDED_FACE if face_excluded else "")

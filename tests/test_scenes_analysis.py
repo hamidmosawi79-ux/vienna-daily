@@ -406,11 +406,11 @@ def test_energy_follows_the_edges_and_faces_are_kept_as_fractions() -> None:
 def test_candidates_carry_the_largest_face_and_the_mean_profile() -> None:
     samples = [(t / 2, 100.0, 0.45, 0.0, 0.03) for t in range(12)]
     left, right = [1.0] + [0.0] * 63, [0.0] * 63 + [1.0]
-    data = measures(samples, duration=6.0,
-                    energy=[left if i % 2 else right for i in range(12)],
-                    faces=[[(0, 0, 0.1, 0.2)] if i == 3 else [] for i in range(12)])  # fmt: skip
+    seen = [[(0.0, 0.0, 0.1, 0.2)] if i in (3, 5) else [] for i in range(12)]
+    energy = [left if i % 2 else right for i in range(12)]
+    data = measures(samples, duration=6.0, energy=energy, faces=seen)
     (only,) = candidates(data, ANALYSIS)
-    assert only.face_share == 0.02
+    assert only.face_share == 0.02  # seen in 2 samples
     assert only.energy[0] == 0.5 and only.energy[-1] == 0.5
 
 
@@ -428,3 +428,22 @@ def test_the_cache_key_follows_the_face_settings(tmp_path: Path) -> None:
         )
         == 3
     )
+
+
+def test_a_face_in_a_single_sample_does_not_count() -> None:
+    samples = [(t / 2, 100.0, 0.45, 0.0, 0.03) for t in range(12)]
+    data = measures(samples, duration=6.0,
+                    faces=[[(0, 0, 0.5, 0.5)] if i == 4 else [] for i in range(12)])  # fmt: skip
+    (only,) = candidates(data, ANALYSIS)
+    assert only.face_share == 0.0
+
+
+def test_face_boxes_are_cut_to_the_frame() -> None:
+    frame = np.zeros((40, 80, 3), np.uint8)
+    found = measure([frame], fps=2, detect=lambda f: [(-8.0, 30.0, 16.0, 20.0)])
+    assert found.faces[0] == [(0.0, 0.75, 0.1, 0.25)]
+
+
+def test_the_cache_needs_one_entry_per_sample() -> None:
+    with pytest.raises(ValueError, match="one entry per sample"):
+        measures([(0.0, 1.0, 0.5, 0.0, 0.0)], energy=[])

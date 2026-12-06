@@ -150,3 +150,18 @@ def test_real_faces_pass_and_framing(tmp_path: Path) -> None:
     (shot,) = candidates(found, ANALYSIS)
     framing = frame(shot, clip.info or info(), DASHBOARD, FACES, MAX_UP)
     assert framing.crop_9x16 is not None and framing.crop_9x16.upscale == 1.2516
+
+
+def test_a_small_source_with_a_dashboard_is_excluded_not_a_crash() -> None:
+    framing = frame(candidate(), info(1280, 720, 0), DASHBOARD, FACES, MAX_UP)  # 511 rows
+    assert framing.excluded == EXCLUDED_16X9 and framing.crop_16x9 is None
+
+
+def test_odd_usable_edges_give_even_offsets() -> None:
+    odd = UsableArea(top=0.0005, bottom=0.0, left=0.0003, right=0.0, rule="odd*")
+    framing = frame(candidate(tuple([0.0] * 63 + [1.0])), info(), odd, FACES, MAX_UP)
+    for window in (framing.crop_16x9, framing.crop_9x16):
+        assert window is not None
+        assert window.x % 2 == 0 and window.y % 2 == 0 and window.width % 2 == 0
+        assert window.height % 2 == 0 and window.x + window.width <= 3840
+        assert window.y + window.height <= 2160 and window.x >= 1 and window.y >= 1

@@ -49,7 +49,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from vienna_daily.contracts.clip import ClipRecord
 from vienna_daily.contracts.scenes import UsableArea
@@ -99,6 +99,13 @@ class ClipMeasures(BaseModel):
     energy: list[list[float]]
     faces: list[list[tuple[float, float, float, float]]]
     face_confidence: float | None  # the detector's threshold; None: faces were not looked for
+
+    @model_validator(mode="after")
+    def _one_entry_per_sample(self) -> ClipMeasures:
+        if not len(self.samples) == len(self.energy) == len(self.faces):
+            raise ValueError("samples, energy and faces must have one entry per sample")
+        return self
+
     cuts: list[float]
     loudness: list[tuple[float, float]] | None  # (time, momentary LUFS); None: no audio
 
@@ -317,6 +324,22 @@ def energy_profile(gray: np.ndarray, diff: np.ndarray | None) -> list[float]:
     return [round(float(v) / total, 5) for v in bins]
 
 
+def _inside(
+    box: tuple[float, float, float, float], width: int, height: int
+) -> tuple[float, float, float, float]:
+    """A face box as fractions of the frame, cut to the frame (YuNet may reach past an edge:
+    a face cut off at the border must not count as larger than what is visible)."""
+    x, y, w, h = box
+    x0, y0 = min(max(x, 0.0), width), min(max(y, 0.0), height)
+    x1, y1 = min(max(x + w, 0.0), width), min(max(y + h, 0.0), height)
+    return (
+        round(x0 / width, 4),
+        round(y0 / height, 4),
+        round((x1 - x0) / width, 4),
+        round((y1 - y0) / height, 4),
+    )
+
+
 def measure(frames: Iterable[np.ndarray], fps: float, detect: Detect | None = None) -> Measured:
     """Per sampled frame (BGR, or gray in tests): (time, sharpness, brightness, clipped
     share, motion), the energy profile and the faces (fractions of the frame)."""
@@ -333,17 +356,7 @@ def measure(frames: Iterable[np.ndarray], fps: float, detect: Detect | None = No
         energy.append(energy_profile(gray, diff))
         height, width = gray.shape
         found = detect(frame) if detect is not None and frame.ndim == 3 else []
-        faces.append(
-            [
-                (
-                    round(x / width, 4),
-                    round(y / height, 4),
-                    round(w / width, 4),
-                    round(h / height, 4),
-                )
-                for x, y, w, h in found
-            ]
-        )
+        faces.append([_inside(box, width, height) for box in found])
         previous = gray
     return Measured(samples, energy, faces)
 
@@ -498,7 +511,13 @@ def candidates(measures: ClipMeasures, analysis: Analysis) -> list[Candidate]:
         inside = [measures.samples[i] for i in rows]
         if len(inside) < 2:
             continue
-        face_share = max((w * h for i in rows for _, _, w, h in measures.faces[i]), default=0.0)
+        # the largest face per sample; the SECOND largest of those counts, so one false
+        # detection in a single frame cannot penalise or exclude the whole shot
+        per_sample = sorted(
+            (max((w * h for _, _, w, h in measures.faces[i]), default=0.0) for i in rows),
+            reverse=True,
+        )
+        face_share = per_sample[1]
         profiles = np.array([measures.energy[i] for i in rows], dtype=np.float64)
         sharp = median(s[1] for s in inside)
         bright = median(s[2] for s in inside)
