@@ -193,6 +193,14 @@ def check_database(path: Path, database: Database, created_by: str = "") -> Chec
     )
 
 
+def check_flags(flags: Flags) -> Check:
+    """Which feature flags are on (config/flags.yaml)."""
+    on = flags.on()
+    if on:
+        return Check("OK", "feature flags", f"on: {', '.join(on)}")
+    return Check("OK", "feature flags", f"all off ({len(FLAGS)} known)")
+
+
 def check_publishing(
     config: Config,
     load_settings: Callable[[], Flags],
@@ -208,11 +216,7 @@ def check_publishing(
         flags = load_settings()
     except (FlagError, OSError) as exc:
         return [*checks, Check("FAIL", "flags.yaml", str(exc))]
-    on = flags.on()
-    if on:
-        checks.append(Check("OK", "feature flags", f"on: {', '.join(on)}"))
-    else:
-        checks.append(Check("OK", "feature flags", f"all off ({len(FLAGS)} known)"))
+    checks.append(check_flags(flags))
     if is_real(config, flags):
         detail = "REAL publishing is ON (dry_run false and the real_publish flag on)"
         return [*checks, Check("WARN", "publishing", detail)]
