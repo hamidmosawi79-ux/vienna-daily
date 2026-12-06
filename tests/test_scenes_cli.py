@@ -1,0 +1,102 @@
+"""python -m vienna_daily.scenes (6d): the command around the planner."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_scenes_plan import CLIPS, clip, fake_measures
+
+from vienna_daily.core.config import Config
+from vienna_daily.core.media_tools import ToolError
+from vienna_daily.ingest.index import ClipIndex
+from vienna_daily.scenes import cli
+from vienna_daily.scenes.analysis import Tools
+from vienna_daily.scenes.plan import stored_plans
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Config:
+    config = Config(
+        project_root=tmp_path,
+        data_dir=tmp_path / "data",
+        work_dir=tmp_path / "data" / "work",
+        store_dir=tmp_path / "data" / "store",
+        output_dir=tmp_path / "data" / "output",
+        timezone="Europe/Vienna",
+    )
+    monkeypatch.setattr(cli, "load_config", lambda: config)
+    monkeypatch.setattr(cli, "setup_logging", lambda path: None)
+    monkeypatch.setattr(cli, "code_version", lambda root: "abc1234")
+    monkeypatch.setattr(cli, "versions", lambda: {"numpy": "2.0"})
+    monkeypatch.setattr(
+        Tools, "find", classmethod(lambda cls: cls("ffmpeg", "ffprobe", version="9.1"))
+    )
+    monkeypatch.setattr(cli, "analyse", lambda record, *args: fake_measures(record))
+    return config
+
+
+def index(config: Config, records: list[Any]) -> None:
+    with ClipIndex(config.work_dir / "clips.db") as clips:
+        for record in records:
+            clips.put(record)
+
+
+def test_a_dry_run_writes_no_plan(project: Config, capsys: pytest.CaptureFixture[str]) -> None:
+    gone = clip("DJI_y.MP4").model_copy(update={"status": "missing"})
+    index(project, [*CLIPS, clip("DJI_x.MP4").model_copy(update={"proxy_status": "failed"}), gone])
+    assert cli.main(["--date", "2026-12-10", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "Skipped DJI_x.MP4: no valid proxy" in out and "Skipped DJI_y.MP4: status missing" in out
+    assert "Analysing DJI_20250101_0012.MP4 (1/3)" in out
+    assert "Plan for 2026-12-10:" in out and "long_16x9:" in out and "vertical_9x16:" in out
+    assert "9:16 upscaled:" in out and "(1.2516x)" in out and "min unused left" in out
+    assert "(no usable-area rule)" in out and "WARNING: unused footage left" in out
+    assert "Dry run: no plan written." in out
+    assert stored_plans(project.store_dir / "shot_plans") == []
+
+
+def test_a_plan_is_written_once(project: Config, capsys: pytest.CaptureFixture[str]) -> None:
+    index(project, CLIPS)
+    assert cli.main(["--date", "2026-12-10"]) == 0
+    assert "Plan written (draft, to approve or reject):" in capsys.readouterr().out
+    (stored,) = stored_plans(project.store_dir / "shot_plans")
+    assert stored.plan.versions == {"numpy": "2.0", "ffmpeg": "9.1"}
+    assert stored.plan.code == "abc1234" and len(stored.plan.config_sha256) == 64
+    assert cli.main(["--date", "2026-12-10"]) == 1
+    assert "not decided yet" in capsys.readouterr().err
+    assert cli.main(["--date", "2026-12-10", "--dry-run"]) == 0  # a dry run is never refused
+
+
+def test_errors_are_reported(project: Config, capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["--date", "2026-12-10"]) == 1
+    assert "run ingest --scan --proxies first" in capsys.readouterr().err
+    index(project, CLIPS[:1])
+    assert cli.main(["--date", "2026-12-10"]) == 1
+    assert "PlanError: long_16x9: only" in capsys.readouterr().err
+
+
+def test_a_missing_tool_is_an_error_not_a_traceback(
+    project: Config, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    index(project, CLIPS)
+
+    def missing(cls: type[Tools]) -> Tools:
+        raise ToolError("ffmpeg was not found")
+
+    monkeypatch.setattr(Tools, "find", classmethod(missing))
+    assert cli.main(["--date", "2026-12-10"]) == 1
+    assert "ToolError: ffmpeg was not found" in capsys.readouterr().err
+
+
+def test_the_summary_without_flags() -> None:
+    from test_scenes_plan import make
+
+    plan = make([clip(f"DJI_x_{n}.MP4") for n in range(3)])
+    plain = plan.model_copy(update={"shots": tuple(
+        s.model_copy(update={"face_closeup": n == 0}) for n, s in enumerate(plan.shots)
+    )})  # fmt: skip
+    lines = cli.summary(plain)
+    assert "  face close-ups (penalised): 1" in lines
+    assert not any(line.startswith("  9:16 upscaled") for line in lines)  # 4K, no dashboard
