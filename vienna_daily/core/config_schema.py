@@ -34,6 +34,7 @@ _BOOL_TAG = "tag:yaml.org,2002:bool"
 _YAML11_BOOL = re.compile(
     r"^(?:y|Y|yes|Yes|YES|n|N|no|No|NO|true|True|TRUE|false|False|FALSE|on|On|ON|off|Off|OFF)$"
 )
+_MERGE_TAG = "tag:yaml.org,2002:merge"
 _STRICT_BOOL = re.compile(r"^(?:true|false)$")
 
 
@@ -42,12 +43,26 @@ class StrictLoader(yaml.SafeLoader):
     booleans; any other YAML 1.1 boolean word (yes / no / on / off / y / n / True / FALSE ...)
     written unquoted is an error that names the key, so `dry_run: off` can never be read as
     false. Quoted, it is text ('off'). A key given twice in one mapping is an error (else a
-    second line further down would silently win)."""
+    second line further down would silently win). An explicit `!!bool` tag still allows only
+    true / false, and merge keys (<<) are refused."""
 
     def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
         seen: set[Hashable] = set()
         for key_node, value_node in node.value:
+            if key_node.tag == _MERGE_TAG:  # `<<: *anchor` could silently override a key
+                raise yaml.constructor.ConstructorError(
+                    None,
+                    None,
+                    "merge keys (<<) are not allowed in config files",
+                    key_node.start_mark,
+                )
             key = self.construct_object(key_node, deep=deep)
+            try:
+                hash(key)
+            except TypeError:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"key {key!r} cannot be a list or mapping", key_node.start_mark
+                ) from None
             if key in seen:
                 raise yaml.constructor.ConstructorError(
                     None, None, f"key {key!r} is given twice", key_node.start_mark
@@ -55,6 +70,15 @@ class StrictLoader(yaml.SafeLoader):
             seen.add(key)
             _refuse_loose_bool(value_node, f"key {key!r}")
         return super().construct_mapping(node, deep=deep)
+
+    def construct_yaml_bool(self, node: yaml.ScalarNode) -> bool:
+        """Only `true` / `false`, also with an explicit tag: `!!bool off` is refused."""
+        value = self.construct_scalar(node)
+        if value not in ("true", "false"):
+            raise yaml.constructor.ConstructorError(
+                None, None, f"{value!r} is not a boolean (write true or false)", node.start_mark
+            )
+        return value == "true"
 
     def construct_sequence(self, node: yaml.SequenceNode, deep: bool = False) -> list[Any]:
         for item in node.value:
@@ -78,6 +102,7 @@ def _refuse_loose_bool(node: yaml.Node, what: str) -> None:
         )
 
 
+StrictLoader.add_constructor(_BOOL_TAG, StrictLoader.construct_yaml_bool)
 StrictLoader.yaml_implicit_resolvers = {
     first: [(tag, regex) for tag, regex in resolvers if tag != _BOOL_TAG]
     for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()

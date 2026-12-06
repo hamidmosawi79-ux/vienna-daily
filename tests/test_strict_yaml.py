@@ -181,3 +181,36 @@ def test_read_yaml_names_the_file_and_the_line(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="key 'b' must be true or false") as caught:
         read_yaml(path, "Thing", ValueError)
     assert str(path) in str(caught.value) and "line 2" in str(caught.value)
+
+
+@pytest.mark.parametrize("value", ["!!bool off", "!!bool yes", "!!bool 0", "!!bool True"])
+def test_an_explicit_bool_tag_still_allows_only_true_or_false(value: str) -> None:
+    with pytest.raises(yaml.YAMLError, match="is not a boolean"):
+        strict(f"dry_run: {value}\n")
+    assert strict("a: !!bool true\nb: !!bool false\n") == {"a": True, "b": False}
+
+
+def test_dry_run_with_a_bool_tag_is_refused_naming_the_file(tmp_path: Path) -> None:
+    path = write_settings(tmp_path, "dry_run: !!bool off\n")
+    with pytest.raises(ConfigError, match="'off' is not a boolean") as caught:
+        load_config(path, tmp_path / "no.env")
+    assert str(path) in str(caught.value)
+
+
+@pytest.mark.parametrize("text", ["? [a]\n: 1\n", "? {a: 1}\n: 2\n"])
+def test_a_list_or_mapping_key_is_a_clear_error(tmp_path: Path, text: str) -> None:
+    path = tmp_path / "thing.yaml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot be a list or mapping") as caught:
+        read_yaml(path, "Thing", ValueError)
+    assert str(path) in str(caught.value)
+
+
+def test_merge_keys_are_refused() -> None:
+    with pytest.raises(yaml.YAMLError, match=r"merge keys \(<<\) are not allowed"):
+        strict("base: &b {k: 1}\nc:\n  <<: *b\n  k: 2\n")
+
+
+def test_bool_words_as_keys_stay_text_or_bool() -> None:
+    """A key is never refused by the value check; unknown keys are caught by check_keys."""
+    assert strict("off: 1\ntrue: 2\n") == {"off": 1, True: 2}
