@@ -6,6 +6,9 @@ it is complete, so a half-written proxy is never taken for a valid one. If the r
 mid-encode (Ctrl+C, a killed parent), the partial file is removed before the stop goes on, and
 remove_stale_partials() clears any left by a run that was killed too hard to clean up.
 
+There is no wall-clock limit: ingest.encode stops ffmpeg only if it makes no progress for
+proxy.stall_minutes (config/ingest.yaml), and a sleeping PC does not count as a stall.
+
 HDR (HLG/PQ) and 10-bit sources are simply converted to 8-bit yuv420p without tone mapping.
 That is fine here: proxies are only used to choose shots, never for the final video.
 """
@@ -13,20 +16,18 @@ That is fine here: proxies are only used to choose shots, never for the final vi
 from __future__ import annotations
 
 import contextlib
-import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from vienna_daily.contracts import MediaInfo
-from vienna_daily.core.media_tools import Runner
+from vienna_daily.ingest.encode import PROGRESS_ARGS, run_encode
 from vienna_daily.ingest.errors import ProbeError, ProxyError
 from vienna_daily.ingest.probe import find_tool
 from vienna_daily.ingest.safety import ensure_outside
 from vienna_daily.ingest.settings import ProxySettings
 
-MIN_TIMEOUT = 300.0  # seconds
-TIMEOUT_PER_SECOND = 4.0  # encode time allowed per second of source (slow 4K HEVC decode)
-
+# (command, clip name, stall seconds): runs the encode, raises ProxyError on failure.
+Encode = Callable[[list[str], str, float], None]
 
 PARTIAL_SUFFIX = ".partial.mp4"
 
@@ -53,7 +54,7 @@ def proxy_command(
         "-hide_banner",
         "-v",
         "error",
-        "-nostdin",
+        *PROGRESS_ARGS,  # key=value progress on stdout (stall detection); stdin is a pipe
         "-y",
         "-i",
         str(source),
@@ -113,7 +114,7 @@ def build_proxy(
     settings: ProxySettings,
     sources: Sequence[Path],
     probe: Callable[[Path], MediaInfo],
-    run: Runner = subprocess.run,
+    encode: Encode = run_encode,
     ffmpeg: str | None = None,
 ) -> bool:
     """Make the proxy unless a valid one exists. Returns True if a new proxy was written."""
@@ -124,25 +125,17 @@ def build_proxy(
     command = proxy_command(
         ffmpeg or find_tool("ffmpeg"), source, partial, settings, info.has_audio
     )
-    timeout = max(MIN_TIMEOUT, TIMEOUT_PER_SECOND * info.duration)
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
-        result = run(command, capture_output=True, timeout=timeout, check=False)
-        if result.returncode != 0:
-            lines = result.stderr.decode("utf-8", errors="replace").strip().splitlines()
-            raise ProxyError(
-                f"ffmpeg failed for {source.name}: {lines[-1] if lines else 'no output'}"
-            )
+        encode(command, source.name, settings.stall_minutes * 60)
         partial.replace(output)
-    except subprocess.TimeoutExpired:
-        _discard(partial)
-        raise ProxyError(f"ffmpeg timed out after {timeout:.0f} s for {source.name}") from None
     except OSError as exc:  # folder, ffmpeg start or rename failed: this clip fails, not the run
         _discard(partial)
         raise ProxyError(f"Could not make the proxy for {source.name}: {exc}") from exc
     except BaseException:
-        # ffmpeg failed, or the run was interrupted (Ctrl+C, SystemExit; subprocess.run has
-        # already killed ffmpeg). Never leave a half-written proxy behind, then go on raising.
+        # ffmpeg failed or stalled, or the run was interrupted (Ctrl+C, SystemExit; the
+        # encode has already stopped ffmpeg). Never leave a half-written proxy behind, then go
+        # on raising.
         _discard(partial)
         raise
     if not is_valid_proxy(output, info, settings, probe):

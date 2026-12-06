@@ -215,6 +215,17 @@ their own git worktree and log the commit SHA.
   non-release tag, and any database newer than the tag's code (store: restore a backup first;
   clips.db: rebuildable). Real dry run to v0.1.0 refuses (content.db v2, clips.db v1).
 
+## Releases
+- Stage 5.6 (2026-12-06): proxy stall timeout. ingest/encode.py runs ffmpeg with
+  `-progress pipe:1 -nostats` and fails only after proxy.stall_minutes (config/ingest.yaml v2,
+  default 10) with NO progress (out_time_us / total_size). No wall-clock limit. Two checks
+  more than 60 s apart (the PC slept) restart the stall timer, logged. A stall sends "q",
+  kills after 10 s, removes only the partial proxy, and names the clip and the last progress
+  time. A finished proxy is still checked with ffprobe.
+- v0.2.0 (2026-12-06, tag on 13e3d96, GitHub Release): Stage 5.5 complete, accepted at
+  Checkpoint C. Rollback check: `rollback v0.2.0` plan reports every database ok.
+  Dependabot: #14 closed (tenacity clash; ignore rule, PR #18), #15 cryptography 51 merged.
+
 ## Known limits (accepted 2026-12-06)
 - Publish is at-least-once in two cases: the process dies during an upload, or publish.db
   cannot record a success after an upload (the error then names the upload id). The next
@@ -228,11 +239,6 @@ their own git worktree and log the commit SHA.
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 
 ## Next
-- Stage 5.5: every item done. Checkpoint C: release PR (CHANGELOG [0.2.0], version 0.2.0)
-  open; merge and tag v0.2.0 only after the lead's approval.
-- Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
-  a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in
-  config), with tests. Why: Windows counted 2 h of sleep and failed a healthy 0010 encode.
-- Then the proxy performance PR: x realtime per clip, hardware decode (d3d11va / qsv / cuda,
+- The proxy performance PR: x realtime per clip, hardware decode (d3d11va / qsv / cuda,
   auto-detected, CPU fallback) and 30 fps proxies, encode time before/after for each. Then
   rebuild all proxies once with the final proxy spec. Then Stage 6.

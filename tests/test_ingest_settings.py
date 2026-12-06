@@ -36,6 +36,7 @@ def test_project_ingest_settings() -> None:
         "veryfast",
         "96k",
     )
+    assert proxy.stall_minutes == 10.0
 
 
 _DELETE = object()
@@ -72,6 +73,11 @@ def _with(dotted: str, value: Any) -> dict[str, Any]:
         ("proxy.preset", "turbo", "must be one of"),
         ("proxy.audio_bitrate", "96", "look like '96k'"),
         ("proxy.audio_bitrate", 96, "look like '96k'"),
+        ("proxy.stall_minutes", 0, "number from 1 to 240"),
+        ("proxy.stall_minutes", 241, "number from 1 to 240"),
+        ("proxy.stall_minutes", True, "number from 1 to 240"),
+        ("proxy.stall_minutes", "10", "number from 1 to 240"),
+        ("proxy.stall_minutes", _DELETE, "Missing required ingest setting 'proxy.stall_minutes'"),
         ("source", _DELETE, "Missing required ingest setting 'source'"),
         ("proxy.crf", _DELETE, "Missing required ingest setting 'proxy.crf'"),
     ],
@@ -96,3 +102,17 @@ def test_ingest_file_errors(tmp_path: Path) -> None:
     bad.write_text("- a list\n", encoding="utf-8")
     with pytest.raises(IngestConfigError, match="mapping at the top level"):
         load_ingest_settings(bad)
+
+
+def test_a_version_1_file_gets_the_default_stall_time(caplog: pytest.LogCaptureFixture) -> None:
+    """Stage 5.6: config_version 1 had no stall_minutes (a fixed wall-clock timeout)."""
+    data = _with("config_version", 1)
+    del data["proxy"]["stall_minutes"]
+    assert parse_ingest_settings(data).proxy.stall_minutes == 10.0
+    assert "config_version 1; read as version 2" in caplog.text
+    data["proxy"]["stall_minutes"] = 3  # a v1 file that already names it keeps its value
+    assert parse_ingest_settings(data).proxy.stall_minutes == 3.0
+
+
+def test_a_fractional_stall_time_is_allowed() -> None:
+    assert parse_ingest_settings(_with("proxy.stall_minutes", 2.5)).proxy.stall_minutes == 2.5

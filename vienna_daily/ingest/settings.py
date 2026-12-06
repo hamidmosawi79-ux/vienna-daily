@@ -25,7 +25,8 @@ X264_PRESETS = (
     "veryslow",
 )
 TOP_KEYS = ("source", "extensions", "probe_timeout_seconds", "proxy")
-PROXY_KEYS = ("height", "crf", "preset", "audio_bitrate")
+PROXY_KEYS = ("height", "crf", "preset", "audio_bitrate", "stall_minutes")
+DEFAULT_STALL_MINUTES = 10.0
 _BITRATE = re.compile(r"^[1-9][0-9]*k$")
 
 
@@ -35,6 +36,7 @@ class ProxySettings:
     crf: int  # 0-51
     preset: str  # libx264 preset
     audio_bitrate: str  # e.g. "96k"
+    stall_minutes: float = DEFAULT_STALL_MINUTES  # stop ffmpeg after this long with no progress
 
 
 @dataclass(frozen=True)
@@ -123,8 +125,18 @@ def parse_ingest_settings(data: Mapping[str, Any]) -> IngestSettings:
             crf=_int(node, "crf", "proxy.", 0, 51),
             preset=preset,
             audio_bitrate=bitrate,
+            stall_minutes=_stall_minutes(node),
         ),
     )
+
+
+def _stall_minutes(node: Mapping[str, Any]) -> float:
+    value = _get(node, "stall_minutes", "proxy.")
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 1 <= value <= 240:
+        raise IngestConfigError(
+            f"Ingest setting 'proxy.stall_minutes' must be a number from 1 to 240, got {value!r}"
+        )
+    return float(value)
 
 
 def load_ingest_settings(path: Path | str | None = None) -> IngestSettings:
