@@ -460,6 +460,8 @@ def test_the_real_context_builds_from_the_project_config() -> None:
     ctx = menu.build_context(Screen())
     assert ctx.python == sys.executable and ctx.log_file.name == "menu.log"
     assert ctx.module_exists("vienna_daily.ingest.__main__")
+    assert not ctx.module_exists("vienna_daily.render.__main__")  # no parent package yet
+    assert not ctx.module_exists("vienna_daily.ingest.nothing")
     assert isinstance(ctx.flags_on(), tuple)
 
 

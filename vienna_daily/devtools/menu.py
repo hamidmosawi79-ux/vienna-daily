@@ -492,6 +492,14 @@ def _git_in(root: Path) -> Git:
     return git
 
 
+def module_exists(name: str) -> bool:
+    """Whether `python -m`-able module `name` exists (a missing parent package: False)."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:
+        return False
+
+
 def build_context(screen: Screen | None = None) -> Context:
     from vienna_daily.core.config import load_config
     from vienna_daily.core.flags import load_flags
@@ -511,7 +519,7 @@ def build_context(screen: Screen | None = None) -> Context:
         run=_run_in(root),
         git=_git_in(root),
         flags_on=lambda: load_flags().on(),
-        module_exists=lambda name: importlib.util.find_spec(name) is not None,
+        module_exists=module_exists,
     )
 
 
