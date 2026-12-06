@@ -220,6 +220,13 @@ their own git worktree and log the commit SHA.
   wall-clock limit. Two checks more than 60 s apart (the PC slept) restart the stall timer,
   logged. A stall sends "q", kills after 10 s, removes only the partial proxy, and names the
   clip and the last progress time. A finished proxy is still checked with ffprobe.
+- Proxy performance (2026-12-06): config/ingest.yaml v3 adds proxy.max_fps (30: faster
+  sources get an fps filter before the scale) and proxy.hwaccel (auto: once per run, a 5 s
+  sample decode of the first clip is timed on the CPU and every listed method (d3d11va, qsv,
+  cuda, d3d12va); the fastest clean one wins; a clip whose hardware encode fails is redone on
+  the CPU). A proxy above max_fps is no longer valid, so the NEXT proxy run rebuilds every
+  existing proxy (not run yet: waits for the lead's OK). devtools/proxy_benchmark times
+  before/after on real clips; timings in the PR.
 
 ## Releases
 - v0.2.0 (2026-12-06, tag on 13e3d96, GitHub Release): Stage 5.5 complete, accepted at
@@ -239,6 +246,5 @@ their own git worktree and log the commit SHA.
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 
 ## Next
-- The proxy performance PR: x realtime per clip, hardware decode (d3d11va / qsv / cuda,
-  auto-detected, CPU fallback) and 30 fps proxies, encode time before/after for each. Then
-  rebuild all proxies once with the final proxy spec. Then Stage 6.
+- Rebuild all proxies once with the final proxy spec (`ingest --scan --proxies`, in its own
+  worktree), after the lead's OK. Then Stage 6.

@@ -39,6 +39,7 @@ from vienna_daily.contracts import ClipRecord, FileRef
 from vienna_daily.core import ConfigError, build_paths, load_config, setup_logging
 from vienna_daily.core.media_tools import tool_version
 from vienna_daily.core.run_manifest import RunManifestError, RunRecorder, code_version, file_ref
+from vienna_daily.ingest import hwaccel
 from vienna_daily.ingest.errors import IngestError, SourceChangedError
 from vienna_daily.ingest.index import (
     INTERRUPTED_PROBE,
@@ -50,7 +51,7 @@ from vienna_daily.ingest.index import (
     ScanResult,
     scan,
 )
-from vienna_daily.ingest.probe import probe_file
+from vienna_daily.ingest.probe import find_tool, probe_file
 from vienna_daily.ingest.proxy import build_proxy, proxy_path, remove_stale_partials
 from vienna_daily.ingest.safety import (
     ensure_outside,
@@ -217,6 +218,25 @@ def _record(
         run.count(name, value)
 
 
+def _choose_hwaccel(
+    index: ClipIndex, files: Sequence[Path], settings: IngestSettings
+) -> str | None:
+    """The decode method for this proxy run (proxy.hwaccel; "auto" measures it on the first
+    indexed clip). None: the CPU. Printed and logged."""
+    setting = settings.proxy.hwaccel
+    sample = next(
+        (p for p in files if (r := index.get(p)) is not None and r.status == STATUS_OK), None
+    )
+    method: str | None = None
+    if setting != "none" and sample is not None:
+        try:
+            method = hwaccel.choose(setting, find_tool("ffmpeg"), sample)
+        except IngestError as exc:  # ffmpeg not found: the proxies report it per clip
+            log.warning("hwaccel: cannot choose (%s); using the CPU", exc)
+    print(f"decode   {method or 'cpu'} (proxy.hwaccel: {setting})")
+    return method
+
+
 def _make_proxies(
     index: ClipIndex, files: Sequence[Path], settings: IngestSettings, proxies_dir: Path
 ) -> ProxyCounts:
@@ -226,6 +246,7 @@ def _make_proxies(
         log.warning("Removed stale partial proxy %s", stale)
     counts = ProxyCounts()
     total = 0
+    method = _choose_hwaccel(index, files, settings)
     for path in files:
         record = index.get(path)
         if record is None or record.status != STATUS_OK or record.info is None:
@@ -248,6 +269,7 @@ def _make_proxies(
                 settings.proxy,
                 settings.sources,
                 probe=lambda p: probe_file(p, settings.probe_timeout),
+                hwaccel=method,
             )
         except (IngestError, OSError) as exc:
             index.set_proxy_status(path, PROXY_FAILED, str(exc))

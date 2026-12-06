@@ -9,7 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from vienna_daily.core.config import PROJECT_ROOT
-from vienna_daily.core.config_schema import DEFAULT_STALL_MINUTES, check_keys, read_yaml, upgrade
+from vienna_daily.core.config_schema import (
+    DEFAULT_HWACCEL,
+    DEFAULT_MAX_FPS,
+    DEFAULT_STALL_MINUTES,
+    check_keys,
+    read_yaml,
+    upgrade,
+)
 from vienna_daily.ingest.errors import IngestConfigError
 
 DEFAULT_INGEST = PROJECT_ROOT / "config" / "ingest.yaml"
@@ -25,7 +32,10 @@ X264_PRESETS = (
     "veryslow",
 )
 TOP_KEYS = ("source", "extensions", "probe_timeout_seconds", "proxy")
-PROXY_KEYS = ("height", "crf", "preset", "audio_bitrate", "stall_minutes")
+PROXY_KEYS = ("height", "crf", "preset", "audio_bitrate", "stall_minutes", "max_fps", "hwaccel")
+# "auto": the fastest working one of these (or the CPU), measured once per run; "none": CPU.
+HWACCELS = ("d3d11va", "qsv", "cuda", "d3d12va")
+HWACCEL_CHOICES = ("auto", "none", *HWACCELS)
 _BITRATE = re.compile(r"^[1-9][0-9]*k$")
 
 
@@ -36,6 +46,8 @@ class ProxySettings:
     preset: str  # libx264 preset
     audio_bitrate: str  # e.g. "96k"
     stall_minutes: float = DEFAULT_STALL_MINUTES  # stop ffmpeg after this long with no progress
+    max_fps: float = DEFAULT_MAX_FPS  # faster sources are reduced to this frame rate
+    hwaccel: str = DEFAULT_HWACCEL  # one of HWACCEL_CHOICES
 
 
 @dataclass(frozen=True)
@@ -125,6 +137,8 @@ def parse_ingest_settings(data: Mapping[str, Any]) -> IngestSettings:
             preset=preset,
             audio_bitrate=bitrate,
             stall_minutes=_stall_minutes(node),
+            max_fps=_max_fps(node),
+            hwaccel=_hwaccel(node),
         ),
     )
 
@@ -141,6 +155,26 @@ def _stall_minutes(node: Mapping[str, Any]) -> float:
     if value > 240:
         raise IngestConfigError(f"{where} must be at most 240 minutes, got {value!r}")
     return float(value)
+
+
+def _max_fps(node: Mapping[str, Any]) -> float:
+    value = _get(node, "max_fps", "proxy.")
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 1 <= value <= 240:
+        raise IngestConfigError(
+            "Ingest setting 'proxy.max_fps' in config/ingest.yaml must be a number from 1 to "
+            f"240, got {value!r}"
+        )
+    return float(value)
+
+
+def _hwaccel(node: Mapping[str, Any]) -> str:
+    value = _get(node, "hwaccel", "proxy.")
+    if value not in HWACCEL_CHOICES:
+        raise IngestConfigError(
+            "Ingest setting 'proxy.hwaccel' in config/ingest.yaml must be one of "
+            f"{', '.join(HWACCEL_CHOICES)}, got {value!r}"
+        )
+    return str(value)
 
 
 def load_ingest_settings(path: Path | str | None = None) -> IngestSettings:

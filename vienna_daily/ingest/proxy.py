@@ -16,6 +16,7 @@ That is fine here: proxies are only used to choose shots, never for the final vi
 from __future__ import annotations
 
 import contextlib
+import logging
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -30,6 +31,9 @@ from vienna_daily.ingest.settings import ProxySettings
 Encode = Callable[[list[str], str, float], None]
 
 PARTIAL_SUFFIX = ".partial.mp4"
+FPS_TOLERANCE = 0.5  # frame rates are rationals (29.97, 30000/1001): compare with a margin
+
+log = logging.getLogger("vienna_daily.ingest.proxy")
 
 
 def proxy_path(proxies_dir: Path, fingerprint: str) -> Path:
@@ -47,8 +51,16 @@ def remove_stale_partials(proxies_dir: Path) -> list[Path]:
 
 
 def proxy_command(
-    ffmpeg: str, source: Path, output: Path, settings: ProxySettings, has_audio: bool
+    ffmpeg: str,
+    source: Path,
+    output: Path,
+    settings: ProxySettings,
+    has_audio: bool,
+    source_fps: float | None = None,
+    hwaccel: str | None = None,
 ) -> list[str]:
+    """`source_fps` above settings.max_fps adds an fps filter (before the scale, so only the
+    kept frames are scaled). `hwaccel`: decode with that method (None: the CPU)."""
     command = [
         ffmpeg,
         "-hide_banner",
@@ -56,6 +68,10 @@ def proxy_command(
         "error",
         *PROGRESS_ARGS,  # key=value progress on stdout (stall detection); stdin is a pipe
         "-y",
+    ]
+    if hwaccel is not None:
+        command += ["-hwaccel", hwaccel]  # decoded frames come back to memory for the filters
+    command += [
         "-i",
         str(source),
         # The first real video stream ("V" skips attached pictures such as DJI thumbnails),
@@ -66,9 +82,15 @@ def proxy_command(
     ]
     if has_audio:
         command += ["-map", "0:a:0"]
+    filters = (
+        [f"fps={settings.max_fps:g}"]
+        if (source_fps or 0.0) > settings.max_fps + FPS_TOLERANCE
+        else []
+    )
+    filters += [f"scale=-2:{settings.height}", "format=yuv420p"]  # keep aspect, even width, 8-bit
     command += [
         "-vf",
-        f"scale=-2:{settings.height},format=yuv420p",  # keep aspect, even width, 8-bit
+        ",".join(filters),
         "-c:v",
         "libx264",
         "-preset",
@@ -94,7 +116,8 @@ def proxy_command(
 def is_valid_proxy(
     path: Path, source: MediaInfo, settings: ProxySettings, probe: Callable[[Path], MediaInfo]
 ) -> bool:
-    """True if `path` exists, is readable, has the proxy height and the source's duration."""
+    """True if `path` exists, is readable, has the proxy height, at most max_fps and the
+    source's duration. (Proxies made before max_fps existed are faster and get rebuilt.)"""
     if not path.is_file():
         return False
     try:
@@ -105,6 +128,7 @@ def is_valid_proxy(
     return (
         info.height == settings.height
         and info.bit_depth == 8
+        and (info.fps or 0.0) <= settings.max_fps + FPS_TOLERANCE  # unknown: not checked
         and abs(info.duration - source.duration) <= tolerance
     )
 
@@ -118,18 +142,31 @@ def build_proxy(
     probe: Callable[[Path], MediaInfo],
     encode: Encode = run_encode,
     ffmpeg: str | None = None,
+    hwaccel: str | None = None,
 ) -> bool:
-    """Make the proxy unless a valid one exists. Returns True if a new proxy was written."""
+    """Make the proxy unless a valid one exists. Returns True if a new proxy was written.
+    `hwaccel`: decode with that method; if that encode fails, the clip is encoded again on
+    the CPU (logged)."""
     ensure_outside(output, sources)
     if is_valid_proxy(output, info, settings, probe):
         return False
     partial = ensure_outside(output.with_name(output.stem + PARTIAL_SUFFIX), sources)
-    command = proxy_command(
-        ffmpeg or find_tool("ffmpeg"), source, partial, settings, info.has_audio
-    )
+    tool = ffmpeg or find_tool("ffmpeg")
+    stall = settings.stall_minutes * 60
+
+    def command(method: str | None) -> list[str]:
+        return proxy_command(tool, source, partial, settings, info.has_audio, info.fps, method)
+
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
-        encode(command, source.name, settings.stall_minutes * 60)
+        try:
+            encode(command(hwaccel), source.name, stall)
+        except ProxyError as exc:
+            if hwaccel is None:
+                raise
+            log.warning("%s: %s decode failed (%s); encoding on the CPU", source.name, hwaccel, exc)
+            _discard(partial)
+            encode(command(None), source.name, stall)
         partial.replace(output)
     except OSError as exc:  # folder, ffmpeg start or rename failed: this clip fails, not the run
         _discard(partial)

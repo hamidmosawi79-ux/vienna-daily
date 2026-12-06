@@ -356,3 +356,70 @@ def _raise(error: Exception) -> Callable[..., Any]:
         raise error
 
     return fail
+
+
+def test_fast_sources_are_reduced_to_max_fps_before_scaling() -> None:
+    fast = proxy_command("f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, source_fps=119.88)
+    assert fast[fast.index("-vf") + 1] == "fps=30,scale=-2:540,format=yuv420p"
+    for fps in (29.97, 30.0, 30.4, 25.0):  # at or below max_fps (with margin): kept as is
+        kept = proxy_command("f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, source_fps=fps)
+        assert kept[kept.index("-vf") + 1] == "scale=-2:540,format=yuv420p"
+
+
+def test_hwaccel_goes_before_the_input() -> None:
+    command = proxy_command("f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False, 30.0, "qsv")
+    assert command[command.index("-hwaccel") + 1] == "qsv"
+    assert command.index("-hwaccel") < command.index("-i")
+    assert "-hwaccel" not in proxy_command("f", Path("in.mp4"), Path("o.mp4"), SETTINGS, False)
+
+
+def test_a_proxy_faster_than_max_fps_is_not_valid(tmp_path: Path) -> None:
+    out = tmp_path / "x.mp4"
+    out.write_bytes(b"old 120 fps proxy")
+    fast = proxy_info(SOURCE_1080P, fps=119.88)
+    assert not is_valid_proxy(out, SOURCE_1080P, SETTINGS, lambda p: fast)
+    assert is_valid_proxy(out, SOURCE_1080P, SETTINGS, lambda p: proxy_info(SOURCE_1080P))
+
+
+def test_a_failed_hardware_encode_is_redone_on_the_cpu(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls: list[list[str]] = []
+
+    def encode(command: list[str], name: str, stall_seconds: float) -> None:
+        calls.append(command)
+        Path(command[-1]).write_bytes(b"half" if "-hwaccel" in command else b"proxy")
+        if "-hwaccel" in command:
+            raise ProxyError(f"ffmpeg failed for {name}: Failed setup for format d3d11")
+
+    out = tmp_path / "x.mp4"
+    made = build_proxy(
+        tmp_path / "s.mp4",
+        SOURCE_1080P,
+        out,
+        SETTINGS,
+        [],
+        probe=lambda p: proxy_info(SOURCE_1080P),
+        encode=encode,
+        ffmpeg="f",
+        hwaccel="d3d11va",
+    )
+    assert made and out.read_bytes() == b"proxy"
+    assert ["-hwaccel" in c for c in calls] == [True, False]
+    assert "d3d11va decode failed" in caplog.text and "encoding on the CPU" in caplog.text
+
+
+def test_a_cpu_failure_is_not_retried(tmp_path: Path) -> None:
+    ffmpeg = FakeFfmpeg("ffmpeg failed for {name}: Conversion failed!")
+    with pytest.raises(ProxyError, match="Conversion failed"):
+        build_proxy(
+            tmp_path / "s.mp4",
+            SOURCE_1080P,
+            tmp_path / "x.mp4",
+            SETTINGS,
+            [],
+            probe=_probe_for(None),
+            encode=ffmpeg,
+            ffmpeg="f",
+        )
+    assert len(ffmpeg.calls) == 1

@@ -17,7 +17,8 @@ from vienna_daily.contracts import MediaInfo
 from vienna_daily.core.config import Config
 from vienna_daily.core.run_manifest import read_manifest
 from vienna_daily.ingest import cli
-from vienna_daily.ingest.errors import IngestError
+from vienna_daily.ingest import hwaccel as hwaccel_module
+from vienna_daily.ingest.errors import IngestError, ProbeError
 from vienna_daily.ingest.settings import IngestSettings
 
 
@@ -53,8 +54,10 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         settings: Any,
         sources: Sequence[Path],
         probe: Any,
+        hwaccel: str | None = None,
     ) -> bool:
         state["proxy_calls"].append(source_file)
+        state["hwaccel"] = hwaccel
         if output.exists():
             return False
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -67,6 +70,8 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(cli, "probe_file", probe_file)
     monkeypatch.setattr(cli, "build_proxy", build_proxy)
     monkeypatch.setattr(cli, "tool_version", lambda name: f"{name} 9.1-test")
+    monkeypatch.setattr(cli, "find_tool", lambda name: name)
+    monkeypatch.setattr(hwaccel_module, "choose", lambda setting, ffmpeg, sample: "d3d11va")
     return state
 
 
@@ -535,3 +540,40 @@ def test_a_manifest_that_cannot_be_written_is_a_clean_error(
     assert cli.main(["--scan"]) == 1
     assert "error: RunManifestError: cannot create run manifest" in capsys.readouterr().err
     assert project["probe_calls"] == []  # refused before the scan started
+
+
+def test_the_decode_method_is_chosen_once_and_passed_to_every_proxy(
+    project: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    samples: list[Path] = []
+
+    def choose(setting: str, ffmpeg: str, sample: Path) -> str:
+        samples.append(sample)
+        return "qsv"
+
+    monkeypatch.setattr(hwaccel_module, "choose", choose)
+    cli.main(["--scan", "--proxies"])
+    assert [p.name for p in samples] == ["a_1080p.MP4"]  # the first indexed clip, once
+    assert project["hwaccel"] == "qsv"
+    assert "decode   qsv (proxy.hwaccel: auto)" in capsys.readouterr().out
+
+
+def test_hwaccel_none_and_a_missing_ffmpeg_mean_the_cpu(
+    project: dict[str, Any], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dataclasses import replace
+
+    settings = project["settings"]
+    project["settings"] = replace(settings, proxy=replace(settings.proxy, hwaccel="none"))
+    cli.main(["--scan", "--proxies"])
+    assert project["hwaccel"] is None
+    assert "decode   cpu (proxy.hwaccel: none)" in capsys.readouterr().out
+
+    def no_ffmpeg(name: str) -> str:
+        raise ProbeError("ffmpeg not found")
+
+    project["settings"] = settings
+    monkeypatch.setattr(cli, "find_tool", no_ffmpeg)
+    cli.main(["--scan", "--proxies"])
+    assert project["hwaccel"] is None
+    assert "decode   cpu (proxy.hwaccel: auto)" in capsys.readouterr().out

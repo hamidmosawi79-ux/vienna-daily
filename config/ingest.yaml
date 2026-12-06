@@ -6,7 +6,7 @@
 #
 # Ingest reads exactly this one folder (and its subfolders). This file is the only place
 # the source path is set; nothing ever creates it.
-config_version: 2   # see vienna_daily/core/config_schema.py
+config_version: 3   # see vienna_daily/core/config_schema.py
 
 source: 'D:\DShorts_Core\assets\dji_raw'   # old project's raw DJI clips (read only)
 
@@ -21,3 +21,6 @@ proxy:                                 # small 8-bit copies for shot selection o
   audio_bitrate: 96k
   stall_minutes: 10                    # stop ffmpeg only after this long with NO progress
                                        # (no wall-clock limit; a sleeping PC is not a stall)
+  max_fps: 30                          # faster sources (DJI 4K 119.88) are reduced to 30 fps
+  hwaccel: auto                        # decode: auto (fastest working, measured), none (CPU),
+                                       # or d3d11va / qsv / cuda / d3d12va; CPU fallback per clip

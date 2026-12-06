@@ -79,6 +79,10 @@ def _with(dotted: str, value: Any) -> dict[str, Any]:
         ("proxy.stall_minutes", 241, "must be at most 240 minutes"),
         ("proxy.stall_minutes", True, "must be a number of minutes"),
         ("proxy.stall_minutes", "10", "must be a number of minutes"),
+        ("proxy.max_fps", 0, "must be a number from 1 to 240"),
+        ("proxy.max_fps", True, "must be a number from 1 to 240"),
+        ("proxy.hwaccel", "vaapi", "must be one of auto, none, d3d11va"),
+        ("proxy.hwaccel", False, "must be one of"),
         ("proxy.stall_minutes", _DELETE, "Missing required ingest setting 'proxy.stall_minutes'"),
         ("source", _DELETE, "Missing required ingest setting 'source'"),
         ("proxy.crf", _DELETE, "Missing required ingest setting 'proxy.crf'"),
@@ -111,7 +115,7 @@ def test_a_version_1_file_gets_the_default_stall_time(caplog: pytest.LogCaptureF
     data = _with("config_version", 1)
     del data["proxy"]["stall_minutes"]
     assert parse_ingest_settings(data).proxy.stall_minutes == 10.0
-    assert "config_version 1; read as version 2" in caplog.text
+    assert "config_version 1; read as version 3" in caplog.text
     data["proxy"]["stall_minutes"] = 3  # a v1 file that already names it keeps its value
     assert parse_ingest_settings(data).proxy.stall_minutes == 3.0
 
@@ -125,3 +129,17 @@ def test_a_version_0_file_migrates_through_to_version_2() -> None:
     del data["config_version"]  # version 0: written before config_version existed
     del data["proxy"]["stall_minutes"]
     assert parse_ingest_settings(data).proxy.stall_minutes == 10.0
+
+
+def test_the_project_proxy_speed_settings() -> None:
+    proxy = load_ingest_settings().proxy
+    assert (proxy.max_fps, proxy.hwaccel) == (30.0, "auto")
+
+
+def test_a_version_2_file_gets_the_speed_defaults() -> None:
+    data = _with("config_version", 2)
+    del data["proxy"]["max_fps"], data["proxy"]["hwaccel"]
+    proxy = parse_ingest_settings(data).proxy
+    assert (proxy.max_fps, proxy.hwaccel) == (30.0, "auto")
+    data["proxy"]["hwaccel"] = "none"  # a value the file already has is kept
+    assert parse_ingest_settings(data).proxy.hwaccel == "none"

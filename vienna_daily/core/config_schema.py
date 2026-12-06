@@ -26,6 +26,8 @@ import yaml
 
 VERSION_KEY = "config_version"
 DEFAULT_STALL_MINUTES = 10  # ingest proxy.stall_minutes: the default, also for v1 files
+DEFAULT_MAX_FPS = 30  # ingest proxy.max_fps: the default, also for v1/v2 files
+DEFAULT_HWACCEL = "auto"  # ingest proxy.hwaccel: the default, also for v1/v2 files
 log = logging.getLogger("vienna_daily.core.config_schema")
 
 Migration = Callable[[dict[str, Any]], dict[str, Any]]
@@ -139,6 +141,17 @@ def _ingest_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "proxy": {"stall_minutes": DEFAULT_STALL_MINUTES, **proxy}}
 
 
+def _ingest_2_to_3(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 3 (proxy performance): proxy.max_fps (proxies at most 30 fps) and
+    proxy.hwaccel (hardware decode, auto-detected, CPU fallback). Version 2 files get the
+    defaults."""
+    proxy = data.get("proxy")
+    if not isinstance(proxy, Mapping):
+        return data  # the parser reports the problem
+    defaults = {"max_fps": DEFAULT_MAX_FPS, "hwaccel": DEFAULT_HWACCEL}
+    return {**data, "proxy": {**defaults, **proxy}}
+
+
 def _content_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     """Version 2: the Gemini API version is a setting (`api_version`), no longer hard-coded.
     Version 1 always used v1beta."""
@@ -155,7 +168,7 @@ class Schema:
 
 SCHEMAS: Mapping[str, Schema] = {
     "settings": Schema("settings.yaml", 1, {0: _settings_0_to_1}),
-    "ingest": Schema("ingest.yaml", 2, {0: _unchanged, 1: _ingest_1_to_2}),
+    "ingest": Schema("ingest.yaml", 3, {0: _unchanged, 1: _ingest_1_to_2, 2: _ingest_2_to_3}),
     "content": Schema("content.yaml", 2, {0: _unchanged, 1: _content_1_to_2}),
     "topics": Schema("topics.yaml", 1, {0: _unchanged}),
     "brand": Schema("brand.yaml", 1, {0: _unchanged}),
