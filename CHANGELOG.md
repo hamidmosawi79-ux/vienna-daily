@@ -8,6 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 6e: the contact sheet (`scenes/sheet.py`, PNG in `data/output/shot_plans/`): one
+  tile per shot with its middle frame, the usable area (outside darkened, yellow border), the
+  16:9 (green) and 9:16 (cyan) windows and the centre tick, offsets, the 9:16 upscale factor
+  when above 1.0, close-up faces, profiles and clip notes; the header gives the profile
+  lengths, the warnings and the offset report (per orientation: centred, shifted left/right,
+  bands 2-10 / 10-25 / >25 %, the largest). `python -m vienna_daily.scenes` gains
+  `--approve/--reject PLAN [--note]`, `--sheet PLAN` and `--test-crop PLAN --shot ID
+  [--seconds 10]` (`scenes/preview.py`: the 9:16 window cut from the source after a
+  fingerprint check, lanczos to 1080x1920, H.264 to `data/output/test_crops/`). A dry run
+  writes its sheet as `dry-run-<date>.png`.
 - Stage 6d: `scenes/plan.py` and `python -m vienna_daily.scenes --date YYYY-MM-DD
   [--dry-run]`. Deterministic greedy selection by score: no overlap, at least 20 s between
   picks from one clip, at most 2 shots from one clip in a row, nothing that overlaps an
