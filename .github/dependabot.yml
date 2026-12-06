@@ -1,0 +1,35 @@
+# Dependabot version updates (Stage 5.5 item 8). Rule: docs/EXTENDING.md "Dependency updates".
+# No auto-merge: each Dependabot PR is merged by hand, one at a time, only after green CI.
+version: 2
+updates:
+  # requirements.txt = the pinned lock (pip freeze output); pyproject.toml holds the ranges.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Vienna
+    open-pull-requests-limit: 2
+    # Bump a pyproject.toml range only when a new pin falls outside it.
+    versioning-strategy: increase-if-necessary
+    groups:
+      pip-minor-and-patch:
+        update-types: [minor, patch]
+    # Major updates are not grouped: each one comes as its own PR.
+    commit-message:
+      prefix: "deps"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Vienna
+    open-pull-requests-limit: 2
+    groups:
+      github-actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"

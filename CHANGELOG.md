@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Dependabot (Stage 5.5 item 8): weekly grouped updates for pip and GitHub Actions, at most
+  2 open PRs each, merged by hand one at a time after green CI (docs/EXTENDING.md).
+  The lock file is renamed `requirements.lock` -> `requirements.txt` (Dependabot does not
+  read `.lock`); install with `pip install -c requirements.txt -e ".[dev]"`.
 - Feature flags (Stage 5.5 item 6): `config/flags.yaml` is the one place that switches
   capabilities on. Every flag is off unless set to `true`; only flags listed in
   `vienna_daily/core/flags.py` (`FLAGS`) are allowed; `doctor` lists the flags that are on.

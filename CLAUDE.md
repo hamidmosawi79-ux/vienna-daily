@@ -22,7 +22,7 @@
 - `data/store`: precious (content.db, facts). `data/work`: rebuildable (clips.db, proxies).
   `data/output`: renders. Raw footage is outside the repo (config/ingest.yaml), read only.
 - Commands (PowerShell, from the repo root):
-  - Install: `.venv\Scripts\python.exe -m pip install -c requirements.lock -e ".[dev]"`
+  - Install: `.venv\Scripts\python.exe -m pip install -c requirements.txt -e ".[dev]"`
   - Install hooks (once per clone): `.venv\Scripts\python.exe -m pre_commit install` and
     `.venv\Scripts\python.exe -m vienna_daily.devtools.pre_push_guard --install`
   - Test: `.venv\Scripts\python.exe -m pytest`

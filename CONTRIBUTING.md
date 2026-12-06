@@ -26,7 +26,7 @@ The first installs the commit hooks (`.pre-commit-config.yaml`: ruff, mypy, pyte
 secret scan, and file checks: yaml/toml syntax, trailing whitespace, end of file, large files,
 private keys, merge conflicts). The file checks run from `.venv` as `python -m` (Smart App
 Control blocks .exe launchers), so after a dependency change reinstall with
-`pip install -c requirements.lock -e ".[dev]"`. The second installs `.git/hooks/pre-push`,
+`pip install -c requirements.txt -e ".[dev]"`. The second installs `.git/hooks/pre-push`,
 the "PRs only" guard.
 
 ## Workflow

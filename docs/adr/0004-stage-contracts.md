@@ -10,7 +10,7 @@ content -> the fact JSON and `content.db`, and later scenes -> shots, edit -> re
 publish. Today these are dataclasses with hand-written checks. The fact JSON
 (`2026-12-02_daily_fact.json`) has no `schema_version`. A field renamed in one stage breaks
 the next stage only at run time, often far from the cause. pydantic 2 is in
-`requirements.lock` already, but only as a dependency of google-genai.
+`requirements.txt` already, but only as a dependency of google-genai.
 
 ## Decision
 
@@ -114,5 +114,5 @@ knows up to 1 (update the code)`.
   snapshot.
 - An approved fact cannot be edited quietly, by hand or by code. Re-approving is the only way
   to make a changed fact usable again.
-- pydantic is pinned in `pyproject.toml` and `requirements.lock`. Dependabot proposes
+- pydantic is pinned in `pyproject.toml` and `requirements.txt`. Dependabot proposes
   updates; they merge only on green CI (item 8).
