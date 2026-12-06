@@ -263,6 +263,32 @@ the database file and a `SHA256SUMS` file. Restoring never overwrites anything:
 A restore drill was run before the first real migration (PR #6). The drill restored each
 migration backup to a copy and compared it with the Checkpoint A backup. Both were identical.
 
+## Roll back a release
+
+Releases are git tags `vX.Y.Z` (semantic versioning, notes in `CHANGELOG.md`). One command
+rolls the CODE back to a release; data is never touched:
+
+    .venv\Scripts\python.exe -m vienna_daily.devtools.rollback v0.2.0            # plan + checks
+    .venv\Scripts\python.exe -m vienna_daily.devtools.rollback v0.2.0 --apply    # roll back
+
+- The plan (default) changes nothing. It shows the tag's commit, the lock file it installs
+  from and, for each database, its schema version against the newest version the code at the
+  tag knows (counted from the tag's `migrations/` files).
+- `--apply` runs `git switch --detach <tag>`, then reinstalls `.venv` from the tag's own lock
+  file (`requirements.txt`, or `requirements.lock` before item 8). It prints how to return.
+- It refuses, and changes nothing, if the tag is not `vX.Y.Z` or does not exist, if tracked
+  files have uncommitted changes, or if **a database is newer than the code at the tag**. Old
+  code must never open a schema it does not know.
+  - A `data/store` database (precious): restore a backup made before that migration
+    ("Restore a database backup" above), then run the rollback again.
+  - `clips.db` (`data/work`, rebuildable): move it aside by hand; the old code rebuilds it.
+- Back to the latest code: `git switch main`, then
+  `.venv\Scripts\python.exe -m pip install -c requirements.txt -e ".[dev]"`.
+- It switches the main checkout: stop every run first. Long jobs run in their own worktree
+  (CONTRIBUTING.md) and are not affected.
+- v0.1.0 predates `data/store` and the migrations (it keeps content.db in `data/work`), so
+  the tool refuses it with today's data. v0.2.0 is the first release it can return to.
+
 ## Dependency updates (Dependabot)
 
 `requirements.txt` is the lock: `pip freeze --exclude-editable` output, exact `==` pins, no
