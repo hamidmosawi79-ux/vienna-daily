@@ -49,3 +49,16 @@ crop:
 usable_area:
   - pattern: "DJI_20261112*"   # 0010, 0011: dashboard + tissue box, measured 2026-12-06
     bottom: 0.29
+  # PROVISIONAL (2026-12-06, awaiting the lead's check of data/output/review/
+  # usable-area-proposal-2026-12-06.png): E:\used sessions, dashboard / bonnet line read
+  # from 2 frames per session.
+  - pattern: "DJI_20261130*"   # Osmo Action 5 Pro 4K, 0001-0003
+    bottom: 0.22
+  - pattern: "DJI_20261201*"   # 4K, 0004-0005
+    bottom: 0.27
+  - pattern: "DJI_20261205*"   # 4K, 0006
+    bottom: 0.30
+  - pattern: "DJI_20261105*"   # 1920x1080 clips, bonnet edge
+    bottom: 0.06
+  - pattern: "DJI_20261106183747*"   # 1920x1080 clips (0008), bonnet edge
+    bottom: 0.06
