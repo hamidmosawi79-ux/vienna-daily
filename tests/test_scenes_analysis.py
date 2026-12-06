@@ -33,6 +33,7 @@ from vienna_daily.scenes.settings import Analysis, Scoring, load_scenes_settings
 ANALYSIS = load_scenes_settings().analysis  # the committed config/scenes.yaml values
 WHOLE = UsableArea(top=0, bottom=0, left=0, right=0, rule=None)
 DASHBOARD = UsableArea(top=0, bottom=0.29, left=0, right=0, rule="DJI_20261112*")
+TOOLS = Tools("ffmpeg", "ffprobe", version="9.1")
 HAVE_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 
@@ -142,15 +143,53 @@ def test_the_cache_key_covers_what_the_measures_depend_on(tmp_path: Path) -> Non
     proxy = tmp_path / "p.mp4"
     proxy.write_bytes(b"x")
     clip = clip_record(proxy)
-    key = analysis.cache_key(clip, proxy, ANALYSIS, DASHBOARD)
-    assert key == analysis.cache_key(clip, proxy, ANALYSIS, DASHBOARD)
+    key = analysis.cache_key(clip, proxy, ANALYSIS, DASHBOARD, TOOLS)
+    assert key == analysis.cache_key(clip, proxy, ANALYSIS, DASHBOARD, TOOLS)
     other = ANALYSIS.model_copy(update={"scene_threshold": 0.4})
-    assert analysis.cache_key(clip, proxy, other, DASHBOARD) != key
-    assert analysis.cache_key(clip, proxy, ANALYSIS, WHOLE) != key
+    assert analysis.cache_key(clip, proxy, other, DASHBOARD, TOOLS) != key
+    assert analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS) != key
     window = ANALYSIS.model_copy(update={"window_seconds": 8})  # derived later: same key
-    assert analysis.cache_key(clip, proxy, window, DASHBOARD) == key
+    assert analysis.cache_key(clip, proxy, window, DASHBOARD, TOOLS) == key
     proxy.write_bytes(b"rebuilt")
-    assert analysis.cache_key(clip, proxy, ANALYSIS, DASHBOARD) != key
+    assert analysis.cache_key(clip, proxy, ANALYSIS, DASHBOARD, TOOLS) != key
+    newer = Tools("ffmpeg", "ffprobe", version="9.2")
+    assert analysis.cache_key(clip, proxy, ANALYSIS, DASHBOARD, newer) != key
+
+
+def test_identical_files_in_two_folders_get_their_own_cache(tmp_path: Path) -> None:
+    proxy = tmp_path / "p.mp4"
+    proxy.write_bytes(b"x")
+    first = clip_record(proxy)
+    copy = clip_record(proxy, path="E:/copy/DJI_20261112_0010.MP4")  # same fingerprint
+    assert analysis.cache_key(first, proxy, ANALYSIS, WHOLE, TOOLS) != analysis.cache_key(
+        copy, proxy, ANALYSIS, WHOLE, TOOLS
+    )
+    assert analysis._cache_file(tmp_path, first) != analysis._cache_file(tmp_path, copy)
+
+
+def test_saving_retries_while_the_cache_file_is_in_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clip = clip_record(tmp_path / "p.mp4")
+    real = Path.replace
+    failures = iter([True, True])
+
+    def replace(self: Path, target: Any) -> Path:
+        if next(failures, False):
+            raise PermissionError("in use")
+        return real(self, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    saved = analysis.save_cached(tmp_path, clip, measures([], key="k"))
+    assert analysis.load_cached(tmp_path, clip, "k") is not None
+    assert [p.name for p in tmp_path.iterdir()] == [saved.name]  # no temp file left
+    monkeypatch.setattr(
+        Path, "replace", lambda self, target: (_ for _ in ()).throw(PermissionError("x"))
+    )
+    with pytest.raises(PermissionError):
+        analysis.save_cached(tmp_path, clip, measures([], key="k2"))
+    assert [p.name for p in tmp_path.iterdir()] == [saved.name]
 
 
 def test_the_cache_key_follows_the_library_versions(
@@ -159,9 +198,9 @@ def test_the_cache_key_follows_the_library_versions(
     proxy = tmp_path / "p.mp4"
     proxy.write_bytes(b"x")
     clip = clip_record(proxy)
-    key = analysis.cache_key(clip, proxy, ANALYSIS, WHOLE)
+    key = analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS)
     monkeypatch.setattr(analysis, "versions", lambda: {"opencv": "6.0"})
-    assert analysis.cache_key(clip, proxy, ANALYSIS, WHOLE) != key
+    assert analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS) != key
 
 
 def test_a_broken_or_outdated_cache_is_ignored(tmp_path: Path) -> None:
@@ -273,7 +312,9 @@ def test_real_analysis_and_its_cache(proxy_with_a_cut: Path, tmp_path: Path) -> 
     assert [(c.start, c.end) for c in shots] == [(0, 4), (4, 8)]
     assert all(-25 < (c.audio_lufs or 0) < -18 for c in shots)
     # The second call reads the cache: no tool runs at all.
-    again = analyse(clip, ANALYSIS, DASHBOARD, cache, fake_tools(popen=None))
+    real = Tools.find()
+    no_tools = Tools("ffmpeg", "ffprobe", run=Failing(), version=real.version)
+    again = analyse(clip, ANALYSIS, DASHBOARD, cache, no_tools)
     assert again == found
     no_audio = clip_record(proxy_with_a_cut, audio=False)
     fresh = analyse(no_audio, ANALYSIS, WHOLE, tmp_path / "other", Tools.find())
@@ -289,3 +330,59 @@ def test_frames_of_an_unexpected_size_are_refused(tmp_path: Path) -> None:
     frames = analysis.sampled_frames(tmp_path / "p.mp4", 2, (0, 0, 4, 2), fake_tools(popen=popen))
     with pytest.raises(AnalysisError, match="unexpected size"):
         list(frames)
+
+
+def scripted(script: str) -> Tools:
+    def popen(command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        return subprocess.Popen([sys.executable, "-c", script], **kwargs)
+
+    return fake_tools(popen=popen)
+
+
+def test_a_flood_of_ffmpeg_messages_does_not_block() -> None:
+    """2 MB of messages (far more than a pipe holds) before the frames: no deadlock."""
+    script = (
+        "import sys; sys.stderr.write(('bad frame' + chr(10)) * 200000); sys.stderr.flush(); "
+        "sys.stdout.buffer.write(bytes(16))"
+    )
+    frames = list(analysis.sampled_frames(Path("p.mp4"), 2, (0, 0, 4, 2), scripted(script)))
+    assert len(frames) == 2
+
+
+def test_a_hung_ffmpeg_is_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(analysis, "TIMEOUT", 0.5)
+    frames = analysis.sampled_frames(
+        Path("p.mp4"), 2, (0, 0, 4, 2), scripted("import time; time.sleep(60)")
+    )
+    with pytest.raises(AnalysisError, match="timed out after"):
+        list(frames)
+
+
+def test_stopping_early_ends_ffmpeg() -> None:
+    script = (
+        "import sys, time; sys.stdout.buffer.write(bytes(8)); sys.stdout.flush(); time.sleep(60)"
+    )
+    started: list[subprocess.Popen[bytes]] = []
+    tools = scripted(script)
+    real_popen = tools.popen
+
+    def popen(command: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        started.append(real_popen(command, **kwargs))
+        return started[-1]
+
+    frames = analysis.sampled_frames(Path("p.mp4"), 2, (0, 0, 4, 2), fake_tools(popen=popen))
+    assert next(frames).shape == (2, 4)
+    frames.close()  # e.g. the measuring failed: ffmpeg must not keep running
+    assert started[0].poll() is not None
+
+
+@pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg/ffprobe not available")
+def test_a_proxy_that_starts_late_is_measured_from_its_start(
+    proxy_with_a_cut: Path, tmp_path: Path
+) -> None:
+    late = tmp_path / "late.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(proxy_with_a_cut), "-c", "copy",
+                    "-output_ts_offset", "1.5", str(late)], check=True)  # fmt: skip
+    found = analyse(clip_record(late), ANALYSIS, WHOLE, tmp_path / "c", Tools.find())
+    assert found.cuts == [4.0]  # not 5.5: the same clock as the samples
+    assert found.samples[0][0] == 0.0 and found.samples[8][4] > 0.05  # the cut at sample 8

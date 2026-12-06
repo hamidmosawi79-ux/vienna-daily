@@ -1,7 +1,9 @@
 """Stage 6b: shot candidates and their measures, from the 540p proxies only (docs/PLAN.md,
 Stage 6). The sources are never read here; render (Stage 7) reads them.
 
-Per clip, three ffmpeg passes over the proxy (each limited to the clip's usable area, e.g.
+All times are seconds from the start of the proxy's video (its first timestamp is
+taken as 0, also when the file starts later). Per clip, three ffmpeg passes over the
+proxy (each limited to the clip's usable area, e.g.
 without the dashboard):
 - scene cuts: `select=gt(scene,T)` at the proxy's full frame rate;
 - frames sampled at `analysis.sample_fps`, gray: sharpness (variance of the Laplacian),
@@ -31,9 +33,14 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
+import secrets
 import subprocess
-from collections.abc import Callable, Iterable, Iterator, Sequence
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Generator, Iterable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
@@ -46,7 +53,7 @@ from pydantic import BaseModel, ConfigDict
 
 from vienna_daily.contracts.clip import ClipRecord
 from vienna_daily.contracts.scenes import UsableArea
-from vienna_daily.core.media_tools import Runner, find_tool
+from vienna_daily.core.media_tools import Runner, find_tool, tool_version
 from vienna_daily.scenes.faces import versions
 from vienna_daily.scenes.settings import Analysis, Scoring
 
@@ -57,6 +64,7 @@ CLIP_LOW, CLIP_HIGH = 8, 247  # 8-bit luma at or beyond these counts as crushed 
 MOTION_PARKED, MOTION_GOOD, MOTION_SHAKE = 0.004, (0.015, 0.08), 0.25  # mean abs diff, 0..1
 SILENCE_LUFS = -70.0  # the absolute gate of EBU R128: quieter blocks are not counted
 TIMEOUT = 3600.0  # seconds for one ffmpeg pass over a proxy
+REPLACE_TRIES = 40
 
 _PTS = re.compile(r"pts_time:\s*([0-9.]+)")
 _R128 = re.compile(r"\bt:\s*([0-9.]+)\s+TARGET:.*?\bM:\s*(-?[0-9.]+|-?inf|nan)")
@@ -96,20 +104,27 @@ class Tools:
     ffprobe: str
     run: Runner = subprocess.run
     popen: Callable[..., Any] = subprocess.Popen
+    version: str = ""  # ffmpeg's version (part of the cache key)
 
     @classmethod
     def find(cls) -> Tools:
-        return cls(find_tool("ffmpeg"), find_tool("ffprobe"))
+        ffmpeg = find_tool("ffmpeg")
+        return cls(ffmpeg, find_tool("ffprobe"), version=tool_version("ffmpeg", path=ffmpeg))
 
 
-def cache_key(clip: ClipRecord, proxy: Path, analysis: Analysis, usable: UsableArea) -> str:
+def cache_key(
+    clip: ClipRecord, proxy: Path, analysis: Analysis, usable: UsableArea, tools: Tools
+) -> str:
     """Everything the raw measures depend on."""
     stat = proxy.stat()
     parts = {
         "cache": CACHE_VERSION,
         "versions": versions(),
+        "clip": clip.path,  # two identical files in two folders: two entries
         "fingerprint": clip.fingerprint,
         "proxy": [proxy.name, stat.st_size, stat.st_mtime_ns],
+        "ffmpeg": tools.version,  # scene scores and loudness may change between versions
+        "clipped": [CLIP_LOW, CLIP_HIGH],
         "sample_fps": analysis.sample_fps,
         "scene_threshold": analysis.scene_threshold,
         "usable": usable.model_dump(mode="json"),
@@ -118,7 +133,8 @@ def cache_key(clip: ClipRecord, proxy: Path, analysis: Analysis, usable: UsableA
 
 
 def _cache_file(cache_dir: Path, clip: ClipRecord) -> Path:
-    return cache_dir / f"{Path(clip.path).stem}-{clip.fingerprint[:16]}.json"
+    where = hashlib.sha256(clip.path.encode("utf-8")).hexdigest()[:12]
+    return cache_dir / f"{Path(clip.path).stem}-{clip.fingerprint[:12]}-{where}.json"
 
 
 def load_cached(cache_dir: Path, clip: ClipRecord, key: str) -> ClipMeasures | None:
@@ -133,9 +149,19 @@ def load_cached(cache_dir: Path, clip: ClipRecord, key: str) -> ClipMeasures | N
 def save_cached(cache_dir: Path, clip: ClipRecord, measures: ClipMeasures) -> Path:
     path = _cache_file(cache_dir, clip)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
+    temp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     temp.write_text(measures.model_dump_json(), encoding="utf-8")
-    temp.replace(path)  # readers see the old or the new file, never half of one
+    try:
+        for attempt in range(REPLACE_TRIES):  # readers see the old or the new file
+            try:
+                temp.replace(path)
+                break
+            except PermissionError:  # Windows: another process has the file open
+                if attempt == REPLACE_TRIES - 1:
+                    raise
+                time.sleep(0.05)
+    finally:
+        temp.unlink(missing_ok=True)
     return path
 
 
@@ -166,7 +192,8 @@ def scene_cuts(
     """Times (s) where a new scene starts, in the usable area."""
     result = tools.run(
         [tools.ffmpeg, "-v", "error", "-nostdin", "-i", str(proxy), "-map", "0:v:0", "-an",
-         "-vf", f"{_crop(box)},select='gt(scene,{threshold})',metadata=print:file=-",
+         "-vf", f"setpts=PTS-STARTPTS,{_crop(box)},select='gt(scene,{threshold})',"
+                "metadata=print:file=-",
          "-f", "null", "-"],
         capture_output=True, check=False, timeout=TIMEOUT,
     )  # fmt: skip
@@ -193,32 +220,51 @@ def loudness(proxy: Path, tools: Tools) -> list[tuple[float, float]]:
 
 def sampled_frames(
     proxy: Path, fps: float, box: tuple[int, int, int, int], tools: Tools
-) -> Iterator[np.ndarray]:
+) -> Generator[np.ndarray, None, None]:
     """Gray frames of the usable area, `fps` per second, streamed (never all in memory).
     The frames become gray BEFORE the crop: cropping yuv420 to an odd size silently rounds it
     to an even one (found in testing: a 383-row crop gave 382 rows)."""
     _, _, w, h = box
     size = w * h
-    process = tools.popen(
-        [tools.ffmpeg, "-v", "error", "-nostdin", "-i", str(proxy), "-map", "0:v:0", "-an",
-         "-vf", f"fps={fps},format=gray,{_crop(box)}", "-f", "rawvideo", "-pix_fmt", "gray",
-         "-"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-    )  # fmt: skip
-    left_over = 0
-    try:
-        while True:
-            data = process.stdout.read(size)
-            if len(data) < size:
-                left_over = len(data)
-                break
-            yield np.frombuffer(data, np.uint8).reshape(h, w)
-    finally:
-        process.stdout.close()
-        errors = process.stderr.read().decode("utf-8", "replace")
-        process.stderr.close()
-        if process.wait() != 0:
-            raise AnalysisError(f"frame sampling failed on {proxy}: {_last_line(errors)}")
+    # ffmpeg's messages go to a temp file, not a pipe: a pipe nobody reads while the frames
+    # are read fills up on a damaged proxy and blocks ffmpeg (and so this loop) for ever.
+    with tempfile.TemporaryFile() as errors:
+        process = tools.popen(
+            [tools.ffmpeg, "-v", "error", "-nostdin", "-i", str(proxy), "-map", "0:v:0", "-an",
+             "-vf", f"setpts=PTS-STARTPTS,fps={fps},format=gray,{_crop(box)}",
+             "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+            stdout=subprocess.PIPE, stderr=errors,
+        )  # fmt: skip
+        timed_out = threading.Event()
+
+        def stop() -> None:  # a hung ffmpeg is stopped after TIMEOUT
+            timed_out.set()
+            process.kill()
+
+        timer = threading.Timer(TIMEOUT, stop)
+        timer.daemon = True
+        timer.start()
+        left_over = 0
+        finished = False
+        try:
+            while True:
+                data = process.stdout.read(size)
+                if len(data) < size:
+                    left_over = len(data)
+                    break
+                yield np.frombuffer(data, np.uint8).reshape(h, w)
+            finished = True
+        finally:
+            timer.cancel()
+            if not finished and process.poll() is None:
+                process.kill()  # the caller stopped early (an error, or it had enough)
+            process.stdout.close()
+            code = process.wait()
+        if timed_out.is_set():
+            raise AnalysisError(f"frame sampling of {proxy} timed out after {TIMEOUT:.0f} s")
+        if code != 0:
+            errors.seek(0)
+            raise AnalysisError(f"frame sampling failed on {proxy}: {_last_line(errors.read())}")
     if left_over:  # the frames are not w x h: every measure would be shifted
         raise AnalysisError(f"frame sampling of {proxy} returned frames of an unexpected size")
 
@@ -266,7 +312,7 @@ def analyse(
     proxy = Path(clip.proxy_path)
     if not proxy.is_file():
         raise AnalysisError(f"the proxy of {clip.name} is missing: {proxy}")
-    key = cache_key(clip, proxy, analysis, usable)
+    key = cache_key(clip, proxy, analysis, usable, tools)
     cached = load_cached(cache_dir, clip, key)
     if cached is not None:
         return cached
