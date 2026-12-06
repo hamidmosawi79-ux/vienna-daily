@@ -55,8 +55,11 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         sources: Sequence[Path],
         probe: Any,
         hwaccel: str | None = None,
+        notify: Any = None,
     ) -> bool:
         state["proxy_calls"].append(source_file)
+        if notify is not None and source_file.name == "a_1080p.MP4":
+            notify("a_1080p.MP4: rebuilding the proxy (59.94 fps, more than proxy.max_fps 30)")
         state["hwaccel"] = hwaccel
         if output.exists():
             return False
@@ -71,7 +74,9 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(cli, "build_proxy", build_proxy)
     monkeypatch.setattr(cli, "tool_version", lambda name: f"{name} 9.1-test")
     monkeypatch.setattr(cli, "find_tool", lambda name: name)
-    monkeypatch.setattr(hwaccel_module, "choose", lambda setting, ffmpeg, sample: "d3d11va")
+    monkeypatch.setattr(
+        hwaccel_module, "choose", lambda setting, ffmpeg, sample, info, settings: "d3d11va"
+    )
     return state
 
 
@@ -547,13 +552,13 @@ def test_the_decode_method_is_chosen_once_and_passed_to_every_proxy(
 ) -> None:
     samples: list[Path] = []
 
-    def choose(setting: str, ffmpeg: str, sample: Path) -> str:
+    def choose(setting: str, ffmpeg: str, sample: Path, info: object, spec: object) -> str:
         samples.append(sample)
         return "qsv"
 
     monkeypatch.setattr(hwaccel_module, "choose", choose)
     cli.main(["--scan", "--proxies"])
-    assert [p.name for p in samples] == ["a_1080p.MP4"]  # the first indexed clip, once
+    assert [p.name for p in samples] == ["b_hlg4k.mov"]  # the most pixels per second, once
     assert project["hwaccel"] == "qsv"
     assert "decode   qsv (proxy.hwaccel: auto)" in capsys.readouterr().out
 
@@ -577,3 +582,11 @@ def test_hwaccel_none_and_a_missing_ffmpeg_mean_the_cpu(
     cli.main(["--scan", "--proxies"])
     assert project["hwaccel"] is None
     assert "decode   cpu (proxy.hwaccel: auto)" in capsys.readouterr().out
+
+
+def test_rebuild_and_fallback_notes_are_printed(
+    project: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli.main(["--scan", "--proxies"])
+    out = capsys.readouterr().out
+    assert "note     a_1080p.MP4: rebuilding the proxy (59.94 fps, more than" in out

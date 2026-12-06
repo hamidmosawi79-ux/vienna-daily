@@ -221,16 +221,23 @@ def _record(
 def _choose_hwaccel(
     index: ClipIndex, files: Sequence[Path], settings: IngestSettings
 ) -> str | None:
-    """The decode method for this proxy run (proxy.hwaccel; "auto" measures it on the first
-    indexed clip). None: the CPU. Printed and logged."""
+    """The decode method for this proxy run (proxy.hwaccel; "auto" measures it on the most
+    demanding indexed clip: the most pixels per second). None: the CPU. Printed and logged."""
     setting = settings.proxy.hwaccel
-    sample = next(
-        (p for p in files if (r := index.get(p)) is not None and r.status == STATUS_OK), None
-    )
+    indexed = [
+        (path, record.info)
+        for path in files
+        if (record := index.get(path)) is not None
+        and record.status == STATUS_OK
+        and record.info is not None
+    ]
     method: str | None = None
-    if setting != "none" and sample is not None:
+    if setting != "none" and indexed:
+        sample, info = max(
+            indexed, key=lambda item: item[1].width * item[1].height * (item[1].fps or 0)
+        )
         try:
-            method = hwaccel.choose(setting, find_tool("ffmpeg"), sample)
+            method = hwaccel.choose(setting, find_tool("ffmpeg"), sample, info, settings.proxy)
         except IngestError as exc:  # ffmpeg not found: the proxies report it per clip
             log.warning("hwaccel: cannot choose (%s); using the CPU", exc)
     print(f"decode   {method or 'cpu'} (proxy.hwaccel: {setting})")
@@ -270,6 +277,7 @@ def _make_proxies(
                 settings.sources,
                 probe=lambda p: probe_file(p, settings.probe_timeout),
                 hwaccel=method,
+                notify=lambda message: print(f"note     {message}"),
             )
         except (IngestError, OSError) as exc:
             index.set_proxy_status(path, PROXY_FAILED, str(exc))

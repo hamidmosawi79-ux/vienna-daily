@@ -56,7 +56,7 @@ def test_before_and_after_are_timed_and_estimated(
     clips = [tmp_path / "src" / "a.MP4", tmp_path / "src" / "b.MP4"]
     timings = bench.run_benchmark(
         clips, SETTINGS, tmp_path / "bench", 120.0, [tmp_path / "src"], probe,
-        choose=lambda setting, ffmpeg, sample: "qsv",
+        project_root=tmp_path / "proj", choose=lambda setting, ffmpeg, sample, info, spec: "qsv",
         encode=encode, clock=clock, ffmpeg="ffmpeg",
     )  # fmt: skip
     assert [(t.clip, t.mode, t.decode) for t in timings] == [
@@ -85,7 +85,7 @@ def test_the_output_folder_must_be_outside_the_sources(tmp_path: Path) -> None:
     with pytest.raises(UnsafeOutputError):
         bench.run_benchmark(
             [tmp_path / "src" / "a.MP4"], SETTINGS, tmp_path / "src" / "bench", 10.0,
-            [tmp_path / "src"], probe, encode=encode, ffmpeg="ffmpeg",
+            [tmp_path / "src"], probe, tmp_path / "proj", encode=encode, ffmpeg="ffmpeg",
         )  # fmt: skip
 
 

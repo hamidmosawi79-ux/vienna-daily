@@ -28,9 +28,10 @@ from vienna_daily.ingest.encode import run_encode
 from vienna_daily.ingest.errors import IngestError
 from vienna_daily.ingest.probe import find_tool, probe_file
 from vienna_daily.ingest.proxy import Encode, proxy_command
-from vienna_daily.ingest.safety import ensure_outside
+from vienna_daily.ingest.safety import ensure_outside, list_source_files
 from vienna_daily.ingest.settings import ProxySettings, load_ingest_settings
 
+Choose = Callable[[str, str, Path, MediaInfo, ProxySettings], str | None]
 BEFORE = "before"
 AFTER = "after"
 
@@ -67,15 +68,15 @@ def time_one(
     settings: ProxySettings,
     method: str | None,
     mode: str,
-    out_dir: Path,
+    output: Path,
     seconds: float,
     probe: Callable[[Path], MediaInfo],
     encode: Encode = run_encode,
     clock: Callable[[], float] = time.monotonic,
 ) -> Timing:
-    output = out_dir / f"{clip.stem}.{mode}.mp4"
     output.unlink(missing_ok=True)
-    command = proxy_command(ffmpeg, clip, output, settings, info.has_audio, info.fps, method)
+    size = (info.width, info.height)
+    command = proxy_command(ffmpeg, clip, output, settings, info.has_audio, info.fps, method, size)
     started = clock()
     encode(segment_command(command, seconds), clip.name, settings.stall_minutes * 60)
     wall = clock() - started
@@ -92,23 +93,33 @@ def run_benchmark(
     seconds: float,
     sources: Sequence[Path],
     probe: Callable[[Path], MediaInfo],
-    choose: Callable[[str, str, Path], str | None] = hwaccel.choose,
+    project_root: Path,
+    choose: Choose = hwaccel.choose,
     encode: Encode = run_encode,
     clock: Callable[[], float] = time.monotonic,
     ffmpeg: str | None = None,
 ) -> list[Timing]:
-    ensure_outside(out_dir / "x.mp4", sources)
+    """Before/after timings per clip. A clip that fails is reported and skipped."""
+    ensure_outside(out_dir / "x.mp4", [*sources, project_root])
     out_dir.mkdir(parents=True, exist_ok=True)
     tool = ffmpeg or find_tool("ffmpeg")
-    method = choose(settings.hwaccel, tool, clips[0]) if clips else None
+    infos = {clip: probe(clip) for clip in clips}
+    method = None
+    if infos:  # measured on the most demanding clip, as ingest does
+        sample = max(infos, key=lambda c: infos[c].width * infos[c].height * (infos[c].fps or 0))
+        method = choose(settings.hwaccel, tool, sample, infos[sample], settings)
     before = replace(settings, max_fps=10_000.0)  # no fps cap: the old spec (CPU, native fps)
     timings = []
-    for clip in clips:
-        info = probe(clip)
+    for number, clip in enumerate(clips, 1):
         for spec, used, mode in ((before, None, BEFORE), (settings, method, AFTER)):
-            timing = time_one(
-                tool, clip, info, spec, used, mode, out_dir, seconds, probe, encode, clock
-            )
+            output = out_dir / f"{number:02d}_{clip.stem}.{mode}.mp4"  # unique per clip
+            try:
+                timing = time_one(
+                    tool, clip, infos[clip], spec, used, mode, output, seconds, probe, encode, clock
+                )
+            except IngestError as exc:
+                print(f"{clip.name:<36} {mode:<6} FAILED: {exc}")
+                continue
             print(
                 f"{timing.clip:<36} {mode:<6} {timing.decode:<8} {timing.fps:6.2f} fps  "
                 f"{timing.wall:7.1f} s for {timing.encoded:5.1f} s  "
@@ -140,11 +151,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings = load_ingest_settings()
         root = config.project_root
         out_dir = args.out or root.parent / f"{root.name}-bench"
-        clips = args.clips or sorted(
-            p
-            for p in settings.source.iterdir()
-            if p.is_file() and p.suffix.lower() in settings.extensions
-        )
+        clips = args.clips or list_source_files(settings.sources, settings.extensions)
         timings = run_benchmark(
             clips,
             settings.proxy,
@@ -152,6 +159,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.seconds,
             settings.sources,
             probe=lambda p: probe_file(p, settings.probe_timeout),
+            project_root=root,
         )
     except (ConfigError, IngestError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)

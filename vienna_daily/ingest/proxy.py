@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 from collections.abc import Callable, Sequence
+from fractions import Fraction
 from pathlib import Path
 
 from vienna_daily.contracts import MediaInfo
@@ -50,6 +52,27 @@ def remove_stale_partials(proxies_dir: Path) -> list[Path]:
     return stale
 
 
+def proxy_rate(source_fps: float | None, max_fps: float) -> str | None:
+    """The fps filter rate for a source faster than max_fps: the source rate divided by the
+    smallest whole number that brings it to max_fps or below (119.88 -> 29.97, 59.94 -> 29.97,
+    50 -> 25), so frames are dropped evenly and none is duplicated. None: keep the rate."""
+    if not source_fps or source_fps <= max_fps + FPS_TOLERANCE:
+        return None
+    ntsc = round(source_fps * 1.001)  # 119.88 is really 120000/1001
+    if abs(source_fps - ntsc * 1000 / 1001) < 0.005:
+        base = Fraction(ntsc * 1000, 1001)
+    else:
+        base = Fraction(source_fps).limit_denominator(1000)
+    rate = base / math.ceil(source_fps / max_fps - 1e-9)
+    return f"{rate.numerator}/{rate.denominator}"
+
+
+def proxy_width(source_size: tuple[int, int], height: int) -> int:
+    """The even proxy width that keeps the source's aspect ratio (as scale=-2 does)."""
+    width, source_height = source_size
+    return max(2, round(width * height / source_height / 2) * 2)
+
+
 def proxy_command(
     ffmpeg: str,
     source: Path,
@@ -58,9 +81,13 @@ def proxy_command(
     has_audio: bool,
     source_fps: float | None = None,
     hwaccel: str | None = None,
+    source_size: tuple[int, int] | None = None,
 ) -> list[str]:
-    """`source_fps` above settings.max_fps adds an fps filter (before the scale, so only the
-    kept frames are scaled). `hwaccel`: decode with that method (None: the CPU)."""
+    """`source_fps` above settings.max_fps adds an fps filter first, so only the kept frames
+    are scaled. `hwaccel`: decode with that method (None: the CPU). "qsv" keeps the frames on
+    the GPU for the fps drop and the scale (vpp_qsv) and needs `source_size` (width, height);
+    the others hand every decoded frame back to memory for the CPU filters."""
+    gpu = hwaccel == "qsv"
     command = [
         ffmpeg,
         "-hide_banner",
@@ -69,8 +96,10 @@ def proxy_command(
         *PROGRESS_ARGS,  # key=value progress on stdout (stall detection); stdin is a pipe
         "-y",
     ]
-    if hwaccel is not None:
-        command += ["-hwaccel", hwaccel]  # decoded frames come back to memory for the filters
+    if gpu:
+        command += ["-hwaccel", "qsv", "-hwaccel_output_format", "qsv"]
+    elif hwaccel is not None:
+        command += ["-hwaccel", hwaccel]
     command += [
         "-i",
         str(source),
@@ -82,12 +111,20 @@ def proxy_command(
     ]
     if has_audio:
         command += ["-map", "0:a:0"]
-    filters = (
-        [f"fps={settings.max_fps:g}"]
-        if (source_fps or 0.0) > settings.max_fps + FPS_TOLERANCE
-        else []
-    )
-    filters += [f"scale=-2:{settings.height}", "format=yuv420p"]  # keep aspect, even width, 8-bit
+    filters = [f"fps={rate}"] if (rate := proxy_rate(source_fps, settings.max_fps)) else []
+    if gpu:
+        if source_size is None:
+            raise ValueError("hwaccel qsv needs the source size")
+        width = proxy_width(source_size, settings.height)
+        # Scaled and made 8-bit (nv12) on the GPU; only the small frames come back.
+        filters += [
+            f"vpp_qsv=w={width}:h={settings.height}:format=nv12",
+            "hwdownload",
+            "format=nv12",
+        ]
+    else:
+        filters += [f"scale=-2:{settings.height}"]  # keep aspect, even width
+    filters += ["format=yuv420p"]  # 8-bit 4:2:0 for libx264
     command += [
         "-vf",
         ",".join(filters),
@@ -113,24 +150,33 @@ def proxy_command(
     return command
 
 
+def proxy_problem(
+    path: Path, source: MediaInfo, settings: ProxySettings, probe: Callable[[Path], MediaInfo]
+) -> str | None:
+    """Why the existing proxy at `path` does not match the spec, or None if it does: the proxy
+    height, 8-bit, the source's duration and, for a source faster than max_fps, at most
+    max_fps (proxies made before max_fps existed are faster and get rebuilt)."""
+    try:
+        info = probe(path)
+    except ProbeError as exc:
+        return f"unreadable ({exc})"
+    if info.height != settings.height:
+        return f"height {info.height}, not {settings.height}"
+    if info.bit_depth != 8:
+        return f"{info.bit_depth}-bit, not 8-bit"
+    if abs(info.duration - source.duration) > max(1.0, 0.02 * source.duration):
+        return f"duration {info.duration:.1f} s, source {source.duration:.1f} s"
+    capped = proxy_rate(source.fps, settings.max_fps) is not None
+    if capped and (info.fps or 0.0) > settings.max_fps + FPS_TOLERANCE:
+        return f"{info.fps:g} fps, more than proxy.max_fps {settings.max_fps:g}"
+    return None
+
+
 def is_valid_proxy(
     path: Path, source: MediaInfo, settings: ProxySettings, probe: Callable[[Path], MediaInfo]
 ) -> bool:
-    """True if `path` exists, is readable, has the proxy height, at most max_fps and the
-    source's duration. (Proxies made before max_fps existed are faster and get rebuilt.)"""
-    if not path.is_file():
-        return False
-    try:
-        info = probe(path)
-    except ProbeError:
-        return False
-    tolerance = max(1.0, 0.02 * source.duration)
-    return (
-        info.height == settings.height
-        and info.bit_depth == 8
-        and (info.fps or 0.0) <= settings.max_fps + FPS_TOLERANCE  # unknown: not checked
-        and abs(info.duration - source.duration) <= tolerance
-    )
+    """True if `path` exists, is readable and matches the proxy spec (see proxy_problem)."""
+    return path.is_file() and proxy_problem(path, source, settings, probe) is None
 
 
 def build_proxy(
@@ -143,31 +189,50 @@ def build_proxy(
     encode: Encode = run_encode,
     ffmpeg: str | None = None,
     hwaccel: str | None = None,
+    notify: Callable[[str], None] | None = None,
 ) -> bool:
     """Make the proxy unless a valid one exists. Returns True if a new proxy was written.
-    `hwaccel`: decode with that method; if that encode fails, the clip is encoded again on
-    the CPU (logged)."""
+    `hwaccel`: decode with that method; if that fails (encode error, stall or a proxy that
+    fails its check), the clip is encoded again on the CPU. `notify` receives one line when an
+    existing proxy is rebuilt (and why) or the CPU takes over."""
+
+    def tell(message: str) -> None:
+        log.warning(message)
+        if notify is not None:
+            notify(message)
+
     ensure_outside(output, sources)
-    if is_valid_proxy(output, info, settings, probe):
-        return False
+    if output.is_file():
+        problem = proxy_problem(output, info, settings, probe)
+        if problem is None:
+            return False
+        tell(f"{source.name}: rebuilding the proxy ({problem})")
     partial = ensure_outside(output.with_name(output.stem + PARTIAL_SUFFIX), sources)
     tool = ffmpeg or find_tool("ffmpeg")
-    stall = settings.stall_minutes * 60
+    if hwaccel == "qsv" and info.rotation:
+        hwaccel = None  # the GPU path does not rotate; the CPU path does (autorotate)
+    size = (info.width, info.height)
 
-    def command(method: str | None) -> list[str]:
-        return proxy_command(tool, source, partial, settings, info.has_audio, info.fps, method)
+    def attempt(method: str | None) -> None:
+        command = proxy_command(
+            tool, source, partial, settings, info.has_audio, info.fps, method, size
+        )
+        encode(command, source.name, settings.stall_minutes * 60)
+        partial.replace(output)
+        if not is_valid_proxy(output, info, settings, probe):
+            _discard(output)
+            raise ProxyError(f"The proxy for {source.name} failed its check and was removed")
 
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
         try:
-            encode(command(hwaccel), source.name, stall)
+            attempt(hwaccel)
         except ProxyError as exc:
             if hwaccel is None:
                 raise
-            log.warning("%s: %s decode failed (%s); encoding on the CPU", source.name, hwaccel, exc)
             _discard(partial)
-            encode(command(None), source.name, stall)
-        partial.replace(output)
+            tell(f"{source.name}: {hwaccel} failed ({exc}); encoding on the CPU")
+            attempt(None)
     except OSError as exc:  # folder, ffmpeg start or rename failed: this clip fails, not the run
         _discard(partial)
         raise ProxyError(f"Could not make the proxy for {source.name}: {exc}") from exc
@@ -177,9 +242,6 @@ def build_proxy(
         # on raising.
         _discard(partial)
         raise
-    if not is_valid_proxy(output, info, settings, probe):
-        _discard(output)
-        raise ProxyError(f"The proxy for {source.name} failed its check and was removed")
     return True
 
 
