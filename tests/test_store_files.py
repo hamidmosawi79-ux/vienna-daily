@@ -108,3 +108,25 @@ def test_cli(
     assert "CONFLICT content/2026-12-02_daily_fact.json" in capsys.readouterr().err
     assert store_files.main(["restore", str(tmp_path / "none"), str(store)]) == 1
     assert "StoreFilesError" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", [r"\evil.txt", "C:evil.txt", "C:/evil.txt", r"a\..\b", "/x"])
+def test_names_that_could_leave_the_folder_are_refused(tmp_path: Path, name: str) -> None:
+    (tmp_path / SUMS_FILE).write_text(f"{'0' * 64}  {name}\n", "utf-8")
+    with pytest.raises(StoreFilesError, match="unreadable line"):
+        read_sums(tmp_path)
+
+
+def test_restore_never_writes_through_a_link_out_of_dest(tmp_path: Path) -> None:
+    made = backup(make_store(tmp_path / "project"), tmp_path / "backups")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (dest / "runs").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("creating symlinks needs a privilege on this machine")
+    with pytest.raises(StoreFilesError, match="would leave"):
+        restore(made.folder, dest)
+    assert list(outside.iterdir()) == []

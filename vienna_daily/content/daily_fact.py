@@ -938,20 +938,23 @@ def main(argv: Sequence[str] | None = None) -> int:
                     source.recheck,
                 )
                 return 0
-        recorder = RunRecorder(
-            "daily_fact",
-            paths.store_dir / "runs" / "daily_fact",
-            config.project_root,
-            ["vienna_daily.content.daily_fact", *(sys.argv[1:] if argv is None else argv)],
-            lambda: datetime.now(zone),
-            databases={"content.db": db_path},
-            models={
-                "research": settings.research_models,
-                "writing": settings.writing_models,
-                "verify": settings.verify_models,
-            },
-            create_only=True,  # data/store is precious: new files only
-        )
+        try:
+            recorder = RunRecorder(
+                "daily_fact",
+                paths.store_dir / "runs" / "daily_fact",
+                config.project_root,
+                ["vienna_daily.content.daily_fact", *(sys.argv[1:] if argv is None else argv)],
+                lambda: datetime.now(zone),
+                databases={"content.db": db_path},
+                models={
+                    "research": settings.research_models,
+                    "writing": settings.writing_models,
+                    "verify": settings.verify_models,
+                },
+                create_only=True,  # data/store is precious: new files only
+            )
+        except OSError as exc:  # e.g. a config file that cannot be read for its hash
+            raise RunManifestError(f"cannot prepare the run manifest: {exc}") from exc
         json_path: Path | None = None
         manifest_error: RunManifestError | None = None
         try:
@@ -975,6 +978,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             manifest_error = exc  # the fact is saved; only its run manifest is incomplete
         assert json_path is not None  # set whenever the run did not raise
         print(json_path.resolve())
+        if manifest_error is not None:  # shown at once, whatever the preview does
+            print(f"error: RunManifestError: {manifest_error}", file=sys.stderr)
         if args.preview is not None:
             png = save_preview(
                 fact,
@@ -986,7 +991,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             print(png.resolve())
         if manifest_error is not None:
-            raise manifest_error
+            return 1
     except (
         RunManifestError,
         NoFactToday,

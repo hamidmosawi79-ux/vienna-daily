@@ -335,3 +335,16 @@ def test_create_only_leaves_a_partly_written_file(
     with pytest.raises(RunManifestError, match="partly written file is left"):
         run.__enter__()
     assert run.started_path.exists()  # create-only: not even its own file is deleted
+
+
+def test_a_database_with_a_hot_journal_does_not_block_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "content.db"
+    sqlite3.connect(db).close()
+
+    def locked(*args: Any, **kwargs: Any) -> Any:
+        raise sqlite3.OperationalError("attempt to write a readonly database")
+
+    monkeypatch.setattr(sqlite3, "connect", locked)
+    assert database_version(db) is None

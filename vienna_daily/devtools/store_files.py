@@ -20,7 +20,7 @@ import argparse
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from vienna_daily.core import ConfigError, build_paths, load_config
 from vienna_daily.core.safe_files import (
@@ -68,10 +68,26 @@ def read_sums(folder: Path) -> dict[str, str]:
     sums = {}
     for line in sums_file.read_text(encoding="utf-8").splitlines():
         digest, _, name = line.partition("  ")
-        if len(digest) != 64 or not name or Path(name).is_absolute() or ".." in Path(name).parts:
+        if len(digest) != 64 or not _plain_relative(name):
             raise StoreFilesError(f"{sums_file}: unreadable line {line!r}")
         sums[name] = digest
     return sums
+
+
+def _plain_relative(name: str) -> bool:
+    """A POSIX relative path inside its folder: no drive, root, backslash or '..'."""
+    windows = PureWindowsPath(name)
+    return bool(
+        name
+        and "\\" not in name
+        and not windows.drive
+        and not windows.root
+        and ".." not in PurePosixPath(name).parts
+    )
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    return path.resolve().is_relative_to(folder.resolve())
 
 
 @dataclass
@@ -89,6 +105,9 @@ def restore(folder: Path, dest: Path) -> Restored:
     result = Restored()
     for name, digest in sorted(sums.items()):
         target = dest / name
+        if not _inside(target, dest) or not _inside(folder / name, folder):
+            # e.g. a symlinked folder in DEST pointing elsewhere: never written through
+            raise StoreFilesError(f"{name} would leave {dest} or {folder}; nothing more done")
         if target.exists():
             if target.is_file() and sha256(target) == digest:
                 result.already_there.append(name)

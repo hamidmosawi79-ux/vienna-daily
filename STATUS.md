@@ -214,7 +214,7 @@ their own git worktree and log the commit SHA.
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 
 ## Next
-- Stage 5.5, in order, one PR each (items 1, 2, 5, 6 and 7 done): 7b done -> 8 -> 9b;
+- Stage 5.5, in order, one PR each (items 1, 2, 5, 6 and 7 done): 8 -> 9b;
   checkpoint C: report, CHANGELOG, tag v0.2.0.
 - Then Stage 5.6 (own item, docs/PLAN.md): replace the proxy's wall-clock ffmpeg timeout with
   a stall timeout from `ffmpeg -progress` (fail only if no progress for N minutes, N in

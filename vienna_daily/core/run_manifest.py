@@ -111,11 +111,17 @@ def combined_sha256(refs: Mapping[str, ConfigRef]) -> str:
 
 
 def database_version(path: Path) -> int | None:
-    """PRAGMA user_version of a database, read only (None if it does not exist)."""
+    """PRAGMA user_version of a database, read only (None if it does not exist, or if it
+    cannot be read read-only right now, e.g. a hot journal left by a crash: the stage's own
+    read-write open recovers it, so the manifest must not block the run)."""
     if not path.is_file():
         return None
-    with contextlib.closing(sqlite3.connect(read_only_uri(path), uri=True)) as conn:
-        return int(conn.execute("PRAGMA user_version").fetchone()[0])
+    try:
+        with contextlib.closing(sqlite3.connect(read_only_uri(path), uri=True)) as conn:
+            return int(conn.execute("PRAGMA user_version").fetchone()[0])
+    except sqlite3.OperationalError as exc:
+        log.warning("Version of %s not recorded (read-only open failed: %s)", path, exc)
+        return None
 
 
 def file_ref(role: str, path: Path, hashed: bool = True, fingerprint: str | None = None) -> FileRef:
