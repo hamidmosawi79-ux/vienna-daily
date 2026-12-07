@@ -1,0 +1,175 @@
+{
+  "$defs": {
+    "CropWindow": {
+      "additionalProperties": false,
+      "properties": {
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "upscale": {
+          "exclusiveMinimum": 0,
+          "maximum": 2.0,
+          "title": "Upscale",
+          "type": "number"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "integer"
+        },
+        "x": {
+          "minimum": 0,
+          "title": "X",
+          "type": "integer"
+        },
+        "y": {
+          "minimum": 0,
+          "title": "Y",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height",
+        "upscale"
+      ],
+      "title": "CropWindow",
+      "type": "object"
+    },
+    "ShotScores": {
+      "additionalProperties": false,
+      "properties": {
+        "brightness": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Brightness",
+          "type": "number"
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exposure"
+        },
+        "face_penalty": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Face Penalty",
+          "type": "number"
+        },
+        "motion": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Motion",
+          "type": "number"
+        },
+        "sharpness": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Sharpness",
+          "type": "number"
+        },
+        "total": {
+          "title": "Total",
+          "type": "number"
+        }
+      },
+      "required": [
+        "sharpness",
+        "brightness",
+        "motion",
+        "face_penalty",
+        "total"
+      ],
+      "title": "ShotScores",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "audio_lufs": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Audio Lufs"
+    },
+    "clip": {
+      "minLength": 1,
+      "title": "Clip",
+      "type": "string"
+    },
+    "crop_16x9": {
+      "$ref": "#/$defs/CropWindow"
+    },
+    "crop_9x16": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CropWindow"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "end": {
+      "exclusiveMinimum": 0,
+      "title": "End",
+      "type": "number"
+    },
+    "face_closeup": {
+      "title": "Face Closeup",
+      "type": "boolean"
+    },
+    "id": {
+      "pattern": "^s[0-9]{3}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "profiles": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Profiles",
+      "type": "array"
+    },
+    "scores": {
+      "$ref": "#/$defs/ShotScores"
+    },
+    "start": {
+      "minimum": 0,
+      "title": "Start",
+      "type": "number"
+    }
+  },
+  "required": [
+    "id",
+    "clip",
+    "start",
+    "end",
+    "scores",
+    "face_closeup",
+    "crop_16x9",
+    "crop_9x16",
+    "audio_lufs",
+    "profiles"
+  ],
+  "title": "Shot",
+  "type": "object"
+}

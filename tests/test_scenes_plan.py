@@ -51,7 +51,7 @@ def clip(name: str, width: int = 3840, height: int = 2160, duration: float = 300
     info = MediaInfo(duration=duration, width=width, height=height, fps=59.94, codec="hevc",
                      pix_fmt="yuv420p10le", bit_depth=10, color_transfer="bt709",
                      color_primaries="bt709", rotation=0, has_audio=False,
-                     creation_time="")  # fmt: skip
+                     creation_time="2026-11-12T10:00:00.000000Z")  # fmt: skip
     return clip_record(Path("p.mp4"), path=f"D:/footage/{name}", name=name, info=info,
                        fingerprint=name.ljust(64, "0"))  # fmt: skip
 
@@ -361,3 +361,26 @@ def test_overexposed_candidates_are_never_used_and_noted() -> None:
     glare = next(n for p, n in notes.items() if p.endswith("0010.MP4"))
     assert any(n.startswith("exposure: ") and "candidates excluded" in n for n in glare)
     assert plan_module.NO_SHOTS in glare
+
+
+def test_a_plan_uses_only_clips_of_its_time_of_day() -> None:
+    night = clip("DJI_20261104184633_0005_D.MP4")  # 18:46 in November: night
+    assert CLIPS[0].info is not None
+    unknown = clip_record(Path("p.mp4"), path="D:/footage/x.MP4", name="x.MP4",
+                          info=CLIPS[0].info.model_copy(update={"creation_time": ""}),
+                          fingerprint="u" * 64)  # fmt: skip
+    seen: list[str] = []
+
+    def counting(record: ClipRecord) -> ClipMeasures:
+        seen.append(record.name)
+        return fake_measures(record)
+
+    plan = make([*CLIPS, night, unknown], measures_for=counting)
+    assert plan.time_of_day == "day"
+    tags = {Path(c.path).name: c.time_of_day for c in plan.clips}
+    assert tags["DJI_20261104184633_0005_D.MP4"] == "night" and tags["x.MP4"] == "unknown"
+    assert {"DJI_20261104184633_0005_D.MP4", "x.MP4"}.isdisjoint(seen)  # not even analysed
+    assert all(not s.clip.endswith(("0005_D.MP4", "x.MP4")) for s in plan.shots)
+    notes = {Path(c.path).name: c.notes for c in plan.clips}
+    assert "night clip: not used in a day plan" in notes["DJI_20261104184633_0005_D.MP4"]
+    assert all(s.scores.exposure == 1 for s in plan.shots)

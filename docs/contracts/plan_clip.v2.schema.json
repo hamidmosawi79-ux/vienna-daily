@@ -1,0 +1,202 @@
+{
+  "$defs": {
+    "MediaInfo": {
+      "additionalProperties": false,
+      "properties": {
+        "bit_depth": {
+          "title": "Bit Depth",
+          "type": "integer"
+        },
+        "codec": {
+          "title": "Codec",
+          "type": "string"
+        },
+        "color_primaries": {
+          "title": "Color Primaries",
+          "type": "string"
+        },
+        "color_transfer": {
+          "title": "Color Transfer",
+          "type": "string"
+        },
+        "creation_time": {
+          "title": "Creation Time",
+          "type": "string"
+        },
+        "duration": {
+          "minimum": 0,
+          "title": "Duration",
+          "type": "number"
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Fps"
+        },
+        "has_audio": {
+          "title": "Has Audio",
+          "type": "boolean"
+        },
+        "height": {
+          "minimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "pix_fmt": {
+          "title": "Pix Fmt",
+          "type": "string"
+        },
+        "rotation": {
+          "title": "Rotation",
+          "type": "integer"
+        },
+        "width": {
+          "minimum": 0,
+          "title": "Width",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "duration",
+        "width",
+        "height",
+        "fps",
+        "codec",
+        "pix_fmt",
+        "bit_depth",
+        "color_transfer",
+        "color_primaries",
+        "rotation",
+        "has_audio",
+        "creation_time"
+      ],
+      "title": "MediaInfo",
+      "type": "object"
+    },
+    "UsableArea": {
+      "additionalProperties": false,
+      "properties": {
+        "bottom": {
+          "exclusiveMaximum": 0.5,
+          "minimum": 0,
+          "title": "Bottom",
+          "type": "number"
+        },
+        "left": {
+          "exclusiveMaximum": 0.5,
+          "minimum": 0,
+          "title": "Left",
+          "type": "number"
+        },
+        "right": {
+          "exclusiveMaximum": 0.5,
+          "minimum": 0,
+          "title": "Right",
+          "type": "number"
+        },
+        "rule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Rule"
+        },
+        "top": {
+          "exclusiveMaximum": 0.5,
+          "minimum": 0,
+          "title": "Top",
+          "type": "number"
+        }
+      },
+      "required": [
+        "top",
+        "bottom",
+        "left",
+        "right",
+        "rule"
+      ],
+      "title": "UsableArea",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "fingerprint": {
+      "minLength": 1,
+      "title": "Fingerprint",
+      "type": "string"
+    },
+    "info": {
+      "$ref": "#/$defs/MediaInfo"
+    },
+    "notes": {
+      "default": [],
+      "items": {
+        "type": "string"
+      },
+      "title": "Notes",
+      "type": "array"
+    },
+    "path": {
+      "minLength": 1,
+      "title": "Path",
+      "type": "string"
+    },
+    "time_of_day": {
+      "anyOf": [
+        {
+          "enum": [
+            "day",
+            "night",
+            "unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Time Of Day"
+    },
+    "unused_seconds": {
+      "minimum": 0,
+      "title": "Unused Seconds",
+      "type": "number"
+    },
+    "upright_height": {
+      "exclusiveMinimum": 0,
+      "title": "Upright Height",
+      "type": "integer"
+    },
+    "upright_width": {
+      "exclusiveMinimum": 0,
+      "title": "Upright Width",
+      "type": "integer"
+    },
+    "usable_area": {
+      "$ref": "#/$defs/UsableArea"
+    }
+  },
+  "required": [
+    "path",
+    "fingerprint",
+    "info",
+    "upright_width",
+    "upright_height",
+    "usable_area",
+    "unused_seconds"
+  ],
+  "title": "PlanClip",
+  "type": "object"
+}

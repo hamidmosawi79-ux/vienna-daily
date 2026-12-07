@@ -54,12 +54,14 @@ from vienna_daily.contracts.scenes import (
     ShotScores,
 )
 from vienna_daily.scenes.analysis import Candidate, ClipMeasures, candidates
+from vienna_daily.scenes.daylight import TimeOfDay, time_of_day
 from vienna_daily.scenes.framing import Framing, frame, upright_size
 from vienna_daily.scenes.settings import NO_RULE, ScenesSettings
 
 PLAN_FILE = re.compile(r"^shot-plan-(\d{4}-\d{2}-\d{2})-(\d{2})\.json$")
 ONLY_16X9 = "16:9 only: 9:16 would need more than {limit}x upscaling"
 NO_SHOTS = "no usable shots"
+OTHER_TIME = "{tag} clip: not used in a {plan} plan"
 EXPOSURE_NOTE = "exposure: {n} of {of} candidates excluded (crushed or blown)"
 
 Span = tuple[float, float]
@@ -233,11 +235,18 @@ def build_plan(
     options: list[Option] = []
     usable_spans: dict[str, list[Span]] = {}
     notes: dict[str, list[str]] = {}
+    tags: dict[str, TimeOfDay] = {}
+    wanted = settings.daylight.plan
     for clip in sorted(clips, key=lambda c: c.path):
         if clip.info is None:
             raise PlanError(f"{clip.name} has no media info")
         usable = settings.usable_area_for(clip.path)
         notes[clip.path] = [NO_RULE] if usable.rule is None else []
+        tags[clip.path] = time_of_day(clip, settings.daylight)
+        if tags[clip.path] != wanted:  # one plan never mixes day and night: not analysed
+            notes[clip.path].append(OTHER_TIME.format(tag=tags[clip.path], plan=wanted))
+            usable_spans[clip.path] = []
+            continue
         framed = []
         found = candidates(measures_for(clip), settings.analysis, settings.exposure)
         exposed = sum(c.overexposed for c in found)
@@ -296,6 +305,7 @@ def build_plan(
                     brightness=c.brightness_score,
                     motion=c.motion_score,
                     face_penalty=f.face_penalty,
+                    exposure=c.exposure_score,
                     total=option.score,
                 ),
                 face_closeup=f.face_closeup,
@@ -321,6 +331,7 @@ def build_plan(
                 usable_area=settings.usable_area_for(clip.path),
                 unused_seconds=unused_seconds(usable_spans[clip.path], taken),
                 notes=tuple(notes[clip.path]),
+                time_of_day=tags[clip.path],
             )
         )
 
@@ -354,6 +365,7 @@ def build_plan(
             ),
         },
         warnings=tuple(warnings),
+        time_of_day=wanted,
     )
 
 

@@ -28,6 +28,13 @@ exposure:                  # on the proxy's RAW luma (Y plane); no exposure is e
   exclude_blown: 0.02      # ... to 0 at these shares; a shot ABOVE either is not used
   exclude_crushed: 0.05
 
+daylight:                  # day / night per clip from its capture time (DJI file name)
+  latitude: 48.2082        # Vienna: sunrise / sunset of the clip's date
+  longitude: 16.3738
+  timezone: Europe/Vienna  # the cameras' clock
+  margin_minutes: 30       # day = sunrise - margin .. sunset + margin; the rest is night
+  plan: day                # a plan uses only clips of this time of day (never mixed)
+
 faces:                     # YuNet (assets/models), on the usable area of sampled frames
   min_confidence: 0.6
   closeup_area: 0.02       # a face box above this share of the usable area: penalty

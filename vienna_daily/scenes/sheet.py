@@ -160,6 +160,8 @@ def tile(shot: Shot, clip: PlanClip, frame: np.ndarray, profiles: Sequence[str],
         flags.append((f"9:16 UPSCALE {tall.upscale:.2f}x", ORANGE))
     if shot.face_closeup:
         flags.append((f"FACE close-up (-{shot.scores.face_penalty:.2f})", RED))
+    if clip.time_of_day is not None:
+        flags.append((clip.time_of_day.upper(), WHITE))
     flags.append(("+".join(profiles), GREY))
     _text(canvas, row + 2 * LINE_H, flags)
     if clip.notes:

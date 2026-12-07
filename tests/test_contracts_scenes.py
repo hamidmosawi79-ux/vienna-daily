@@ -162,7 +162,7 @@ def test_clips_and_profile_names_are_checked() -> None:
 def test_an_old_plan_without_a_version_is_upgraded_and_a_decision_validates() -> None:
     data = plan()
     del data["schema_version"]
-    assert validate(ShotPlan, data, "plan").schema_version == 1
+    assert validate(ShotPlan, data, "plan").schema_version == 2
     decision = validate(
         ShotPlanDecision,
         {
@@ -194,4 +194,20 @@ def test_profiles_of_one_orientation_share_one_size() -> None:
     }  # fmt: skip
     data["shots"][1]["profiles"] = ["long_16x9", "preview_16x9"]
     with pytest.raises(ContractError, match="another size"):
+        validate(ShotPlan, data, "plan")
+
+
+def test_a_version_1_plan_has_no_time_of_day_and_a_v2_plan_never_mixes() -> None:
+    old = validate(ShotPlan, plan(), "plan")
+    assert old.schema_version == 2 and old.time_of_day is None
+    assert all(c.time_of_day is None for c in old.clips)
+    assert all(s.scores.exposure is None for s in old.shots)
+    data = plan()
+    data["schema_version"] = 2
+    data["time_of_day"] = "day"
+    for clip in data["clips"]:
+        clip["time_of_day"] = "day"
+    assert validate(ShotPlan, data, "plan").time_of_day == "day"
+    data["clips"][0]["time_of_day"] = "night"
+    with pytest.raises(ContractError, match="a night clip in a day plan"):
         validate(ShotPlan, data, "plan")

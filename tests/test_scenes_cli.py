@@ -107,6 +107,9 @@ def test_the_summary_without_flags() -> None:
     lines = cli.summary(plain)
     assert "  face close-ups (penalised): 1" in lines
     assert not any(line.startswith("  9:16 upscaled") for line in lines)  # 4K, no dashboard
+    assert "  time of day: day only (clips: 3 day)" in lines
+    old = plain.model_copy(update={"time_of_day": None})
+    assert not any(line.startswith("  time of day") for line in cli.summary(old))
 
 
 PLAN = "shot-plan-2026-12-10-01.json"
