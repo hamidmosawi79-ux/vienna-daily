@@ -80,6 +80,8 @@ def test_the_first_matching_rule_wins_case_insensitive() -> None:
         ("crop.fast_motion_penalty", 11, "fast_motion_penalty"),
         ("analysis.min_shot_seconds", 30, "min_shot_seconds must not be longer"),
         ("faces.exclude_area", 0.01, "exclude_area must not be smaller"),
+        ("people.exclude_px", 100, "exclude_px must be above"),
+        ("people.min_confidence", 1.0, "min_confidence"),
         ("exposure.penalty_from", 0.03, "penalty_from must be below"),
         ("exposure.exclude_blown", 0, "exclude_blown"),
         ("scoring.calibration", [[0.5, 0.6], [0.4, 0.7]], "must rise strictly"),

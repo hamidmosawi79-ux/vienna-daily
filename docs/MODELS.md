@@ -39,8 +39,8 @@ faces 10-35 px wide with no person detected around them (f006, f008, f013/f014, 
 
 Therefore: the face gate is a floor at the measured level (`check.min_recall_face` 0.866, no
 regression), plates keep 95 %. Compensating controls: the lead's proof sheet before any render
-is accepted (`python -m vienna_daily.render.proof`), and (next) a Stage 6 penalty for shots
-with people close to the camera. A stronger face model needs a publisher's clear weight
+is accepted (`python -m vienna_daily.render.proof`), and a Stage 6 penalty for shots with
+people close to the camera (YOLOX-s on the analysis proxies; `people` in config/scenes.yaml). A stronger face model needs a publisher's clear weight
 licence (see the rule above).
 
 ## Adding a model

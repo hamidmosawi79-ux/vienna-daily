@@ -415,6 +415,10 @@ def test_profiles_follow_edges_and_fast_motion_and_faces_are_fractions() -> None
     fast = found.fast[1]
     assert fast[0] == 1.0 and fast[5] == 1.0 and sum(fast[7:]) == 0.0  # the left 8 px only
     assert found.faces[0] == [(0.1, 0.1, 0.2, 0.5)]
+    assert found.people is None  # not looked for
+    tall = [(40.0, 0.0, 20.0, 40.0)]
+    people = measure([frame, later], fps=2, detect_people=lambda f: tall)
+    assert people.people == [[(0.5, 0.0, 0.25, 1.0)], [(0.5, 0.0, 0.25, 1.0)]]
 
 
 def test_candidates_carry_the_largest_face_and_the_mean_profile() -> None:
@@ -644,3 +648,41 @@ def test_measure_and_candidates_carry_the_looks() -> None:
     assert only.looks == (looks[0], looks[6], looks[11])
     with pytest.raises(ValueError, match="looks must have one entry per sample"):
         measures([(0.0, 1, 0.5, 0, 0)], looks=[])
+
+
+def test_people_must_have_one_entry_per_sample() -> None:
+    samples = [(0.0, 100.0, 0.45, 0.0, 0.0), (0.5, 100.0, 0.45, 0.0, 0.03)]
+    with pytest.raises(ValueError, match="people must have one entry per sample"):
+        measures(samples, people=[[]])
+
+
+def test_candidates_carry_the_second_tallest_person() -> None:
+    samples = [(i / 2, 100.0, 0.45, 0.0, 0.03) for i in range(40)]
+    people = [[(0.1, 0.1, 0.1, 0.2)] for _ in samples]
+    people[3] = [(0.1, 0.1, 0.2, 0.9)]  # one sample alone: a detector glitch does not count
+    people[4] = [(0.1, 0.1, 0.2, 0.5), (0.5, 0.1, 0.1, 0.3)]
+    found = candidates(measures(samples, people=people), ANALYSIS)
+    assert found[0].person_share == 0.5
+    assert candidates(measures(samples), ANALYSIS)[0].person_share == 0.0
+
+
+def test_the_cache_key_covers_people(tmp_path: Path) -> None:
+    proxy = tmp_path / "p.mp4"
+    proxy.write_bytes(b"x")
+    clip = clip_record(proxy)
+    people = load_scenes_settings().people
+    base = analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS)
+    with_people = analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS, people=people)
+    assert with_people != base
+    stricter = people.model_copy(update={"min_confidence": 0.7})
+    assert analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS, people=stricter) != with_people
+    closer = people.model_copy(update={"close_px": 100.0})  # framing only: the same measures
+    assert analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS, people=closer) == with_people
+
+
+def test_real_analysis_looks_for_people(proxy_with_a_cut: Path, tmp_path: Path) -> None:
+    people = load_scenes_settings().people
+    found = analyse(
+        clip_record(proxy_with_a_cut), ANALYSIS, WHOLE, tmp_path, Tools.find(), people=people
+    )
+    assert found.people is not None and len(found.people) == len(found.samples)

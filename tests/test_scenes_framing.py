@@ -14,8 +14,10 @@ from vienna_daily.scenes.analysis import Candidate, Tools, analyse, candidates
 from vienna_daily.scenes.framing import (
     EXCLUDED_16X9,
     EXCLUDED_FACE,
+    EXCLUDED_PERSON,
     face_penalty,
     frame,
+    person_penalty,
     place,
     upright_size,
 )
@@ -23,6 +25,7 @@ from vienna_daily.scenes.settings import load_scenes_settings
 
 SETTINGS = load_scenes_settings()  # the committed config/scenes.yaml
 FACES = SETTINGS.faces
+PEOPLE = SETTINGS.people.model_copy(update={"close_px": 360.0, "exclude_px": 720.0})
 # the placement mechanism is tested at centre bias 0.5; the committed value is checked below
 CROP = SETTINGS.crop.model_copy(update={"center_bias": 0.5})
 MAX_UP = CROP.max_upscale_9x16
@@ -37,9 +40,12 @@ def info(width: int = 3840, height: int = 2160, rotation: int = -180) -> MediaIn
                      creation_time="2026-11-12T10:00:00.000000Z")  # fmt: skip
 
 
-def candidate(energy: tuple[float, ...] = (), face_share: float = 0.0) -> Candidate:
-    return Candidate("D:/footage/DJI_20261112_0010.MP4", 0, 6, 100, 0.45, 0, 0.03,
-                     1, 1, 1, None, face_share=face_share, edges=energy)  # fmt: skip
+def candidate(
+    energy: tuple[float, ...] = (), face_share: float = 0.0, person_share: float = 0.0
+) -> Candidate:
+    return Candidate("D:/footage/DJI_20261112_0010.MP4", 0, 6, 100, 0.45, 0, 0.03, 1, 1, 1,
+                     None, face_share=face_share, person_share=person_share,
+                     edges=energy)  # fmt: skip
 
 
 def test_the_committed_rules() -> None:
@@ -197,3 +203,35 @@ def test_the_committed_centre_bias_keeps_a_one_sided_detail_window_centred() -> 
     assert SETTINGS.crop.center_bias == 1.0
     edges = tuple([0.5 / 48] * 48 + [0.5 / 16] * 16)  # the right quarter holds half the edges
     assert place(edges, (), 0.25, SETTINGS.crop) == pytest.approx(0.375)  # 0.5 moved it
+
+
+def test_person_penalty_steps() -> None:
+    assert person_penalty(100.0, PEOPLE) == (0.0, False)
+    assert person_penalty(360.0, PEOPLE) == (0.0, False)
+    assert person_penalty(540.0, PEOPLE) == (0.5, False)
+    assert person_penalty(720.0, PEOPLE) == (1.0, True)
+
+
+def test_people_close_to_the_camera_are_penalised_or_excluded() -> None:
+    # 4K, whole frame: the 9:16 window (2160 rows -> 1920) is the larger scale, 0.889
+    far = frame(candidate(person_share=0.1), info(), WHOLE, FACES, CROP, people=PEOPLE)
+    assert far.person_px == 192.0 and far.person_penalty == 0.0 and far.excluded == ""
+    near = frame(candidate(person_share=0.28125), info(), WHOLE, FACES, CROP, people=PEOPLE)
+    assert near.person_px == 540.0 and near.person_penalty == 0.5 and near.excluded == ""
+    close = frame(candidate(person_share=0.4), info(), WHOLE, FACES, CROP, people=PEOPLE)
+    assert close.excluded == EXCLUDED_PERSON and close.crop_16x9 is not None
+    unchecked = frame(candidate(person_share=0.9), info(), WHOLE, FACES, CROP)
+    assert unchecked.excluded == "" and unchecked.person_penalty == 0.0
+
+
+def test_a_16x9_only_source_uses_the_16x9_scale_for_people() -> None:
+    # 1080p: no 9:16 window, the 16:9 scale is 1.0
+    near = frame(candidate(person_share=0.5), info(1920, 1080), WHOLE, FACES, CROP, people=PEOPLE)
+    assert near.crop_9x16 is None and near.person_px == 540.0 and near.person_penalty == 0.5
+
+
+def test_the_person_penalty_lowers_the_total() -> None:
+    scoring = SETTINGS.scoring
+    c = candidate()
+    assert c.total(scoring, 0.0, 0.5) < c.total(scoring) or c.total(scoring) == 0.0
+    assert scoring.person_penalty > 0

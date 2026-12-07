@@ -23,6 +23,12 @@ Faces (YuNet, on the usable area of each sample): the largest face's share of th
 decides. Up to `faces.closeup_area`: no penalty. From `faces.exclude_area` on: the shot is
 excluded (privacy). In between, the penalty rises linearly from 0 to 1 and the shot is marked
 `face_closeup`.
+
+People (YOLOX-s, Stage 7b's compensating control: the face blur cannot reach 95 % recall,
+docs/MODELS.md): a person close to the camera has a large face the blur might miss. The
+tallest person's height in the OUTPUT (the larger of the 16:9 and 9:16 scale) decides. Up to
+`people.close_px`: no penalty. From `people.exclude_px` on: excluded. In between, the penalty
+rises linearly from 0 to 1 (weighted by `scoring.person_penalty`).
 """
 
 from __future__ import annotations
@@ -35,11 +41,12 @@ import numpy as np
 from vienna_daily.contracts.clip import MediaInfo
 from vienna_daily.contracts.scenes import CropWindow, UsableArea
 from vienna_daily.scenes.analysis import Candidate
-from vienna_daily.scenes.settings import Crop, Faces
+from vienna_daily.scenes.settings import Crop, Faces, People
 
 PLACES = 201  # window positions tried across the free width
 EXCLUDED_FACE = "close-up face"
 EXCLUDED_16X9 = "usable area too small for 16:9 without upscaling"
+EXCLUDED_PERSON = "person close to the camera"
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,8 @@ class Framing:
     face_penalty: float
     face_closeup: bool
     excluded: str  # "" or why the shot cannot be used
+    person_penalty: float = 0.0
+    person_px: float = 0.0  # the tallest person's height in the output (the larger scale)
 
 
 def upright_size(info: MediaInfo) -> tuple[int, int]:
@@ -65,6 +74,15 @@ def face_penalty(share: float, faces: Faces) -> tuple[float, bool, bool]:
         return 0.0, False, False
     penalty = (share - faces.closeup_area) / (faces.exclude_area - faces.closeup_area)
     return round(penalty, 4), True, False
+
+
+def person_penalty(px: float, people: People) -> tuple[float, bool]:
+    """(penalty 0..1, excluded?) for the tallest person's height in the output (px)."""
+    if px >= people.exclude_px:
+        return 1.0, True
+    if px <= people.close_px:
+        return 0.0, False
+    return round((px - people.close_px) / (people.exclude_px - people.close_px), 4), False
 
 
 def place(edges: Sequence[float], fast: Sequence[float], width: float, crop: Crop) -> float:
@@ -143,6 +161,7 @@ def frame(
     crop: Crop,
     out_16x9: tuple[int, int] = (1920, 1080),
     out_9x16: tuple[int, int] = (1080, 1920),
+    people: People | None = None,
 ) -> Framing:
     """The candidate's crop windows and face penalty (see the module docstring)."""
     penalty, closeup, face_excluded = face_penalty(candidate.face_share, faces)
@@ -171,4 +190,13 @@ def frame(
         place(candidate.edges, candidate.fast, tall_width / uw, crop),
         crop.max_upscale_9x16,
     )
-    return Framing(wide, tall, penalty, closeup, EXCLUDED_FACE if face_excluded else "")
+    if face_excluded:
+        return Framing(wide, tall, penalty, closeup, EXCLUDED_FACE)
+    if people is None:
+        return Framing(wide, tall, penalty, closeup, "")
+    # the person's share of the usable height, in output pixels at each window's scale
+    scales = [out_16x9[1] / wide.height] + ([] if tall is None else [out_9x16[1] / tall.height])
+    px = round(candidate.person_share * uh * max(scales), 1)
+    extra, person_excluded = person_penalty(px, people)
+    reason = EXCLUDED_PERSON if person_excluded else ""
+    return Framing(wide, tall, penalty, closeup, reason, extra, px)
