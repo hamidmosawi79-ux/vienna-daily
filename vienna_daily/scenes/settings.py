@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -70,6 +71,24 @@ class Exposure(_Strict):
         return self
 
 
+class Daylight(_Strict):
+    """Where the footage is filmed and which clips a plan uses (scenes/daylight.py)."""
+
+    latitude: float = Field(default=48.2082, ge=-66, le=66)  # no polar day / night
+    longitude: float = Field(default=16.3738, ge=-180, le=180)
+    timezone: str = Field(default="Europe/Vienna", min_length=1)
+    margin_minutes: float = Field(default=30.0, ge=0, le=180)
+    plan: Literal["day", "night"] = "day"  # a plan uses only clips of this time of day
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        try:
+            ZoneInfo(self.timezone)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown timezone {self.timezone!r}") from exc
+        return self
+
+
 class Faces(_Strict):
     min_confidence: float = Field(gt=0, lt=1)
     closeup_area: float = Field(gt=0, lt=1)
@@ -108,6 +127,7 @@ class ScenesSettings(_Strict):
     analysis: Analysis
     scoring: Scoring
     exposure: Exposure = Field(default_factory=Exposure)
+    daylight: Daylight = Field(default_factory=Daylight)
     faces: Faces
     variety: Variety
     crop: Crop

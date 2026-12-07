@@ -43,6 +43,12 @@ def _shot_plan_0_to_1(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "schema_version": 1}
 
 
+def _shot_plan_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 2 adds the time of day (plan and clips) and the exposure score; a version 1
+    plan recorded neither: they stay None."""
+    return {**data, "schema_version": 2}
+
+
 class UsableArea(Contract):
     """Fractions of the upright frame left out on each side (e.g. a dashboard at the bottom),
     from the first scenes.yaml usable_area rule whose pattern matches the file name."""
@@ -66,7 +72,7 @@ class PlanClip(Contract):
     """One source clip the planner looked at."""
 
     CONTRACT: ClassVar[str] = "plan_clip"
-    VERSION: ClassVar[int] = 1
+    VERSION: ClassVar[int] = 2
 
     path: str = Field(min_length=1)
     fingerprint: str = Field(min_length=1)  # clips.db fingerprint; render checks it
@@ -76,6 +82,8 @@ class PlanClip(Contract):
     usable_area: UsableArea
     unused_seconds: float = Field(ge=0)  # footage still unused after this plan (look-back)
     notes: tuple[str, ...] = ()  # e.g. "no usable-area rule", "1080p: 16:9 only"
+    # from the capture time and Vienna's sunrise / sunset (None: a version 1 plan)
+    time_of_day: Literal["day", "night", "unknown"] | None = None
 
     @model_validator(mode="after")
     def _upright(self) -> Self:
@@ -107,18 +115,19 @@ class ShotScores(Contract):
     total the selection ranks by."""
 
     CONTRACT: ClassVar[str] = "shot_scores"
-    VERSION: ClassVar[int] = 1
+    VERSION: ClassVar[int] = 2
 
     sharpness: float = Field(ge=0, le=1)
     brightness: float = Field(ge=0, le=1)
     motion: float = Field(ge=0, le=1)
     face_penalty: float = Field(ge=0, le=1)
+    exposure: float | None = Field(default=None, ge=0, le=1)  # None: a version 1 plan
     total: float
 
 
 class Shot(Contract):
     CONTRACT: ClassVar[str] = "shot"
-    VERSION: ClassVar[int] = 1
+    VERSION: ClassVar[int] = 2
 
     id: str = Field(pattern=SHOT_ID)
     clip: str = Field(min_length=1)  # a PlanClip.path
@@ -162,10 +171,10 @@ class ProfilePick(Contract):
 
 class ShotPlan(Contract):
     CONTRACT: ClassVar[str] = "shot_plan"
-    VERSION: ClassVar[int] = 1
-    UPGRADES = (_shot_plan_0_to_1,)
+    VERSION: ClassVar[int] = 2
+    UPGRADES = (_shot_plan_0_to_1, _shot_plan_1_to_2)
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2] = 2
     date: IsoDate  # the publication date
     created_at: str = Field(min_length=1)  # ISO 8601 with offset
     code: str = Field(min_length=1)  # git commit
@@ -176,6 +185,8 @@ class ShotPlan(Contract):
     shots: tuple[Shot, ...]
     profiles: dict[str, ProfilePick]
     warnings: tuple[str, ...] = ()  # e.g. "unused footage left: 4 plans (below 7)"
+    # every shot comes from clips of this time of day (None: a version 1 plan)
+    time_of_day: Literal["day", "night"] | None = None
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -189,6 +200,10 @@ class ShotPlan(Contract):
             clip = clips.get(shot.clip)
             if clip is None:
                 raise ValueError(f"shot {shot.id}: clip {shot.clip} is not in clips")
+            if self.time_of_day is not None and clip.time_of_day != self.time_of_day:
+                raise ValueError(
+                    f"shot {shot.id}: a {clip.time_of_day} clip in a {self.time_of_day} plan"
+                )
             if shot.end > clip.info.duration + 0.5 or shot.start >= clip.info.duration:
                 raise ValueError(f"shot {shot.id}: is not inside its clip")
             area = clip.usable_area.box(clip.upright_width, clip.upright_height)

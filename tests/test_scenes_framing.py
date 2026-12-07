@@ -33,7 +33,7 @@ def info(width: int = 3840, height: int = 2160, rotation: int = -180) -> MediaIn
     return MediaInfo(duration=60, width=width, height=height, fps=59.94, codec="hevc",
                      pix_fmt="yuv420p10le", bit_depth=10, color_transfer="bt709",
                      color_primaries="bt709", rotation=rotation, has_audio=True,
-                     creation_time="")  # fmt: skip
+                     creation_time="2026-11-12T10:00:00.000000Z")  # fmt: skip
 
 
 def candidate(energy: tuple[float, ...] = (), face_share: float = 0.0) -> Candidate:

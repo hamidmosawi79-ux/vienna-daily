@@ -27,6 +27,7 @@ import datetime as dt
 import hashlib
 import logging
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
@@ -90,6 +91,10 @@ def usable_clips(records: Sequence[ClipRecord]) -> tuple[list[ClipRecord], list[
 
 def summary(plan: ShotPlan) -> list[str]:
     lines = [f"Plan for {plan.date}: {len(plan.shots)} shots"]
+    if plan.time_of_day is not None:
+        tags = Counter(c.time_of_day for c in plan.clips)
+        counted = ", ".join(f"{n} {tag}" for tag, n in sorted(tags.items(), key=str))
+        lines.append(f"  time of day: {plan.time_of_day} only (clips: {counted})")
     for name, pick in plan.profiles.items():
         lines.append(f"  {name}: {len(pick.shots)} shots, {pick.seconds:.0f} s")
     vertical = {sid for p in plan.profiles.values() if p.vertical for sid in p.shots}

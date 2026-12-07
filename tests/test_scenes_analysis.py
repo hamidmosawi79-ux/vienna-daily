@@ -45,7 +45,7 @@ def clip_record(
     info = MediaInfo(duration=duration, width=3840, height=2160, fps=59.94, codec="hevc",
                      pix_fmt="yuv420p10le", bit_depth=10, color_transfer="bt709",
                      color_primaries="bt709", rotation=-180, has_audio=audio,
-                     creation_time="")  # fmt: skip
+                     creation_time="2026-11-12T10:00:00.000000Z")  # fmt: skip
     fields: dict[str, Any] = {
         "path": "D:/footage/DJI_20261112_0010.MP4", "name": "DJI_20261112_0010.MP4",
         "size": 1, "mtime_ns": 1, "fingerprint": "f" * 64, "status": "ok",
