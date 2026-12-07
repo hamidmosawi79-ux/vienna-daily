@@ -101,7 +101,7 @@ def test_reject_range_then_the_next_dry_run_leaves_it_out(
     ("argv", "message"),
     [
         (["--reject-range", "0010", "1", "2"], "--reject-range needs --reason"),
-        (["--date", "2026-12-10", "--reason", "x"], "--reject-range needs --reason"),
+        (["--date", "2026-12-10", "--reason", "x"], "--reason is only used with"),
         (["--reject-range", "0010", "a", "2", "--reason", "x"], "START and END are seconds"),
     ],
 )

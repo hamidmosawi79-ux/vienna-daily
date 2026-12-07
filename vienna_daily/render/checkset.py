@@ -252,9 +252,16 @@ def areas_at(
 
 def check_plan(store: Path, frames: Frames) -> ShotPlan:
     """The newest APPROVED plan that holds the shots of the check frames."""
-    wanted = {(f.shot, f.clip) for f in frames.frames if f.shot}
+    wanted = [f for f in frames.frames if f.shot]
     for item in reversed(stored_plans(store / "shot_plans")):
-        if item.approved and wanted <= {(shot.id, shot.clip) for shot in item.plan.shots}:
+        # superseded plans too (the labels may come from one); a replacement reuses shot ids
+        # on the same clips, so each frame's time must also lie inside its shot
+        spans = {(s.id, s.clip): (s.start, s.end) for s in item.plan.shots}
+        if item.was_approved and all(
+            (f.shot, f.clip) in spans
+            and spans[(f.shot, f.clip)][0] <= f.time <= spans[(f.shot, f.clip)][1]
+            for f in wanted
+        ):
             return item.plan
     raise CheckSetError("no APPROVED shot plan holds the shots of the check frames")
 

@@ -505,3 +505,147 @@ def test_people_close_to_the_camera_are_noted_and_excluded() -> None:
     assert not any(
         "0012" in s.clip and s.start < 150 for s in plan.shots
     )  # no shot from the half with the tall person
+
+
+# ---------------------------------------------------------------------------- superseding
+
+
+def test_a_superseded_plan_counts_until_its_replacement_is_approved(
+    tmp_path: Path, plan: ShotPlan
+) -> None:
+    old = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_plan(old, plan)
+    plan_module.decide(old, "approved", 30, AT)
+    # the guard: a second plan for the date is refused without an explicit supersede
+    with pytest.raises(PlanError, match="already approved"):
+        next_plan_path(tmp_path, stored_plans(tmp_path), DAY)
+    (approved,) = stored_plans(tmp_path)
+    new = next_plan_path(tmp_path, [approved], DAY, supersede=approved)
+    assert new.name == "shot-plan-2026-12-10-02.json"
+    write_plan(new, plan)  # the same shots: free for the replacement
+    record = plan_module.write_supersede(approved, new, AT, " person penalty, PR #49 ")
+    assert record.name == "shot-plan-2026-12-10-01.superseded-by-02.json"
+    first, second = stored_plans(tmp_path)
+    assert first.approved and first.replaced_by == {new.name} and not second.approved
+    assert used_spans([first, second], DAY, 30) != {}  # pending: the old plan still counts
+    # the normal approval: the replaced plan's shots do not block it
+    plan_module.decide(new, "approved", 30, AT)
+    first, second = stored_plans(tmp_path)
+    assert not first.approved and first.was_approved and first.superseded_by == new.name
+    assert second.approved and first.supersedes[0].reason == "person penalty, PR #49"
+    assert old.read_text(encoding="utf-8") == plan_text(plan)  # never changed
+    with pytest.raises(PlanError, match="already approved"):  # still one approved plan
+        next_plan_path(tmp_path, [first, second], DAY)
+
+
+def test_a_rejected_replacement_leaves_the_old_plan_approved(
+    tmp_path: Path, plan: ShotPlan
+) -> None:
+    old = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_plan(old, plan)
+    plan_module.decide(old, "approved", 30, AT)
+    (approved,) = stored_plans(tmp_path)
+    new = next_plan_path(tmp_path, [approved], DAY, supersede=approved)
+    write_plan(new, plan)
+    plan_module.write_supersede(approved, new, AT, "test")
+    with pytest.raises(PlanError, match="not decided yet"):  # one draft at a time
+        next_plan_path(tmp_path, stored_plans(tmp_path), DAY, supersede=approved)
+    plan_module.decide(new, "rejected", 30, AT)
+    first, second = stored_plans(tmp_path)
+    assert first.approved and first.superseded_by is None and not second.approved
+
+
+def test_only_an_approved_plan_of_the_date_is_superseded(tmp_path: Path, plan: ShotPlan) -> None:
+    draft = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_plan(draft, plan)
+    (stored,) = stored_plans(tmp_path)
+    with pytest.raises(PlanError, match="only an approved plan of the same date"):
+        next_plan_path(tmp_path, [stored], DAY, supersede=stored)
+    plan_module.decide(draft, "approved", 30, AT)
+    (approved,) = stored_plans(tmp_path)
+    with pytest.raises(PlanError, match="only an approved plan of the same date"):
+        next_plan_path(tmp_path, [approved], dt.date(2026, 12, 11), supersede=approved)
+    new = next_plan_path(tmp_path, [approved], DAY, supersede=approved)
+    write_plan(new, plan)
+    with pytest.raises(PlanError, match="needs a reason"):
+        plan_module.write_supersede(approved, new, AT, "  ")
+
+
+def test_a_supersede_record_must_match_both_plans(tmp_path: Path, plan: ShotPlan) -> None:
+    old = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_plan(old, plan)
+    plan_module.decide(old, "approved", 30, AT)
+    (approved,) = stored_plans(tmp_path)
+    new = next_plan_path(tmp_path, [approved], DAY, supersede=approved)
+    write_plan(new, plan)
+    record = plan_module.write_supersede(approved, new, AT, "test")
+    data = json.loads(record.read_text(encoding="utf-8"))
+    record.write_text(json.dumps({**data, "by_sha256": "0" * 64}), encoding="utf-8")
+    with pytest.raises(PlanError, match="does not belong to the plans"):
+        stored_plans(tmp_path)
+    record.write_text("{", encoding="utf-8")
+    with pytest.raises(PlanError, match="not a valid supersede record"):
+        stored_plans(tmp_path)
+    record.unlink()
+    (tmp_path / "shot-plan-x.superseded-by-02.json").write_text("{", encoding="utf-8")
+    assert len(stored_plans(tmp_path)) == 2  # not a record name: ignored
+
+
+def _supersede(tmp_path: Path, plan: ShotPlan, reason: str = "test") -> Path:
+    stored = stored_plans(tmp_path)
+    (current,) = [s for s in stored if s.approved]
+    new = next_plan_path(tmp_path, stored, DAY, supersede=current)
+    write_plan(new, plan)
+    plan_module.write_supersede(current, new, AT, reason)
+    return new
+
+
+def test_chains_and_retries_leave_exactly_one_counting_plan(tmp_path: Path, plan: ShotPlan) -> None:
+    first = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_plan(first, plan)
+    plan_module.decide(first, "approved", 30, AT)
+    second = _supersede(tmp_path, plan)
+    plan_module.decide(second, "rejected", 30, AT)  # a rejected replacement ...
+    third = _supersede(tmp_path, plan)  # ... then another one, approved
+    plan_module.decide(third, "approved", 30, AT)
+    fourth = _supersede(tmp_path, plan)  # a replacement of the replacement
+    plan_module.decide(fourth, "approved", 30, AT)
+    stored = stored_plans(tmp_path)
+    assert [s.path.name[-7:-5] for s in stored if s.approved] == ["04"]
+    assert {s.path.name[-7:-5]: s.superseded_by for s in stored} == {
+        "01": third.name, "02": None, "03": fourth.name, "04": None,
+    }  # fmt: skip
+
+
+def test_a_replacement_without_its_record_says_how_to_recover(
+    tmp_path: Path, plan: ShotPlan
+) -> None:
+    first = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_plan(first, plan)
+    plan_module.decide(first, "approved", 30, AT)
+    (approved,) = stored_plans(tmp_path)
+    orphan = next_plan_path(tmp_path, [approved], DAY, supersede=approved)
+    write_plan(orphan, plan)  # a crash before the record was written
+    with pytest.raises(PlanError, match="already approved"):
+        plan_module.decide(orphan, "approved", 30, AT)
+    with pytest.raises(PlanError, match="reject it, then run --supersede again"):
+        next_plan_path(tmp_path, stored_plans(tmp_path), DAY, supersede=approved)
+    plan_module.decide(orphan, "rejected", 30, AT)
+    assert _supersede(tmp_path, plan).name.endswith("-03.json")
+
+
+def test_a_reversed_or_self_record_is_refused(tmp_path: Path, plan: ShotPlan) -> None:
+    first = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_plan(first, plan)
+    plan_module.decide(first, "approved", 30, AT)
+    second = _supersede(tmp_path, plan)
+    record = tmp_path / "shot-plan-2026-12-10-01.superseded-by-02.json"
+    data = json.loads(record.read_text(encoding="utf-8"))
+    record.unlink()
+    sha = {p.name: file_sha256(p) for p in (first, second)}
+    backwards = tmp_path / "shot-plan-2026-12-10-02.superseded-by-01.json"
+    swapped = {"plan": second.name, "by": first.name, "plan_sha256": sha[second.name],
+               "by_sha256": sha[first.name]}  # fmt: skip
+    backwards.write_text(json.dumps({**data, **swapped}), encoding="utf-8")
+    with pytest.raises(PlanError, match="does not belong to the plans"):
+        stored_plans(tmp_path)
