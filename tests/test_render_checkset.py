@@ -81,23 +81,36 @@ def test_recall_counts_hidden_counted_labels_of_a_kind() -> None:
     assert recall(outcomes, "plate", 0.9) == (1, 1)
 
 
-def test_load_needs_frames_and_a_label_entry_for_each(tmp_path: Path) -> None:
+def test_labels_are_stored_create_only_and_the_newest_is_used(tmp_path: Path) -> None:
+    store, work = tmp_path / "store", tmp_path / "work"
     with pytest.raises(CheckSetError, match=r"check frames .* is missing"):
-        load(tmp_path)
+        load(work, store)
     _, frame = a_clip(tmp_path)
-    (tmp_path / "frames.json").write_text(Frames(frames=(frame,)).model_dump_json(), "utf-8")
-    (tmp_path / "labels.json").write_text("{", encoding="utf-8")
+    frames = Frames(frames=(frame,))
+    work.mkdir()
+    (work / "frames.json").write_text(frames.model_dump_json(), "utf-8")
+    with pytest.raises(CheckSetError, match="store them with 'labels' first"):
+        load(work, store)
+    draft = tmp_path / "draft.json"
+    draft.write_text("{", encoding="utf-8")
     with pytest.raises(CheckSetError, match="cannot be read"):
-        load(tmp_path)
-    (tmp_path / "labels.json").write_text('{"labels": {"f001": [{"kind": "x"}]}}', "utf-8")
+        checkset.store_labels(store, frames, draft)
+    draft.write_text('{"labels": {"f001": []}}', "utf-8")  # blind must be stated
     with pytest.raises(CheckSetError, match="cannot be read"):
-        load(tmp_path)
-    (tmp_path / "labels.json").write_text(Labels(labels={}).model_dump_json(), "utf-8")
+        checkset.store_labels(store, frames, draft)
+    draft.write_text(Labels(blind=True, labels={"f009": ()}).model_dump_json(), "utf-8")
+    with pytest.raises(CheckSetError, match="frames that do not exist: f009"):
+        checkset.store_labels(store, frames, draft)
+    draft.write_text(Labels(blind=True, labels={}).model_dump_json(), "utf-8")
+    first = checkset.store_labels(store, frames, draft)
+    assert first.name == "labels-01.json"
     with pytest.raises(CheckSetError, match="frames without labels: f001"):
-        load(tmp_path)
-    (tmp_path / "labels.json").write_text(Labels(labels={"f001": ()}).model_dump_json(), "utf-8")
-    frames, labels = load(tmp_path)
-    assert frames.frames[0].id == "f001" and labels.labels["f001"] == ()
+        load(work, store)
+    draft.write_text(Labels(blind=True, labels={"f001": ()}).model_dump_json(), "utf-8")
+    second = checkset.store_labels(store, frames, draft)
+    assert second.name == "labels-02.json" and first.read_text("utf-8") != second.read_text("utf-8")
+    loaded, labels = load(work, store)
+    assert loaded.frames[0].id == "f001" and labels.labels["f001"] == () and labels.blind
 
 
 def test_a_check_clip_must_be_there_and_unchanged(tmp_path: Path) -> None:
@@ -203,16 +216,27 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     face = Label(kind="face", box=(105, 105, 30, 30))
     plate = Label(kind="plate", box=(2000, 1500, 80, 20))
     labels: dict[str, tuple[Label, ...]] = {f.id: (face,) for f in frames.frames}
-    (cli.folder / "labels.json").write_text(Labels(labels=labels).model_dump_json(), "utf-8")
+    draft = cli.folder / "draft.json"
+    draft.write_text(Labels(blind=False, labels=labels).model_dump_json(), "utf-8")
+    assert checkset.main(["labels", "--file", str(draft)]) == 0
+    assert "labels-01.json" in capsys.readouterr().out
     assert checkset.main(["measure"]) == 1  # faces pass, but no plate labels at all
     out = capsys.readouterr().out
     assert "face: " in out and "100.0%" in out and "plate: 0/0" in out
+    assert "labelled NOT blind, min_cover 0.95" in out
     labels = {f.id: (face, plate) for f in frames.frames}
-    (cli.folder / "labels.json").write_text(Labels(labels=labels).model_dump_json(), "utf-8")
+    draft.write_text(Labels(blind=True, labels=labels).model_dump_json(), "utf-8")
+    assert checkset.main(["labels", "--file", str(draft)]) == 0
+    cli.fake.boxes = [FACE, Box("plate", 2010, 1500, 80, 20, 0.9)]  # a plate shifted 10 px ...
+    assert checkset.main(["measure"]) == 0  # ... still fully covered after the margin
+    cli.fake.boxes = [FACE]  # the plate is missed: listed with its covered share
+    assert checkset.main(["measure", "--every", "2"]) == 1
+    assert "MISS f001 plate" in capsys.readouterr().out
     cli.fake.boxes = [FACE, Box("plate", 2000, 1500, 80, 20, 0.9)]
     assert checkset.main(["measure", "--every", "2"]) == 0
     result = json.loads((cli.folder / "result-every2.json").read_text("utf-8"))
     assert result["plate"]["recall"] == 1.0 and result["misses"] == []
+    assert result["labelled"] == "blind" and result["min_cover"] == 0.95
     assert list(cli.folder.glob("overview-every2-*.png"))
     (cli.folder / "frames" / "f001.jpg").unlink()
     assert checkset.main(["measure"]) == 1

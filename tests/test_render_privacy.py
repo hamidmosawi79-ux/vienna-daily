@@ -47,6 +47,7 @@ def test_the_shipped_settings_load() -> None:
         ({"fallback__plate_zone": [0.5, 0.0, 0.4, 1.0]}, "plate_zone must be"),
         ({"blur__blocks_across": 20}, "blocks_across"),
         ({"detection__every_nth_frame": 3}, "every_nth_frame"),
+        ({"check__min_cover": 0.9}, "min_cover"),
     ],
 )
 def test_invalid_settings_are_refused(changes: dict[str, Any], problem: str) -> None:

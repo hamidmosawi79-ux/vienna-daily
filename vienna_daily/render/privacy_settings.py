@@ -68,7 +68,7 @@ class Blur(_Strict):
 
 class Check(_Strict):
     min_recall: float = Field(gt=0, le=1)
-    min_cover: float = Field(gt=0, le=1)
+    min_cover: float = Field(ge=0.95, le=1)  # lead rule: hidden means fully covered
 
 
 class PrivacySettings(_Strict):

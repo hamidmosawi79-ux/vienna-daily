@@ -6,7 +6,10 @@ data/work/privacy_check and never go into git.
   python -m vienna_daily.render.checkset pick --date 2026-12-07 [--extra 22]
       picks frames: two from every shot of the approved plan of that date, plus the busiest of
       random frames from other clips; writes frames.json and a JPG per frame.
-  (labels.json is written by hand: every face and plate per frame, see Labels.)
+  python -m vienna_daily.render.checkset labels --file DRAFT.json
+      stores hand-made labels (blind: written from the raw frames before any detection is
+      seen) as data/store/privacy_check/labels-NN.json, create-only and backed up with the
+      store; the newest version is used.
   python -m vienna_daily.render.checkset measure [--every 1|2]
       detects every frame again from the source (with its neighbours for --every 2), measures
       recall of faces and readable plates, writes result-every<N>.json and overview sheets
@@ -39,7 +42,7 @@ from vienna_daily.render.detectors import Box, DetectorError, Detectors, version
 from vienna_daily.render.masks import Rect, cover, frame_areas, hold
 from vienna_daily.render.privacy_settings import PrivacySettings, load_privacy_settings
 from vienna_daily.scenes.analysis import AnalysisError, Tools
-from vienna_daily.scenes.plan import PlanError, stored_plans
+from vienna_daily.scenes.plan import PlanError, stored_plans, write_create_only
 from vienna_daily.scenes.sheet import grab_frame, write_png
 
 FOLDER = "privacy_check"
@@ -88,7 +91,31 @@ class Labels(_Strict):
     counts). A frame with nothing to label has an empty list: every frame needs an entry."""
 
     version: Literal[1] = 1
+    blind: bool  # written from the raw frames before any detection output was seen
+    note: str = ""
     labels: dict[str, tuple[Label, ...]]
+
+
+LABELS = "labels-*.json"
+
+
+def labels_path(store: Path) -> Path | None:
+    """The newest stored labels file (labels-01.json, labels-02.json, ...), or None."""
+    found = sorted((store / FOLDER).glob(LABELS))
+    return found[-1] if found else None
+
+
+def store_labels(store: Path, frames: Frames, draft: Path) -> Path:
+    """Check a draft against the frames and store it as the next version (create-only)."""
+    labels = _read(draft, Labels, "labels draft")
+    unknown = sorted(set(labels.labels) - {f.id for f in frames.frames})
+    if unknown:
+        raise CheckSetError(f"labels for frames that do not exist: {', '.join(unknown)}")
+    newest = labels_path(store)
+    number = int(newest.stem.split("-")[1]) + 1 if newest else 1
+    path = store / FOLDER / f"labels-{number:02d}.json"
+    write_create_only(path, labels.model_dump_json(indent=2))
+    return path
 
 
 @dataclass(frozen=True)
@@ -123,9 +150,12 @@ def _read(path: Path, model: type[BaseModel], what: str) -> Any:
         raise CheckSetError(f"{what} {path} cannot be read: {detail}") from exc
 
 
-def load(folder: Path) -> tuple[Frames, Labels]:
+def load(folder: Path, store: Path) -> tuple[Frames, Labels]:
     frames = _read(folder / "frames.json", Frames, "check frames")
-    labels = _read(folder / "labels.json", Labels, "labels")
+    path = labels_path(store)
+    if path is None:
+        raise CheckSetError(f"no labels in {store / FOLDER}: store them with 'labels' first")
+    labels = _read(path, Labels, "labels")
     missing = [f.id for f in frames.frames if f.id not in labels.labels]
     if missing:
         raise CheckSetError(f"frames without labels: {', '.join(missing)} (label them first)")
@@ -217,7 +247,10 @@ def tile(
         colour = (GREEN if o.label.kind == "face" else RED) if o.counted else YELLOW
         cv2.rectangle(small, (int(x), int(y)), (int(x + w) + 1, int(y + h) + 1), colour, 2)
         if o.counted and not o.hidden(s.check.min_cover):
-            cv2.circle(small, (int(x + w / 2), int(y + h / 2)), int(max(w, h)) + 12, MAGENTA, 3)
+            centre = (int(x + w / 2), int(y + h / 2))
+            cv2.circle(small, centre, int(max(w, h)) + 12, MAGENTA, 3)
+            cv2.putText(small, f"MISS {o.share:.0%}", (centre[0] + 14, centre[1] - 14),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, MAGENTA, 2, cv2.LINE_AA)  # fmt: skip
     text = f"{frame.id} {Path(frame.clip).stem} {frame.time:.2f}s {frame.shot or 'extra'}"
     cv2.rectangle(small, (0, 0), (TILE[0], 26), (0, 0, 0), -1)
     cv2.putText(
@@ -268,6 +301,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--date", required=True, help="the approved plan's date")
     p.add_argument("--extra", type=int, default=22, help="busy frames from other clips")
     p.add_argument("--seed", type=int, default=7)
+    lab = sub.add_parser("labels", help="store a hand-made labels draft (create-only)")
+    lab.add_argument("--file", type=Path, required=True)
     m = sub.add_parser("measure", help="recall of faces and readable plates")
     m.add_argument("--every", type=int, choices=(1, 2), default=1)
     args = parser.parse_args(argv)
@@ -276,11 +311,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         paths = build_paths(config, create=False)
         folder = paths.work_dir / FOLDER
         settings = load_privacy_settings()
+        if args.command == "labels":
+            frames = _read(folder / "frames.json", Frames, "check frames")
+            print(f"STORED {store_labels(paths.store_dir, frames, args.file)}")
+            return 0
         tools = Tools.find()
         detectors = Detectors(settings.detection)
         if args.command == "pick":
             return _pick(args, paths.store_dir, folder, detectors, tools)
-        return _measure(args.every, folder, settings, detectors, tools)
+        return _measure(args.every, folder, paths.store_dir, settings, detectors, tools)
     except (ConfigError, CheckSetError, DetectorError, AnalysisError, PlanError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -329,9 +368,9 @@ def _pick(
 
 
 def _measure(
-    every: int, folder: Path, s: PrivacySettings, detectors: Detectors, tools: Tools
+    every: int, folder: Path, store: Path, s: PrivacySettings, detectors: Detectors, tools: Tools
 ) -> int:
-    frames, labels = load(folder)
+    frames, labels = load(folder, store)
     outcomes, areas = measure(frames, labels, detectors, tools, every, s)
     tiles = []
     for frame in frames.frames:
@@ -348,6 +387,10 @@ def _measure(
         "versions": versions(),
         "settings": s.model_dump(mode="json"),
         "frames": len(frames.frames),
+        "labels": str(labels_path(store)),
+        "labelled": "blind" if labels.blind else "NOT blind",
+        "label_note": labels.note,
+        "min_cover": s.check.min_cover,
     }
     ok = True
     for kind in ("face", "plate"):
@@ -365,7 +408,10 @@ def _measure(
     (folder / f"result-every{every}.json").write_text(
         json.dumps(result, indent=2), encoding="utf-8"
     )
-    print(f"{'PASS' if ok else 'FAIL'}: overview sheets in {folder}")
+    for miss in result["misses"]:
+        print(f"MISS {miss['frame']} {miss['kind']} {miss['box']} covered {miss['share']:.0%}")
+    print(f"{'PASS' if ok else 'FAIL'}: labelled {result['labelled']}, min_cover "
+          f"{s.check.min_cover}; overview sheets in {folder}")  # fmt: skip
     return 0 if ok else 1
 
 

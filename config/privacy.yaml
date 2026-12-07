@@ -33,4 +33,4 @@ blur:
 
 check:                        # the labelled check set in data/work/privacy_check (never in git)
   min_recall: 0.95            # faces and readable plates, each
-  min_cover: 0.9              # a labelled box counts as hidden when this share of it is pixelated
+  min_cover: 0.95             # hidden = fully covered: at least this share of the box (>= 0.95)

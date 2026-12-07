@@ -34,7 +34,7 @@ from vienna_daily.core.safe_files import (
     sha256,
 )
 
-FOLDERS = ("runs", "content", "shot_plans", "shot_rejects")
+FOLDERS = ("runs", "content", "shot_plans", "shot_rejects", "privacy_check")
 LABEL = "store-files"
 
 
