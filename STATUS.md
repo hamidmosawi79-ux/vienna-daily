@@ -311,4 +311,7 @@ their own git worktree and log the commit SHA.
   sheet. Occlusion check: none for now (decided 2026-12-07); the lead's review of the
   sheet is the check. Known: the car's right A-pillar shows on the 20261130 clips (e.g. s016,
   0001 ~253-261 s), and wipers will show on rainy days. Usable area: largest measured band per
-  session, rounded up (20261130 0.22, 20261201 0.28).
+  session, rounded up (20261130 0.22, 20261201 0.28). The lead rejects single ranges with
+  `scenes --reject-range CLIP START END --reason TEXT` (data/store/shot_rejects/, create-only,
+  in the store-files backup; never picked again). Near-duplicates (a car at a red light) are
+  skipped by look hash (`similar.min_look_distance` 0.15).

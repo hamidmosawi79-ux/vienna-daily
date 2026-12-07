@@ -619,3 +619,28 @@ def test_candidates_carry_the_sun_share_and_it_counts_against_the_total() -> Non
     assert only.total(weights) == pytest.approx(clean.total(weights) - 2 * 0.5 / 3, abs=1e-4)
     with pytest.raises(ValueError, match="sun must have one entry per sample"):
         measures([(0.0, 1, 0.5, 0, 0)], sun=[])
+
+
+# ----------------------------------------------------------------------------------- looks
+
+
+def test_look_hash_and_distance() -> None:
+    frame = np.tile(np.linspace(16, 235, 160, dtype=np.float32), (90, 1)).astype(np.uint8)
+    same = analysis.look_hash(frame)
+    assert len(same) == 64 and analysis.look_distance(same, analysis.look_hash(frame)) == 0.0
+    noisy = np.random.default_rng(7).integers(16, 236, (90, 160)).astype(np.uint8)
+    far = analysis.look_distance(same, analysis.look_hash(noisy))
+    assert 0.3 < far < 0.7
+    assert analysis.look_distance("0" * 64, "f" * 64) == 1.0
+
+
+def test_measure_and_candidates_carry_the_looks() -> None:
+    planes = [sky(), sky((120, 500))]
+    found = measure([p.copy() for p in planes], fps=2, luma=planes, levels=analysis.Levels.of("tv"))
+    assert found.looks == [analysis.look_hash(p) for p in planes]
+    samples = [(t / 2, 400.0, 0.45, 0.0, 0.03) for t in range(12)]
+    looks = [f"{i:064x}" for i in range(12)]
+    (only,) = candidates(measures(samples, duration=6.0, looks=looks), ANALYSIS)
+    assert only.looks == (looks[0], looks[6], looks[11])
+    with pytest.raises(ValueError, match="looks must have one entry per sample"):
+        measures([(0.0, 1, 0.5, 0, 0)], looks=[])

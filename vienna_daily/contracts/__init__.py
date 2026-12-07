@@ -34,6 +34,7 @@ from vienna_daily.contracts.scenes import (
     Shot,
     ShotPlan,
     ShotPlanDecision,
+    ShotReject,
     ShotScores,
     UsableArea,
 )
@@ -59,6 +60,7 @@ CONTRACTS: tuple[type[Contract], ...] = (
     Shot,
     ShotPlan,
     ShotPlanDecision,
+    ShotReject,
     ShotScores,
     SourceRef,
     StoredFact,
@@ -90,6 +92,7 @@ __all__ = [
     "Shot",
     "ShotPlan",
     "ShotPlanDecision",
+    "ShotReject",
     "ShotScores",
     "SourceRef",
     "StoredFact",

@@ -1,12 +1,13 @@
 """Back up and restore the plain files of data/store: the run manifests (runs/), the fact
-files (content/) and the shot plans with their decisions (shot_plans/). Databases are not
+files (content/), the shot plans with their decisions (shot_plans/) and the lead's
+rejected clip ranges (shot_rejects/). Databases are not
 included: they have their own backup and restore (migration backups, devtools/restore_db).
 
     .venv\\Scripts\\python.exe -m vienna_daily.devtools.store_files backup
     .venv\\Scripts\\python.exe -m vienna_daily.devtools.store_files restore BACKUP DEST
 
-backup copies every file under <store_dir>/runs, <store_dir>/content and
-<store_dir>/shot_plans to
+backup copies every file under <store_dir>/runs, <store_dir>/content,
+<store_dir>/shot_plans and <store_dir>/shot_rejects to
 <paths.backup_dir>/store-files-<timestamp>/ (verified copies, SHA256SUMS; core/safe_files).
 
 restore checks BACKUP against its SHA256SUMS, then copies each file into DEST (e.g. a new
@@ -33,7 +34,7 @@ from vienna_daily.core.safe_files import (
     sha256,
 )
 
-FOLDERS = ("runs", "content", "shot_plans")
+FOLDERS = ("runs", "content", "shot_plans", "shot_rejects")
 LABEL = "store-files"
 
 
@@ -127,7 +128,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m vienna_daily.devtools.store_files",
         description="Back up or restore the plain files of data/store "
-        "(runs/, content/, shot_plans/).",
+        "(runs/, content/, shot_plans/, shot_rejects/).",
     )
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("backup", help="verified backup to paths.backup_dir")

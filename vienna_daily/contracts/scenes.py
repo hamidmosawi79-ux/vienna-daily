@@ -257,6 +257,28 @@ class ShotPlanDecision(Contract):
     note: str = ""
 
 
+class ShotReject(Contract):
+    """The lead's rejection of a time range of one clip (create-only, data/store/shot_rejects/):
+    no plan ever picks a shot that overlaps it. Matched by the clip's fingerprint (a renamed or
+    moved file keeps it); `clip` is the file name, for people."""
+
+    CONTRACT: ClassVar[str] = "shot_reject"
+    VERSION: ClassVar[int] = 1
+
+    clip: str = Field(min_length=1)
+    fingerprint: str = Field(min_length=1)
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+    reason: str = Field(min_length=1)
+    created_at: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _a_range(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError(f"end {self.end} must be after start {self.start}")
+        return self
+
+
 def _check_crop(name: str, pick: ProfilePick, shot: Shot) -> None:
     """The crop this profile uses has its aspect ratio and the stated upscale."""
     crop = shot.crop_9x16 if pick.vertical else shot.crop_16x9
