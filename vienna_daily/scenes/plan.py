@@ -318,18 +318,18 @@ def build_plan(
                         candidate, framing, candidate.total(settings.scoring, framing.face_penalty)
                     )
                 )
+        refused = (rejected or {}).get(clip.fingerprint, ())
+        if refused:  # before the unused seconds: rejected footage is not footage left
+            hit = [o for o in framed if any(overlaps(o.span, (r.start, r.end)) for r in refused)]
+            ranges = ", ".join(describe(refused))
+            notes[clip.path].append(REJECT_NOTE.format(ranges=ranges, n=len(hit), of=len(found)))
+            framed = [o for o in framed if o not in hit]
         usable_spans[clip.path] = [o.span for o in framed]
         if not framed:
             notes[clip.path].append(NO_SHOTS)
         elif all(o.framing.crop_9x16 is None for o in framed):
             notes[clip.path].append(ONLY_16X9.format(limit=limit))
         history = used.get(clip.fingerprint, ())
-        refused = (rejected or {}).get(clip.fingerprint, ())
-        if refused:
-            hit = [o for o in framed if any(overlaps(o.span, (r.start, r.end)) for r in refused)]
-            ranges = ", ".join(describe(refused))
-            notes[clip.path].append(REJECT_NOTE.format(ranges=ranges, n=len(hit), of=len(found)))
-            framed = [o for o in framed if o not in hit]
         options += [o for o in framed if not any(overlaps(o.span, h) for h in history)]
 
     if clips and wanted not in tags.values():
@@ -531,10 +531,13 @@ def decide(
     look_back_days: int,
     decided_at: str,
     note: str = "",
+    rejected: Mapping[str, Sequence[Rejected]] | None = None,
 ) -> Path:
     """Write the decision on the plan at `path` (create-only, naming the plan's SHA-256 as it
     is now). Approving re-checks every shot against all approved plans in the look-back,
-    both directions in time, and refuses on any overlap: the draft must be made again."""
+    both directions in time, and refuses on any overlap: the draft must be made again. It
+    also refuses a plan with a shot in a range the lead rejected (`rejected`, per clip
+    fingerprint) after the draft was made."""
     stored = stored_plans(path.parent)
     mine = next((s for s in stored if s.path == path), None)
     if mine is None:
@@ -546,10 +549,18 @@ def decide(
         if same_day:
             raise PlanError(f"{same_day[0].path.name} is already approved for {mine.plan.date}")
         found = conflicts(mine.plan, stored, look_back_days)
+        prints = _fingerprints(mine.plan)
+        found += [
+            f"{shot.id} {Path(shot.clip).name} {shot.start:g}-{shot.end:g} s: lead rejected "
+            f"{r.start:g}-{r.end:g} s ({r.reason})"
+            for shot in mine.plan.shots
+            for r in (rejected or {}).get(prints[shot.clip], ())
+            if overlaps((shot.start, shot.end), (r.start, r.end))
+        ]
         if found:
             raise PlanError(
-                f"{path.name} reuses shots of approved plans (make the plan again):\n  "
-                + "\n  ".join(found)
+                f"{path.name} reuses shots of approved plans or rejected ranges "
+                "(make the plan again):\n  " + "\n  ".join(found)
             )
     record = ShotPlanDecision(
         date=mine.plan.date,

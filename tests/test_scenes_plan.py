@@ -456,3 +456,30 @@ def test_near_duplicates_are_skipped_and_counted() -> None:
     off = SETTINGS.model_copy(update={"similar": Similar(min_look_distance=0)})
     assert sum(s.clip.endswith("0010.MP4") for s in make(CLIPS, settings=off,
                measures_for=same_look).shots) > 1  # fmt: skip
+
+
+def test_a_draft_with_a_shot_in_a_range_rejected_later_is_not_approved(
+    tmp_path: Path, plan: ShotPlan
+) -> None:
+    draft = tmp_path / "shot-plan-2026-12-10-01.json"
+    write_plan(draft, plan)
+    shot = plan.shots[0]
+    (clip_of_shot,) = [c for c in plan.clips if c.path == shot.clip]
+    rejected = {clip_of_shot.fingerprint: [Rejected(shot.start + 1, shot.start + 2, "wiper")]}
+    with pytest.raises(PlanError, match=r"rejected ranges") as refused:
+        plan_module.decide(draft, "approved", 30, AT, rejected=rejected)
+    assert f"{shot.id} " in str(refused.value) and "lead rejected" in str(refused.value)
+    assert not decision_path(draft).exists()
+    elsewhere = {"0" * 64: [Rejected(0, 9999, "a clip this plan does not use")]}
+    plan_module.decide(draft, "approved", 30, AT, rejected=elsewhere)
+    assert decision_path(draft).exists()
+
+
+def test_rejected_footage_is_not_counted_as_footage_left() -> None:
+    target = CLIPS[0]
+    plain = make(CLIPS)
+    rejected = {target.fingerprint: [Rejected(0.0, 300.0, "all of it")]}
+    plan = build_plan(DAY, CLIPS, fake_measures, SETTINGS, PROFILES, {}, META, rejected)
+    left = {c.path: c.unused_seconds for c in plan.clips}
+    assert left[target.path] == 0.0
+    assert {c.path: c.unused_seconds for c in plain.clips}[target.path] > 0

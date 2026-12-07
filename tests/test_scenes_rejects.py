@@ -24,15 +24,19 @@ def test_a_clip_is_found_by_name_or_a_unique_part() -> None:
         find_clip(CLIPS, "DJI_2026")
     with pytest.raises(PlanError, match=r"matches: none"):
         find_clip(CLIPS, "9999")
+    twin = CLIPS[1].model_copy(update={"path": "E:/b/DJI_20261112_0011.MP4", "fingerprint": "f"})
+    with pytest.raises(PlanError, match="exactly one clip"):  # the same name on two cards
+        find_clip([*CLIPS, twin], "DJI_20261112_0011.MP4")
+    gone = twin.model_copy(update={"status": "missing"})
+    assert find_clip([*CLIPS, gone], "DJI_20261112_0011.MP4") is CLIPS[1]  # usable clips only
 
 
 def test_rejections_are_create_only_and_read_back(tmp_path: Path) -> None:
     folder = tmp_path / "shot_rejects"
     assert load_rejects(folder) == {}
     path = write_reject(folder, CLIPS[0], 232, 260, " A-pillar ", NOW)
-    assert (
-        path.name == file_name(CLIPS[0].name, 232, 260) == "reject-DJI_20261112_0010-232-260.json"
-    )
+    assert path.name == file_name(CLIPS[0], 232, 260)
+    assert path.name == f"reject-DJI_20261112_0010-{CLIPS[0].fingerprint[:8]}-232-260.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["reason"] == "A-pillar" and (data["start"], data["end"]) == (232, 260)
     assert data["fingerprint"] == CLIPS[0].fingerprint
@@ -50,6 +54,8 @@ def test_rejections_are_create_only_and_read_back(tmp_path: Path) -> None:
         (30, 20, "x", "must be after start"),
         (1, 2, "  ", "not a valid rejection"),
         (400, 410, "x", "is only 300.0 s long"),
+        (290, 302, "x", "is only 300.0 s long"),
+        (1, float("inf"), "x", "not a valid rejection"),
     ],
 )
 def test_bad_rejections_are_refused(tmp_path: Path, start: float, end: float, reason: str,
@@ -57,6 +63,12 @@ def test_bad_rejections_are_refused(tmp_path: Path, start: float, end: float, re
     with pytest.raises(PlanError, match=message):
         write_reject(tmp_path, CLIPS[0], start, end, reason, NOW)
     assert not list(tmp_path.iterdir())
+
+
+def test_any_other_file_in_the_folder_stops_the_run(tmp_path: Path) -> None:
+    (tmp_path / "renamed-by-hand.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(PlanError, match="is not a rejection file"):
+        load_rejects(tmp_path)
 
 
 def test_an_unreadable_rejection_stops_the_run(tmp_path: Path) -> None:
@@ -74,7 +86,8 @@ def test_reject_range_then_the_next_dry_run_leaves_it_out(
     assert cli.main(argv) == 0
     out = capsys.readouterr().out
     assert "DJI_20261112_0010.MP4: rejected 0-150 s (A-pillar): " in out
-    assert (project.store_dir / "shot_rejects" / "reject-DJI_20261112_0010-0-150.json").is_file()
+    (stored,) = (project.store_dir / "shot_rejects").iterdir()
+    assert stored.name == file_name(CLIPS[0], 0, 150)
     assert cli.main(argv) == 1 and "already exists" in capsys.readouterr().err
     assert cli.main(["--date", "2026-12-10", "--dry-run"]) == 0
     out = capsys.readouterr().out

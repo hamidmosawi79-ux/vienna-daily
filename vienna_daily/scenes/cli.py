@@ -219,8 +219,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             name = args.approve or args.reject
             decision: Literal["approved", "rejected"] = "approved" if args.approve else "rejected"
             with JobLock(lock, f"scenes --{decision[:-1]} {Path(name).name}"):
+                rejected = load_rejects(paths.store_dir / REJECTS)
                 target = decide(_stored(folder, name).path, decision, settings.look_back_days,
-                                _now(config), args.note)  # fmt: skip
+                                _now(config), args.note, rejected)  # fmt: skip
             print(f"{Path(name).name}: {decision} ({target.name})")
             log.info("scenes: %s %s", decision, Path(name).name)
             return 0
