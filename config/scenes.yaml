@@ -19,6 +19,7 @@ scoring:                   # weights of the parts of a shot's total score
   face_penalty: 2.0
   exposure: 2.0            # strong: crushed shadows / blown highlights (see exposure)
   sun_penalty: 2.0         # minus this x the share of samples with the sun in frame (see sun)
+  person_penalty: 2.0      # minus this x the person penalty (see people)
   # The total = the weighted mean above (minus the face penalty), mapped through these
   # [raw, total] anchors (and 0->0, 1->1): calibrated on the 2026-11/12 day footage so a
   # day spans about 0.3 (10th pct) / 0.6 (median) / 0.9 (90th pct). Never reorders shots.
@@ -57,6 +58,11 @@ faces:                     # YuNet (assets/models), on the usable area of sample
   min_confidence: 0.6
   closeup_area: 0.02       # a face box above this share of the usable area: penalty
   exclude_area: 0.08       # above this: the shot is not used at all
+
+people:                    # YOLOX-s on the usable area of sampled frames (privacy, Stage 7b)
+  min_confidence: 0.5
+  close_px: 360             # the tallest person this tall in the output (px): a penalty ...
+  exclude_px: 720           # ... rising to this height: the shot is not used at all
 
 variety:
   max_same_clip_in_a_row: 2   # at most this many consecutive shots from one clip

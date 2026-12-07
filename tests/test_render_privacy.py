@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import cv2
@@ -14,6 +15,7 @@ from vienna_daily.render.detectors import (
     Box,
     DetectorError,
     Detectors,
+    PersonDetector,
     check_model,
     lpd_priors,
 )
@@ -320,3 +322,27 @@ def test_cover_is_the_hidden_share() -> None:
 
 def test_settings_type_is_exported() -> None:
     assert isinstance(S, PrivacySettings)
+
+
+def test_the_person_detector_finds_no_one_in_an_empty_frame() -> None:
+    assert PersonDetector(0.5).people(np.zeros((540, 960, 3), np.uint8)) == []
+
+
+def test_the_person_detector_reports_load_and_frame_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    detector = PersonDetector(0.5)
+
+    def failing() -> Any:
+        raise cv2.error("forward failed")
+
+    monkeypatch.setattr(
+        detector, "_net", SimpleNamespace(setInput=lambda blob: None, forward=failing)
+    )
+    with pytest.raises(DetectorError, match="person detection failed"):
+        detector.people(np.zeros((64, 64, 3), np.uint8))
+
+    def broken(path: str) -> Any:
+        raise cv2.error("bad onnx")
+
+    monkeypatch.setattr(cv2.dnn, "readNet", broken)
+    with pytest.raises(DetectorError, match="person model cannot be loaded"):
+        PersonDetector(0.5)

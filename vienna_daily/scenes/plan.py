@@ -58,7 +58,7 @@ from vienna_daily.contracts.scenes import (
 )
 from vienna_daily.scenes.analysis import Candidate, ClipMeasures, candidates, look_distance
 from vienna_daily.scenes.daylight import TimeOfDay, time_of_day
-from vienna_daily.scenes.framing import Framing, frame, upright_size
+from vienna_daily.scenes.framing import EXCLUDED_PERSON, Framing, frame, upright_size
 from vienna_daily.scenes.settings import NO_RULE, ScenesSettings
 
 PLAN_FILE = re.compile(r"^shot-plan-(\d{4}-\d{2}-\d{2})-(\d{2})\.json$")
@@ -67,6 +67,7 @@ NO_SHOTS = "no usable shots"
 OTHER_TIME = "{tag} clip: not used in a {plan} plan"
 EXPOSURE_NOTE = "exposure: {n} of {of} excluded"
 SUN_NOTE = "sun: {n} of {of} excluded"
+PEOPLE_NOTE = "people close to the camera: {n} of {of} excluded, {p} penalised"
 REJECT_NOTE = "lead rejected {ranges}: {n} of {of} excluded"
 SIMILAR_NOTE = "near-duplicate: {n} skipped"
 
@@ -293,6 +294,7 @@ def build_plan(
             usable_spans[clip.path] = []
             continue
         framed = []
+        close_out = close_pen = 0
         found = candidates(measures_for(clip), settings.analysis, settings.exposure)
         exposed = sum(c.overexposed for c in found)
         if exposed:
@@ -311,13 +313,24 @@ def build_plan(
                 settings.crop,
                 (wide.width, wide.height),
                 (tall.width, tall.height),
+                settings.people,
             )
+            if framing.excluded == EXCLUDED_PERSON:
+                close_out += 1
+            elif framing.person_penalty > 0:
+                close_pen += 1
             if not framing.excluded:
                 framed.append(
                     Option(
-                        candidate, framing, candidate.total(settings.scoring, framing.face_penalty)
+                        candidate,
+                        framing,
+                        candidate.total(
+                            settings.scoring, framing.face_penalty, framing.person_penalty
+                        ),
                     )
                 )
+        if close_out or close_pen:
+            notes[clip.path].append(PEOPLE_NOTE.format(n=close_out, of=len(found), p=close_pen))
         refused = (rejected or {}).get(clip.fingerprint, ())
         if refused:  # before the unused seconds: rejected footage is not footage left
             hit = [o for o in framed if any(overlaps(o.span, (r.start, r.end)) for r in refused)]

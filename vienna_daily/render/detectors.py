@@ -150,6 +150,54 @@ def _input_size(width: int, height: int, longest: int) -> tuple[int, int]:
     return (max(32, round(width * scale / 32) * 32), max(32, round(height * scale / 32) * 32))
 
 
+def yolox_boxes(net: Any, frame: np.ndarray[Any, Any], threshold: float) -> list[Box]:
+    """People and vehicles from one YOLOX pass over `frame` (letterboxed to 640 px), raw:
+    no NMS yet."""
+    h, w = frame.shape[:2]
+    scale = YOLOX_SIZE / max(h, w)
+    rw, rh = round(w * scale), round(h * scale)
+    canvas = np.full((YOLOX_SIZE, YOLOX_SIZE, 3), 114, np.uint8)
+    canvas[:rh, :rw] = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_AREA)
+    net.setInput(cv2.dnn.blobFromImage(canvas, 1.0, (YOLOX_SIZE, YOLOX_SIZE)))
+    out = net.forward()[0]
+    grid = _yolox_grid()
+    centre = (out[:, :2] + grid[:, :2]) * grid[:, 2:3]
+    size = np.exp(out[:, 2:4]) * grid[:, 2:3]
+    scores = out[:, 4:5] * out[:, 5:]
+    cls = scores.argmax(1)
+    best = scores.max(1)
+    found: dict[Kind, list[Box]] = {"person": [], "vehicle": []}
+    for i in np.nonzero(best > threshold)[0]:
+        kind: Kind | None = (
+            "person" if cls[i] == PERSON else "vehicle" if cls[i] in VEHICLES else None
+        )
+        if kind is None:
+            continue
+        x0, y0 = (centre[i] - size[i] / 2) / scale
+        bw, bh = size[i] / scale
+        found[kind].append(Box(kind, float(x0), float(y0), float(bw), float(bh), float(best[i])))
+    return found["person"] + found["vehicle"]
+
+
+class PersonDetector:
+    """YOLOX-s alone, for shot selection (Stage 6): the people in a small frame (a proxy), one
+    pass. People close to the camera are large there."""
+
+    def __init__(self, min_confidence: float) -> None:
+        self.min_confidence = min_confidence
+        try:
+            self._net = cv2.dnn.readNet(str(check_model(OBJECT_MODEL, OBJECT_SHA256)))
+        except cv2.error as exc:
+            raise DetectorError(f"the person model cannot be loaded: {exc}") from exc
+
+    def people(self, frame: np.ndarray[Any, Any]) -> list[Box]:
+        try:
+            found = yolox_boxes(self._net, frame, self.min_confidence)
+        except cv2.error as exc:
+            raise DetectorError(f"person detection failed on a frame: {exc}") from exc
+        return _nms([b for b in found if b.kind == "person"], self.min_confidence)
+
+
 class Detectors:
     """Faces, plates, people and vehicles in BGR frames at source resolution."""
 
@@ -229,32 +277,7 @@ class Detectors:
         return found
 
     def _yolox(self, frame: np.ndarray[Any, Any]) -> list[Box]:
-        h, w = frame.shape[:2]
-        scale = YOLOX_SIZE / max(h, w)
-        rw, rh = round(w * scale), round(h * scale)
-        canvas = np.full((YOLOX_SIZE, YOLOX_SIZE, 3), 114, np.uint8)
-        canvas[:rh, :rw] = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_AREA)
-        self._objects.setInput(cv2.dnn.blobFromImage(canvas, 1.0, (YOLOX_SIZE, YOLOX_SIZE)))
-        out = self._objects.forward()[0]
-        grid = _yolox_grid()
-        centre = (out[:, :2] + grid[:, :2]) * grid[:, 2:3]
-        size = np.exp(out[:, 2:4]) * grid[:, 2:3]
-        scores = out[:, 4:5] * out[:, 5:]
-        cls = scores.argmax(1)
-        best = scores.max(1)
-        found: dict[Kind, list[Box]] = {"person": [], "vehicle": []}
-        for i in np.nonzero(best > self.settings.object_min_confidence)[0]:
-            kind: Kind | None = (
-                "person" if cls[i] == PERSON else "vehicle" if cls[i] in VEHICLES else None
-            )
-            if kind is None:
-                continue
-            x0, y0 = (centre[i] - size[i] / 2) / scale
-            bw, bh = size[i] / scale
-            found[kind].append(
-                Box(kind, float(x0), float(y0), float(bw), float(bh), float(best[i]))
-            )
-        return found["person"] + found["vehicle"]
+        return yolox_boxes(self._objects, frame, self.settings.object_min_confidence)
 
     def _lpd(self, image: np.ndarray[Any, Any], longest: int) -> list[Box]:
         h, w = image.shape[:2]

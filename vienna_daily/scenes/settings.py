@@ -48,6 +48,7 @@ class Scoring(_Strict):
     face_penalty: float = Field(ge=0, le=10)
     exposure: float = Field(default=0.0, ge=0, le=10)  # weight of the exposure part score
     sun_penalty: float = Field(default=0.0, ge=0, le=10)  # x the share of samples with the sun
+    person_penalty: float = Field(default=0.0, ge=0, le=10)  # x the person penalty (framing)
     # (raw weighted mean, total) anchors of a monotone piecewise-linear map (analysis.py);
     # empty: the total is the raw weighted mean
     calibration: list[list[float]] = Field(default_factory=list, max_length=10)
@@ -128,6 +129,21 @@ class Faces(_Strict):
         return self
 
 
+class People(_Strict):
+    """People close to the camera (privacy: their faces are large and the blur may miss
+    them, docs/MODELS.md): the tallest person's height in the OUTPUT, in pixels."""
+
+    min_confidence: float = Field(gt=0, lt=1)  # YOLOX-s on the proxy
+    close_px: float = Field(gt=0)  # from this height: a penalty, rising linearly ...
+    exclude_px: float = Field(gt=0)  # ... to this height: the shot is not used at all
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.exclude_px <= self.close_px:
+            raise ValueError("people.exclude_px must be above people.close_px")
+        return self
+
+
 class Variety(_Strict):
     max_same_clip_in_a_row: int = Field(ge=1, le=100)
     min_gap_seconds: float = Field(ge=0, le=3600)
@@ -161,6 +177,7 @@ class ScenesSettings(_Strict):
     sun: Sun = Field(default_factory=Sun)
     similar: Similar = Field(default_factory=Similar)
     faces: Faces
+    people: People
     variety: Variety
     crop: Crop
     usable_area: list[UsableRule] = Field(default_factory=list)

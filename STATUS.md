@@ -342,11 +342,9 @@ their own git worktree and log the commit SHA.
   The gate keeps this as a floor (check.min_recall_face 0.866, no regression). Compensating
   controls: the lead's proof sheet before any render is accepted (`python -m
   vienna_daily.render.proof --plan <plan>`, rejects via `scenes --reject-range`) and a
-  Stage 6 penalty for people close to the camera (next PR). See docs/MODELS.md.
+  Stage 6 penalty for people close to the camera (config/scenes.yaml `people`: the tallest
+  person in the output from 360 px penalised, from 720 px excluded). See docs/MODELS.md.
 
 ## Next
-- Stage 6 follow-up (before the first render): person detection in the analysis, a score
-  penalty for shots with people close to the camera (person height in the output above a
-  config value), excluded above a second value; re-analysis of the footage.
 - Stage 7c-7f: video chain, overlay, QA/CLI/manifest, first render (v0.4.0).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).

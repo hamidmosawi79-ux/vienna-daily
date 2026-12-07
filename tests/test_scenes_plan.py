@@ -483,3 +483,25 @@ def test_rejected_footage_is_not_counted_as_footage_left() -> None:
     left = {c.path: c.unused_seconds for c in plan.clips}
     assert left[target.path] == 0.0
     assert {c.path: c.unused_seconds for c in plain.clips}[target.path] > 0
+
+
+def test_people_close_to_the_camera_are_noted_and_excluded() -> None:
+    def people_in_0012(record: ClipRecord) -> ClipMeasures:
+        if "0012" not in record.name:
+            return fake_measures(record)
+        count = 300 * 2
+        tall = [[(0.4, 0.1, 0.2, 0.6)]] * (count // 2)  # 1152 px in 9:16: excluded
+        near = [[(0.4, 0.1, 0.1, 0.25)]] * (count - count // 2)  # 480 px: penalised
+        return fake_measures(record, people=tall + near)
+
+    plan = make([*CLIPS, clip("DJI_20250101_0013.MP4")], measures_for=people_in_0012)
+    notes = {Path(c.path).name: c.notes for c in plan.clips}
+    note = [n for n in notes["DJI_20250101_0012.MP4"] if n.startswith("people close")]
+    assert (
+        len(note) == 1
+        and " excluded, " in note[0]
+        and not note[0].startswith("people close to the camera: 0 of")
+    )
+    assert not any(
+        "0012" in s.clip and s.start < 150 for s in plan.shots
+    )  # no shot from the half with the tall person

@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 6: people close to the camera (YOLOX-s on the proxies, height in the output) lower a
+  shot's score from `people.close_px` and exclude it from `people.exclude_px`
+  (config/scenes.yaml); clip notes count both. Analysis cache version 7 (re-analysis).
 - Stage 7b privacy blur: face, plate, person and vehicle detection (YuNet, LPD-YuNet,
   YOLOX-s, all OpenCV Zoo), irreversible pixelation inside the output windows only, the
   blind labelled check set with recall per plan / extra / all frames (`render.checkset`),

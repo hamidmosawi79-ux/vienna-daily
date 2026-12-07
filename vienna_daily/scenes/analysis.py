@@ -63,10 +63,12 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from vienna_daily.contracts.clip import ClipRecord
 from vienna_daily.contracts.scenes import UsableArea
 from vienna_daily.core.media_tools import Runner, find_tool, tool_version
+from vienna_daily.render.detectors import PersonDetector
 from vienna_daily.scenes.faces import create_detector, face_boxes, versions
-from vienna_daily.scenes.settings import Analysis, Exposure, Faces, Scoring
+from vienna_daily.scenes.settings import Analysis, Exposure, Faces, People, Scoring
 
-CACHE_VERSION = 6  # the layout of the cache file (6: the look hash per sample)
+CACHE_VERSION = 7  # the layout of the cache file (6: the look hash; 7: people per sample)
+PEOPLE_VERSION = 1  # person detection on the proxy (part of the cache key)
 PROFILE_BINS = 64  # columns of the horizontal profiles (where the crop goes)
 # A pixel that changes by at least this much (of 255) between two samples counts as fast
 # motion (roadside objects rushing past, usually blurred); it counts AGAINST a crop position.
@@ -132,6 +134,9 @@ class ClipMeasures(BaseModel):
     fast: list[list[float]]
     faces: list[list[tuple[float, float, float, float]]]
     face_confidence: float | None  # the detector's threshold; None: faces were not looked for
+    # per sample the people found (x, y, w, h as fractions of the usable area); None: not
+    # looked for (tests, or a planner without people settings)
+    people: list[list[tuple[float, float, float, float]]] | None = None
 
     @model_validator(mode="after")
     def _one_entry_per_sample(self) -> ClipMeasures:
@@ -143,6 +148,8 @@ class ClipMeasures(BaseModel):
             raise ValueError("sun must have one entry per sample")
         if self.looks is not None and len(self.looks) != len(self.samples):
             raise ValueError("looks must have one entry per sample")
+        if self.people is not None and len(self.people) != len(self.samples):
+            raise ValueError("people must have one entry per sample")
         return self
 
     cuts: list[float]
@@ -173,6 +180,7 @@ def cache_key(
     tools: Tools,
     faces: Faces | None = None,
     exposure: Exposure = DEFAULT_EXPOSURE,
+    people: People | None = None,
 ) -> str:
     """Everything the raw measures depend on."""
     stat = proxy.stat()
@@ -186,6 +194,7 @@ def cache_key(
         "exposure_margins": [exposure.shadow_margin, exposure.highlight_margin],
         "profiles": [PROFILE_BINS, FAST_DIFF],
         "face_confidence": None if faces is None else faces.min_confidence,
+        "people": None if people is None else [PEOPLE_VERSION, people.min_confidence],
         "sample_fps": analysis.sample_fps,
         "scene_threshold": analysis.scene_threshold,
         "usable": usable.model_dump(mode="json"),
@@ -458,6 +467,7 @@ class Measured:
     exposure: list[tuple[float, float]]
     sun: list[int]
     looks: list[str]
+    people: list[list[tuple[float, float, float, float]]] | None = None
 
 
 def _columns(values: np.ndarray) -> np.ndarray:
@@ -506,12 +516,14 @@ def measure(
     luma: Iterable[np.ndarray] | None = None,
     levels: Levels | None = None,
     exposure: Exposure = DEFAULT_EXPOSURE,
+    detect_people: Detect | None = None,
 ) -> Measured:
     """Per sampled frame (BGR, or gray in tests): (time, sharpness, brightness, crushed +
     blown share, motion), the edge and fast-motion profiles, the faces (fractions of the
     frame) and (crushed, blown). Brightness and exposure come from `luma` (the raw Y planes of
     the same frames, in `levels`); without it from the gray frame, as full range."""
     samples, edges, fast, faces, shares, suns, looks = [], [], [], [], [], [], []
+    people: list[list[tuple[float, float, float, float]]] = []
     previous: np.ndarray | None = None
     planes = iter(luma) if luma is not None else None
     levels = levels or FULL_RANGE
@@ -534,10 +546,13 @@ def measure(
         height, width = gray.shape
         found = detect(frame) if detect is not None and frame.ndim == 3 else []
         faces.append([_inside(box, width, height) for box in found])
+        if detect_people is not None and frame.ndim == 3:
+            people.append([_inside(box, width, height) for box in detect_people(frame)])
         previous = gray
     if planes is not None and next(planes, None) is not None:
         raise AnalysisError("the luma planes do not match the sampled frames")
-    return Measured(samples, edges, fast, faces, shares, suns, looks)
+    return Measured(samples, edges, fast, faces, shares, suns, looks,
+                    people if detect_people is not None else None)  # fmt: skip
 
 
 def analyse(
@@ -548,6 +563,7 @@ def analyse(
     tools: Tools,
     faces: Faces | None = None,
     exposure: Exposure = DEFAULT_EXPOSURE,
+    people: People | None = None,
 ) -> ClipMeasures:
     """The clip's raw measures, from the cache when it is still valid. With `faces`, YuNet
     looks for faces in every sampled frame (the planner always passes it)."""
@@ -558,7 +574,7 @@ def analyse(
     proxy = Path(clip.proxy_path)
     if not proxy.is_file():
         raise AnalysisError(f"the proxy of {clip.name} is missing: {proxy}")
-    key = cache_key(clip, proxy, analysis, usable, tools, faces, exposure)
+    key = cache_key(clip, proxy, analysis, usable, tools, faces, exposure, people)
     cached = load_cached(cache_dir, clip, key)
     if cached is not None:
         return cached
@@ -573,6 +589,13 @@ def analyse(
         def detect(frame: np.ndarray) -> list[tuple[float, float, float, float]]:
             return face_boxes(detector, frame)
 
+    detect_people: Detect | None = None
+    if people is not None:
+        persons = PersonDetector(people.min_confidence)
+
+        def detect_people(frame: np.ndarray) -> list[tuple[float, float, float, float]]:
+            return [(b.x, b.y, b.w, b.h) for b in persons.people(frame)]
+
     tagged = color_range(proxy, tools)
     measured = measure(
         sampled_frames(proxy, analysis.sample_fps, box, tools),
@@ -581,6 +604,7 @@ def analyse(
         luma=sampled_frames(proxy, analysis.sample_fps, box, tools, luma=True),
         levels=Levels.of(tagged),
         exposure=exposure,
+        detect_people=detect_people,
     )
     measures = ClipMeasures(
         key=key,
@@ -599,6 +623,7 @@ def analyse(
         looks=measured.looks,
         color_range=tagged,
         face_confidence=None if faces is None else faces.min_confidence,
+        people=measured.people,
         cuts=scene_cuts(proxy, analysis.scene_threshold, box, tools),
         loudness=loudness(proxy, tools) if clip.info.has_audio else None,
     )
@@ -706,6 +731,7 @@ class Candidate:
     motion_score: float
     audio_lufs: float | None
     face_share: float = 0.0  # the largest face seen, as a share of the usable area
+    person_share: float = 0.0  # the tallest person seen, as a share of the usable HEIGHT
     crushed: float = 0.0  # MEAN shares over the candidate's samples
     blown: float = 0.0
     exposure_score: float = 1.0
@@ -715,8 +741,10 @@ class Candidate:
     edges: tuple[float, ...] = ()  # the mean edge profile over the candidate's samples
     fast: tuple[float, ...] = ()  # the mean fast-motion profile (motion samples only)
 
-    def total(self, scoring: Scoring, face_penalty: float = 0.0) -> float:
-        """Weighted mean of the part scores minus the weighted face penalty, calibrated."""
+    def total(
+        self, scoring: Scoring, face_penalty: float = 0.0, person_penalty: float = 0.0
+    ) -> float:
+        """Weighted mean of the part scores minus the weighted penalties, calibrated."""
         weights = scoring.sharpness + scoring.brightness + scoring.motion + scoring.exposure
         if weights <= 0:
             return 0.0
@@ -726,7 +754,11 @@ class Candidate:
             + scoring.motion * self.motion_score
             + scoring.exposure * self.exposure_score
         )
-        penalty = scoring.face_penalty * face_penalty + scoring.sun_penalty * self.sun_share
+        penalty = (
+            scoring.face_penalty * face_penalty
+            + scoring.sun_penalty * self.sun_share
+            + scoring.person_penalty * person_penalty
+        )
         raw = (good - penalty) / weights
         return round(calibrated(raw, scoring.calibration), 4)
 
@@ -749,6 +781,16 @@ def candidates(
             reverse=True,
         )
         face_share = per_sample[1]
+        # the same for people (the tallest per sample, the second tallest of those counts)
+        tallest = (
+            sorted(
+                (max((h for _, _, _, h in measures.people[i]), default=0.0) for i in rows),
+                reverse=True,
+            )
+            if measures.people is not None
+            else [0.0, 0.0]
+        )
+        person_share = tallest[1]
         edges = np.array([measures.edges[i] for i in rows], dtype=np.float64).mean(axis=0)
         # the first row compares with the frame before the candidate (sample 0: none; else
         # across a cut, where nearly everything changes): not part of the shot's motion
@@ -776,6 +818,7 @@ def candidates(
                 motion_score=round(motion_score(motion), 4),
                 audio_lufs=shot_loudness(measures.loudness, start, end),
                 face_share=round(face_share, 4),
+                person_share=round(person_share, 4),
                 crushed=round(crushed, 5),
                 blown=round(blown, 5),
                 exposure_score=round(exposure_score(crushed, blown, exposure), 4),
