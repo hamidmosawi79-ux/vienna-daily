@@ -47,7 +47,15 @@ repos:
         stages: [pre-commit, pre-push, manual]
         # The only allowed exception: the colour-grading LUT (983 KB) is a fixed 33^3-entry
         # text table copied byte-for-byte from the old project; it cannot be shrunk or split.
-        exclude: ^assets/luts/cinematic_grade_w0200\.cube$
+        # Stage 7b (lead decision 2026-12-07): the two privacy models, LPD-YuNet plates (4 MB)
+        # and YOLOX-s vehicles/people (36 MB), both Apache-2.0, published files used as-is
+        # (cannot be shrunk without changing recall); named one by one, SHA-256 checked on use.
+        exclude: |
+          (?x)^(
+            assets/luts/cinematic_grade_w0200\.cube|
+            assets/models/license_plate_detection_lpd_yunet_2023mar\.onnx|
+            assets/models/object_detection_yolox_2022nov\.onnx
+          )$
       - id: detect-private-key
         name: detect private key
         entry: ./.venv/Scripts/python.exe -m pre_commit_hooks.detect_private_key

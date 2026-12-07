@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- Stage 7b privacy blur: face, plate, person and vehicle detection (YuNet, LPD-YuNet,
+  YOLOX-s, all OpenCV Zoo), irreversible pixelation inside the output windows only, the
+  blind labelled check set with recall per plan / extra / all frames (`render.checkset`),
+  and the lead's proof sheet per plan (`render.proof`). docs/MODELS.md: model licences,
+  training data and the known face-recall limit.
+
 ## [0.3.0] - 2026-12-07
 
 Stage 6 (scenes) complete: shot plans from the footage, the contact sheet, the lead's

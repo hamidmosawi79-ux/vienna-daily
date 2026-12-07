@@ -2,6 +2,7 @@
 because Smart App Control blocks the unsigned .exe launchers in pre-commit's hook envs."""
 
 import importlib.util
+import re
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,22 @@ def test_every_local_python_module_hook_exists() -> None:
         assert importlib.util.find_spec(module) is not None, module
 
 
-def test_large_files_keeps_its_limit_and_single_exception() -> None:
+def test_large_files_keeps_its_limit_and_named_exceptions() -> None:
+    """Only the LUT and the two Stage 7b privacy models (lead decision) may be larger."""
     hook = next(hook for hook in local_hooks() if hook["id"] == "check-added-large-files")
     assert hook["args"] == ["--maxkb=500"]
-    assert hook["exclude"] == r"^assets/luts/cinematic_grade_w0200\.cube$"
+    allowed = [
+        "assets/luts/cinematic_grade_w0200.cube",
+        "assets/models/license_plate_detection_lpd_yunet_2023mar.onnx",
+        "assets/models/object_detection_yolox_2022nov.onnx",
+    ]
+    pattern = re.compile(hook["exclude"])
+    assert all(pattern.search(path) for path in allowed)
+    for other in (
+        "assets/models/other.onnx",
+        "assets/luts/other.cube",
+        "x/" + allowed[1],
+        allowed[2] + ".bak",
+        "assets/models/face_detection_yunet_2023mar.onnx",
+    ):
+        assert not pattern.search(other), other

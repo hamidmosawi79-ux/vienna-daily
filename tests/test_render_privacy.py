@@ -1,0 +1,322 @@
+"""Stage 7b: privacy settings, detectors, pixelated areas and the pixelation itself."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+import pytest
+
+from vienna_daily.render import detectors as det
+from vienna_daily.render.detectors import (
+    Box,
+    DetectorError,
+    Detectors,
+    check_model,
+    lpd_priors,
+)
+from vienna_daily.render.masks import cover, frame_areas, hold, pixelate, plate_zone
+from vienna_daily.render.privacy_settings import (
+    PrivacyConfigError,
+    PrivacySettings,
+    load_privacy_settings,
+    parse_privacy_settings,
+)
+
+S = load_privacy_settings()
+SIZE = (3840, 2160)
+
+
+def settings(**changes: Any) -> dict[str, Any]:
+    data: dict[str, Any] = S.model_dump(mode="json")
+    data["config_version"] = 1
+    for dotted, value in changes.items():
+        section, key = dotted.split("__")
+        data[section] = {**data[section], key: value}
+    return data
+
+
+# ------------------------------------------------------------------------------- settings
+
+
+def test_the_shipped_settings_load() -> None:
+    assert S.detection.every_nth_frame == 2 and S.check.min_recall_plate == 0.95
+    assert S.check.min_recall_face < S.check.min_recall_plate  # a floor: the known limit
+    assert S.fallback.plate_zone == (0.05, 0.35, 0.95, 1.0)
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"detection__plate_min_aspect": 8.0}, "plate_min_aspect must be below"),
+        ({"fallback__plate_zone": [0.5, 0.0, 0.4, 1.0]}, "plate_zone must be"),
+        ({"blur__blocks_across": 20}, "blocks_across"),
+        ({"detection__every_nth_frame": 3}, "every_nth_frame"),
+        ({"check__min_cover": 0.9}, "min_cover"),
+        ({"blur__hold_frames": 0}, "hold_frames must cover"),  # every 2nd frame needs a hold
+    ],
+)
+def test_invalid_settings_are_refused(changes: dict[str, Any], problem: str) -> None:
+    with pytest.raises(PrivacyConfigError, match=problem):
+        parse_privacy_settings(settings(**changes))
+
+
+def test_settings_must_be_a_mapping(tmp_path: Path) -> None:
+    with pytest.raises(PrivacyConfigError, match="must be a mapping"):
+        parse_privacy_settings([1, 2])
+    with pytest.raises(PrivacyConfigError):
+        load_privacy_settings(tmp_path / "missing.yaml")
+
+
+# ------------------------------------------------------------------------------ detectors
+
+
+def test_a_missing_or_changed_model_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(DetectorError, match="is missing"):
+        check_model(tmp_path / "x.onnx", "0" * 64)
+    (tmp_path / "x.onnx").write_bytes(b"not a model")
+    with pytest.raises(DetectorError, match="has SHA-256"):
+        check_model(tmp_path / "x.onnx", "0" * 64)
+
+
+def test_versions_name_every_model() -> None:
+    v = det.versions()
+    assert {"face_model", "plate_model", "object_model", "detector"} <= set(v)
+    assert det.PLATE_SHA256 in v["plate_model"] and det.OBJECT_SHA256 in v["object_model"]
+
+
+def test_lpd_priors_match_the_model_rows() -> None:
+    assert lpd_priors(320, 240).shape == (4385, 4)  # the model gives 4385 rows at 320x240
+
+
+@pytest.fixture(scope="module")
+def detectors() -> Detectors:
+    return Detectors(S.detection)
+
+
+def test_an_empty_frame_has_nothing(detectors: Detectors) -> None:
+    assert detectors.detect(np.zeros((1080, 1920, 3), np.uint8)) == []
+
+
+def test_a_frame_must_be_bgr(detectors: Detectors) -> None:
+    with pytest.raises(DetectorError, match="not a BGR frame"):
+        detectors.detect(np.zeros((10, 10), np.uint8))
+
+
+def test_a_model_failure_is_never_nothing_found(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(frame: Any) -> list[Box]:
+        raise cv2.error("boom")
+
+    monkeypatch.setattr(detectors, "objects", broken)
+    with pytest.raises(DetectorError, match="detection failed"):
+        detectors.detect(np.zeros((64, 64, 3), np.uint8))
+
+
+def test_a_model_that_cannot_load_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(path: str) -> Any:
+        raise cv2.error("bad onnx")
+
+    monkeypatch.setattr(cv2.dnn, "readNet", broken)
+    with pytest.raises(DetectorError, match="cannot be loaded"):
+        Detectors(S.detection)
+
+
+def test_lpd_row_count_mismatch_is_an_error(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(det, "lpd_priors", lambda w, h: np.zeros((3, 4), np.float32))
+    with pytest.raises(DetectorError, match="rows for 3 priors"):
+        detectors.plates(np.zeros((240, 320, 3), np.uint8), [])
+
+
+class FakeNet:
+    """A YOLOX / LPD stand-in returning fixed outputs."""
+
+    def __init__(self, out: Any) -> None:
+        self.out = out
+
+    def setInput(self, blob: Any) -> None:  # noqa: N802  (OpenCV's name)
+        pass
+
+    def forward(self, names: Any = None) -> Any:
+        return self.out
+
+
+def test_objects_decode_people_and_vehicles(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = np.zeros((8400, 85), np.float32)
+    # cell 0 (stride 8, grid 0,0): a person; cell 1: a car; cell 2: a dog (ignored)
+    rows[0, :5] = (2, 2, np.log(4), np.log(8), 0.9)
+    rows[0, 5 + 0] = 1.0
+    rows[1, :5] = (0, 0, 0, 0, 0.8)
+    rows[1, 5 + 2] = 1.0
+    rows[2, :5] = (0, 0, 0, 0, 0.9)
+    rows[2, 5 + 16] = 1.0
+    monkeypatch.setattr(detectors, "_objects", FakeNet(rows[None]))
+    whole = detectors.settings.model_copy(update={"object_tiles": (1, 1), "small_tile_up": 1.0})
+    monkeypatch.setattr(detectors, "settings", whole)
+    found = detectors.objects(np.zeros((2160, 3840, 3), np.uint8))
+    assert sorted(b.kind for b in found) == ["person", "vehicle"]
+    person = next(b for b in found if b.kind == "person")
+    scale = 3840 / 640
+    assert person.x == pytest.approx((16 - 16) * scale) and person.h == pytest.approx(64 * scale)
+
+
+def test_objects_also_run_on_overlapping_tiles(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[int, int]] = []
+
+    def yolox(image: Any) -> list[Box]:
+        seen.append((image.shape[1], image.shape[0]))
+        return [Box("person", 10, 10, 20, 60, 0.9)]  # the same person in every pass ...
+
+    monkeypatch.setattr(detectors, "_yolox", yolox)
+    tiles = detectors.settings.model_copy(
+        update={"object_tiles": (3, 2), "object_tile_overlap": 0.2, "small_tile_up": 1.0}
+    )
+    monkeypatch.setattr(detectors, "settings", tiles)
+    found = detectors.objects(np.zeros((2160, 3840, 3), np.uint8))
+    assert seen[0] == (3840, 2160) and len(seen) == 1 + 6  # the whole frame, then 3 x 2 tiles
+    assert all(size == (1477, 1200) for size in seen[1:])  # 3840 / 2.6, 2160 / 1.8
+    assert len(found) == 1 + 6  # passes are united, never merged: a cut box replaces nothing
+    assert sorted({round(b.x) for b in found}) == [10, 1192, 2373]  # 10 + round(1477 x 0.8)
+
+
+def test_plates_decode_filter_and_vehicle_crops(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def lpd(image: Any, longest: int) -> list[Box]:
+        _, w = image.shape[:2]
+        return [Box("plate", 10, 10, 40, 10, 0.9), Box("plate", 0, 0, w, 10, 0.8)]
+
+    monkeypatch.setattr(detectors, "_lpd", lpd)
+    car = Box("vehicle", 1000, 1000, 400, 300, 0.9)
+    tiny = Box("vehicle", 0, 0, 20, 20, 0.9)
+    found = detectors.plates(np.zeros((2160, 3840, 3), np.uint8), [car, tiny])
+    # the frame's two, plus the crop's small plate (the crop-wide one is the vehicle itself)
+    assert len(found) == 3
+    assert any(b.x == 10 + 960 and b.y == 10 + 970 for b in found)
+
+
+def test_lpd_decodes_and_keeps_plate_shapes(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    n = len(lpd_priors(320, 256))
+    loc, conf, iou = (np.zeros((n, 14), np.float32), np.zeros((n, 2), np.float32),
+                      np.zeros((n, 1), np.float32))  # fmt: skip
+    priors = lpd_priors(320, 256)
+    wide = int(np.argmax(priors[:, 2] == 32 / 320))  # a square 32 px prior ...
+    loc[wide, 3] = np.log(0.25) / 0.2  # ... made 4x wider than tall: a plate shape
+    conf[wide, 1], iou[wide, 0] = 1.0, 1.0
+    square = wide + 1  # the 48 px square prior of the same cell stays square: refused
+    conf[square, 1], iou[square, 0] = 1.0, 1.0
+    monkeypatch.setattr(detectors, "_plates", FakeNet((loc, conf, iou)))
+    found = detectors._lpd(np.zeros((256, 320, 3), np.uint8), 320)
+    assert len(found) == 1 and found[0].w / found[0].h == pytest.approx(4)
+
+
+def test_faces_are_scaled_back_to_source_pixels(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Face:
+        def setInputSize(self, size: Any) -> None:  # noqa: N802
+            self.size = size
+
+        def detect(self, image: Any) -> Any:
+            return 1, np.array([[10, 20, 30, 40] + [0] * 10 + [0.9]], np.float32)
+
+    monkeypatch.setattr(detectors, "_face", Face())
+    monkeypatch.setattr(detectors, "_face_size", None)
+    half = detectors.settings.model_copy(update={"face_scale": 0.5, "small_tile_up": 1.0})
+    monkeypatch.setattr(detectors, "settings", half)
+    (face,) = detectors.faces(np.zeros((2160, 3840, 3), np.uint8))
+    assert (face.x, face.y, face.w, face.h) == (20, 40, 60, 80)
+    tiles = half.model_copy(update={"small_tile_up": 2.0, "small_tiles": (2, 2)})
+    monkeypatch.setattr(detectors, "settings", tiles)
+    found = detectors.faces(np.zeros((2160, 3840, 3), np.uint8))
+    assert len(found) == 1 + 4  # the frame, then four 2x tiles (all different places)
+    assert {(b.w, b.h) for b in found[1:]} == {(15, 20)}  # 30 x 40 in a 2x tile
+    assert (
+        min(b.x for b in found[1:]) == 5 and max(b.x for b in found[1:]) == 3840 - 2134 + 5
+    )  # last tile at the edge
+
+
+# ---------------------------------------------------------------------------------- masks
+
+
+def test_faces_and_plates_are_grown_and_clipped() -> None:
+    face = Box("face", 100, 100, 40, 40, 0.9)
+    edge = Box("plate", 3830, 2150, 20, 10, 0.9)
+    a, b = frame_areas([face, edge], S, SIZE)
+    pad = S.blur.dilate * 40  # the margin on every side
+    assert a == (int(100 - pad), int(100 - pad), int(140 + pad), int(140 + pad))
+    assert b[2:] == SIZE  # clipped to the frame
+
+
+def test_people_get_their_head_area_only_when_tall_enough() -> None:
+    tall = Box("person", 0, 0, 100, 400, 0.9)
+    short = Box("person", 500, 0, 30, 60, 0.9)
+    (head,) = frame_areas([tall, short], S, SIZE)
+    top = 400 * S.fallback.head_share
+    assert head[3] == pytest.approx(top + S.blur.dilate * top, abs=2)
+
+
+def test_fallbacks_trigger_below_the_readable_size() -> None:
+    f, need = S.fallback, S.need
+    person = need.min_face_px * f.margin / f.person_face_ratio  # the smallest that triggers
+    vehicle = need.min_plate_height_px * f.margin / f.vehicle_plate_ratio
+    assert f.margin < 1  # a safety margin: below the readable size, never above
+    assert len(frame_areas([Box("person", 0, 0, 50, person + 1, 0.9)], S, SIZE)) == 1
+    assert frame_areas([Box("person", 0, 0, 50, person - 1, 0.9)], S, SIZE) == []
+    assert len(frame_areas([Box("vehicle", 0, 0, 200, vehicle + 1, 0.9)], S, SIZE)) == 1
+    assert frame_areas([Box("vehicle", 0, 0, 200, vehicle - 1, 0.9)], S, SIZE) == []
+
+
+def test_a_vehicle_gets_its_plate_zone_unless_a_plate_was_found_there() -> None:
+    car = Box("vehicle", 1000, 1000, 400, 300, 0.9)  # 300 x 0.07 = 21 px plate: readable
+    far = Box("vehicle", 0, 0, 100, 60, 0.9)  # 4 px plate: not readable, no zone
+    (zone,) = frame_areas([car, far], S, SIZE)
+    x, y, w, _ = plate_zone(car, S)
+    assert zone[0] < x and zone[1] < y and zone[2] > x + w
+    plate = Box("plate", 1150, 1200, 80, 20, 0.9)  # inside the zone: only the plate itself
+    assert len(frame_areas([car, plate], S, SIZE)) == 1
+    unsure = Box("plate", 1150, 1200, 80, 20, S.fallback.plate_keep_confidence - 0.01)
+    assert len(frame_areas([car, unsure], S, SIZE)) == 2  # not sure: the zone stays
+    narrow = Box("plate", 1150, 1200, 20, 20, 0.9)  # sure, but cannot cover a 21 px plate
+    assert len(frame_areas([car, narrow], S, SIZE)) == 2
+
+
+def test_hold_spreads_areas_to_neighbours() -> None:
+    a, b = (0, 0, 1, 1), (5, 5, 6, 6)
+    held = hold([[a], None, [b]], 1)
+    assert held == [[a], [a, b], [b]]
+    with pytest.raises(ValueError, match="no detected frame"):
+        hold([None, None, [a]], 1)
+
+
+def test_pixelation_is_coarse_and_flat() -> None:
+    rng = np.random.default_rng(1)
+    frame = rng.integers(0, 255, (400, 400, 3), np.uint8)
+    before = frame.copy()
+    pixelate(frame, [(100, 100, 300, 180), (0, 0, 0, 5)], S)
+    area = frame[100:180, 100:300]
+    block = max(S.blur.min_block_px, 80 // S.blur.blocks_across)
+    rows = {tuple(area[y, 0]) for y in range(80)}
+    assert len(rows) <= 80 // block + 1  # at most a few distinct values down the short side
+    assert np.array_equal(frame[:100], before[:100])  # nothing outside changes
+
+
+def test_cover_is_the_hidden_share() -> None:
+    assert cover((0, 0, 10, 10), [(0, 0, 5, 10)]) == pytest.approx(0.5)
+    assert cover((0, 0, 10, 10), [(0, 0, 5, 10), (5, 0, 10, 10)]) == 1.0
+    assert cover((0, 0, 10, 10), [(50, 50, 60, 60)]) == 0.0
+
+
+def test_settings_type_is_exported() -> None:
+    assert isinstance(S, PrivacySettings)

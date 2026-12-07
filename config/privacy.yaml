@@ -1,0 +1,60 @@
+# Privacy blur (Stage 7b): faces and number plates are found on every rendered frame and
+# pixelated before anything else happens to the frame. Loaded by
+# vienna_daily/render/privacy_settings.py. Detection, fallback and blur sizes are SOURCE
+# pixels (4K, 3840x2160); need and proof are OUTPUT pixels (render/windows.py).
+config_version: 1   # see vienna_daily/core/config_schema.py
+
+detection:
+  every_nth_frame: 2          # every 2nd output frame, held over the frame between (measured
+                              # 2026-12-07: the same face and plate recall as every frame)
+  face_scale: 1.0             # YuNet on the full frame: at 0.5 most 14-35 px faces were missed
+  face_min_confidence: 0.35   # tuned on data/work/privacy_tune (not the check set)
+  object_min_confidence: 0.3  # YOLOX-s: people and vehicles
+  object_tiles: [3, 2]        # YOLOX also on 3x2 overlapping tiles of the output region:
+  object_tile_overlap: 0.2    # small people and vehicles (one 640 px pass loses them)
+  small_tiles: [4, 3]         # YuNet also on 4x3 overlapping tiles of the output region ...
+  small_tile_overlap: 0.2
+  small_tile_up: 2.0          # ... each upscaled 2x (small faces)
+  plate_min_confidence: 0.3   # LPD-YuNet; tuned on data/work/privacy_tune
+  plate_input_width: 1920     # LPD on the whole frame at this width (and inside every vehicle)
+  plate_min_aspect: 1.5       # a plate box is wider than tall: width / height in this range
+  plate_max_aspect: 7.0
+
+need:                         # in OUTPUT pixels, in the output where the box appears (16:9 or
+                              # 9:16 window at its scale, the larger): smaller is unreadable
+  min_face_px: 12             # face width (lead decision, fixed before measuring)
+  min_plate_height_px: 10     # plate height
+
+fallback:
+  margin: 0.7                 # the fallbacks below trigger at this share of the readable size
+                              # (need), so borderline faces/plates are covered when missed
+  person_face_ratio: 0.085    # expected face width / person box height: a person's head area
+                              # is pixelated when ratio * height >= margin * min_face_px
+  head_share: 0.22            # top share of a person box treated as the head area
+  vehicle_plate_ratio: 0.07   # expected plate height / vehicle box height: the plate zone is
+                              # pixelated when ratio * height >= margin * min_plate_height_px
+  plate_keep_confidence: 0.6  # a found plate replaces its vehicle's zone only when this sure
+  plate_aspect: 4.7           # ... AND its pixelated area covers a plate of the expected size
+                              # (vehicle_plate_ratio x vehicle height, this wide per height)
+  plate_zone: [0.05, 0.35, 0.95, 1.0]  # x0 y0 x1 y1 (shares of a vehicle box) that may hold a
+                                       # plate: pixelated when no plate was found on the vehicle
+
+blur:
+  dilate: 0.4                 # each box grows by this share of its size on every side ...
+  min_pad_px: 12              # ... and by at least this many pixels
+  hold_frames: 3              # a box also covers this many frames before and after (0.1 s)
+  blocks_across: 4            # pixelation: at most this many blocks across the short side
+  min_block_px: 16
+
+check:                        # the labelled check set in data/work/privacy_check (never in git)
+                              # recall must reach these on the plan frames AND on all frames
+  min_recall_face: 0.866      # a FLOOR, not a target: the measured level (39/45 at 0b860bc),
+                              # no regression allowed. Our models cannot reach 95 % on faces
+                              # (known limit, docs/MODELS.md): compensated by the Stage 6
+                              # penalty and the lead's proof sheet (render/proof.py)
+  min_recall_plate: 0.95      # readable plates
+  min_cover: 0.95             # hidden = fully covered: at least this share of the box (>= 0.95)
+
+proof:                        # the lead's proof sheet (render/proof.py) before a render counts
+  min_person_px: 40           # a person at least this tall in the output is checked ...
+  min_head_cover: 0.5         # ... and flagged when less of its head area is pixelated
