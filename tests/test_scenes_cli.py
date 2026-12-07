@@ -51,12 +51,12 @@ def test_a_dry_run_writes_no_plan(project: Config, capsys: pytest.CaptureFixture
     assert cli.main(["--date", "2026-12-10", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "Skipped DJI_x.MP4: no valid proxy" in out and "Skipped DJI_y.MP4: status missing" in out
-    assert "Analysing DJI_20250101_0012.MP4 (1/3)" in out
+    assert "Analysing DJI_20250101_0012.MP4 (1/5)" in out
     assert "Plan for 2026-12-10:" in out and "long_16x9:" in out and "vertical_9x16:" in out
     assert (
         "9:16 upscaled: " in out and " vertical shots (1.2516x)" in out and "min unused left" in out
     )
-    assert "(no usable-area rule)" in out and "WARNING: unused footage left" in out
+    assert "(no usable-area rule)" in out and "long_16x9 per clip: " in out
     assert "Dry run: no plan written." in out and "16:9 windows: " in out
     assert (project.output_dir / "shot_plans" / "dry-run-2026-12-10.png").is_file()
     assert stored_plans(project.store_dir / "shot_plans") == []
@@ -100,14 +100,16 @@ def test_a_missing_tool_is_an_error_not_a_traceback(
 def test_the_summary_without_flags() -> None:
     from test_scenes_plan import make
 
-    plan = make([clip(f"DJI_x_{n}.MP4") for n in range(3)])
+    plan = make([clip(f"DJI_x_{n}.MP4") for n in range(5)])
     plain = plan.model_copy(update={"shots": tuple(
         s.model_copy(update={"face_closeup": n == 0}) for n, s in enumerate(plan.shots)
     )})  # fmt: skip
     lines = cli.summary(plain)
     assert "  face close-ups (penalised): 1" in lines
     assert not any(line.startswith("  9:16 upscaled") for line in lines)  # 4K, no dashboard
-    assert "  time of day: day only (clips: 3 day)" in lines
+    assert "  time of day: day only (clips: 5 day)" in lines
+    per_clip = next(line for line in lines if line.startswith("  long_16x9 per clip: "))
+    assert per_clip.count(".MP4 ") == 5  # 30 shots, at most 7 (25 %) from each clip
     old = plain.model_copy(update={"time_of_day": None})
     assert not any(line.startswith("  time of day") for line in cli.summary(old))
 

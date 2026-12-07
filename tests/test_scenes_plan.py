@@ -68,6 +68,8 @@ CLIPS = [
     clip("DJI_20261112_0010.MP4"),
     clip("DJI_20261112_0011.MP4"),
     clip("DJI_20250101_0012.MP4"),
+    clip("DJI_20250101_0014.MP4"),
+    clip("DJI_20250101_0015.MP4"),
 ]
 
 
@@ -139,10 +141,11 @@ def test_a_plan_keeps_every_rule() -> None:
     assert {s.crop_9x16.upscale for s in dashboard if s.crop_9x16} == {1.2516}
     notes = {Path(c.path).name: c.notes for c in plan.clips}
     assert notes["DJI_20250101_0012.MP4"] == (NO_RULE,) and notes["DJI_20261112_0010.MP4"] == ()
-    assert plan.warnings and plan.warnings[0].startswith("unused footage left: ")
-    assert "(below 7)" in plan.warnings[0]
+    strict = make(CLIPS, settings=SETTINGS.model_copy(update={"warn_below_plans": 365}))
+    assert strict.warnings and strict.warnings[0].startswith("unused footage left: ")
+    assert "(below 365)" in strict.warnings[0]
     used = sum(s.seconds for s in plan.shots)
-    assert sum(c.unused_seconds for c in plan.clips) == pytest.approx(900 - used)
+    assert sum(c.unused_seconds for c in plan.clips) == pytest.approx(300 * len(CLIPS) - used)
 
 
 def test_the_same_inputs_give_the_same_plan() -> None:
@@ -390,3 +393,18 @@ def test_no_clip_of_the_plans_time_of_day_is_refused_plainly() -> None:
     night = clip("DJI_20261104184633_0005_D.MP4")
     with pytest.raises(PlanError, match=r"no day clips to plan from \(night: 1;"):
         make([night])
+
+
+def test_one_clip_gives_at_most_its_share_of_the_shots() -> None:
+    from collections import Counter
+
+    from vienna_daily.scenes.plan import clip_cap
+
+    plan = make(CLIPS)
+    long = plan.profiles["long_16x9"]
+    by_id = {s.id: s for s in plan.shots}
+    counts = Counter(by_id[sid].clip for sid in long.shots)
+    assert max(counts.values()) <= 7 == clip_cap(150, 210, SETTINGS)  # 25 % of 30 windows
+    assert clip_cap(1, 2, SETTINGS) == 1  # never 0
+    with pytest.raises(PlanError, match=r"only .* s of usable footage"):
+        make(CLIPS[:3])  # 3 clips x 7 shots x 6 s = 126 s < 150 s

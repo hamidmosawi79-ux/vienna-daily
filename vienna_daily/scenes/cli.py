@@ -109,6 +109,11 @@ def summary(plan: ShotPlan) -> list[str]:
             f"  9:16 upscaled: {len(flagged)} of {len(vertical)} vertical shots "
             f"({', '.join(map(str, factors))}x)"
         )
+    by_id = {s.id: s for s in plan.shots}
+    for name, pick in plan.profiles.items():
+        counts = Counter(Path(by_id[sid].clip).name for sid in pick.shots)
+        listed = ", ".join(f"{clip} {n}" for clip, n in sorted(counts.items()))
+        lines.append(f"  {name} per clip: {listed}")
     closeups = sum(s.face_closeup for s in plan.shots)
     if closeups:
         lines.append(f"  face close-ups (penalised): {closeups}")

@@ -10,8 +10,9 @@ Selection is deterministic (no randomness; ties go to the clip path, then the ti
    the look-back, both directions, and refuses on overlap: the draft is made again).
 2. Greedy by total score for the horizontal profile: a shot is taken unless it overlaps, or
    comes closer than `variety.min_gap_seconds` to, a shot already taken from the same clip,
-   or would make the variety rule impossible to keep (see `feasible`), or would pass the
-   profile's max_seconds. Picking stops at the middle of min_seconds..max_seconds. Fewer than
+   or would pass the clip's cap (`clip_cap`: variety.max_clip_share of the shots), or would
+   make the variety rule impossible to keep (see `feasible`), or would pass the profile's
+   max_seconds. Picking stops at the middle of min_seconds..max_seconds. Fewer than
    min_seconds: no plan (PlanError).
 3. The vertical profile takes, the same way, the best of those shots that have a 9:16 window.
 4. Each profile's shots are put in order so that at most `variety.max_same_clip_in_a_row`
@@ -32,6 +33,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -131,6 +133,13 @@ def feasible(counts: Mapping[str, int], in_a_row: int) -> bool:
     return largest <= in_a_row * (sum(counts.values()) - largest + 1)
 
 
+def clip_cap(min_seconds: float, max_seconds: float, settings: ScenesSettings) -> int:
+    """The most shots one clip may give a profile: max_clip_share of the shots a plan of
+    full-length windows has at the picking target (at least 1)."""
+    shots = (min_seconds + max_seconds) / 2 / settings.analysis.window_seconds
+    return max(1, math.floor(settings.variety.max_clip_share * shots + 1e-9))
+
+
 def choose(
     options: Sequence[Option],
     min_seconds: float,
@@ -143,6 +152,7 @@ def choose(
     picked: list[Option] = []
     counts: dict[str, int] = {}
     total = 0.0
+    cap = clip_cap(min_seconds, max_seconds, settings)
     for option in sorted(options, key=lambda o: (-o.score, o.clip, o.span)):
         if total >= target:
             break
@@ -150,6 +160,8 @@ def choose(
             continue
         gap = settings.variety.min_gap_seconds
         if any(p.clip == option.clip and overlaps(p.span, option.span, gap) for p in picked):
+            continue
+        if counts.get(option.clip, 0) >= cap:
             continue
         after = {**counts, option.clip: counts.get(option.clip, 0) + 1}
         if not feasible(after, settings.variety.max_same_clip_in_a_row):
