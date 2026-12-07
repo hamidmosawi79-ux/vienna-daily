@@ -408,3 +408,18 @@ def test_one_clip_gives_at_most_its_share_of_the_shots() -> None:
     assert clip_cap(1, 2, SETTINGS) == 1  # never 0
     with pytest.raises(PlanError, match=r"only .* s of usable footage"):
         make(CLIPS[:3])  # 3 clips x 7 shots x 6 s = 126 s < 150 s
+
+
+def test_shots_with_the_sun_in_frame_are_not_used_and_noted() -> None:
+    def sunny(record: ClipRecord) -> ClipMeasures:
+        assert record.info is not None
+        count = int(record.info.duration * 2)
+        flag = 1 if record.name.endswith("0010.MP4") else 0  # 0010: the sun all the time
+        return fake_measures(record, sun=[flag] * count)
+
+    plan = make(CLIPS, measures_for=sunny)
+    assert all(not shot.clip.endswith("0010.MP4") for shot in plan.shots)
+    notes = {Path(c.path).name: c.notes for c in plan.clips}
+    assert any(
+        n.startswith("sun: ") and n.endswith(" excluded") for n in notes["DJI_20261112_0010.MP4"]
+    )

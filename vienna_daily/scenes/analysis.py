@@ -66,7 +66,7 @@ from vienna_daily.core.media_tools import Runner, find_tool, tool_version
 from vienna_daily.scenes.faces import create_detector, face_boxes, versions
 from vienna_daily.scenes.settings import Analysis, Exposure, Faces, Scoring
 
-CACHE_VERSION = 4  # the layout of the cache file (4: raw-luma exposure, colour range)
+CACHE_VERSION = 5  # the layout of the cache file (5: the sun in frame per sample)
 PROFILE_BINS = 64  # columns of the horizontal profiles (where the crop goes)
 # A pixel that changes by at least this much (of 255) between two samples counts as fast
 # motion (roadside objects rushing past, usually blurred); it counts AGAINST a crop position.
@@ -74,6 +74,16 @@ FAST_DIFF = 40
 SHARP_LOW, SHARP_FULL = 60.0, 1200.0  # Laplacian variance at 540p: scores 0 .. 1
 BRIGHT_BEST, BRIGHT_SPREAD = 0.45, 0.2  # mean luma (0..1) that scores 1; 0 this far away
 LIMITED_CODES = 219.0  # 8-bit limited range: black 16, white 235
+# The sun (or a strong light) in frame, on the raw luma (0..1 of the range), radii in pixels of
+# a 960-wide frame (scaled to the real width): a round, saturated core (mean within SUN_CORE_R
+# at least SUN_CORE), bright in EVERY direction just around it (each of 8 sectors of the ring
+# SUN_CORE_R..2xSUN_CORE_R at least SUN_RING: a halo, not the edge of a bright sky), fading by
+# at least SUN_DROP by SUN_FAR_R..2xSUN_FAR_R (the glare); not within SUN_CORE_R*2 of an edge.
+# Fitted on the 2026-11/12 footage: all 8 shots the lead marked as sun/flare are flagged in
+# 9-12 of their 12 samples, bright overcast sky and white facades in at most 1.
+SUN_CORE, SUN_RING, SUN_DROP = 0.98, 0.85, 0.2
+SUN_CORE_R, SUN_FAR_R = 8, 64
+SUN_PEAKS = 5  # the brightest local maxima looked at per frame
 DEFAULT_EXPOSURE = Exposure()
 MOTION_PARKED, MOTION_GOOD, MOTION_SHAKE = 0.004, (0.015, 0.08), 0.25  # mean abs diff, 0..1
 SILENCE_LUFS = -70.0  # the absolute gate of EBU R128: quieter blocks are not counted
@@ -109,6 +119,7 @@ class ClipMeasures(BaseModel):
     samples: list[tuple[float, float, float, float, float]]
     # per sample (crushed share, blown share) of the raw luma; None: not measured (tests)
     exposure: list[tuple[float, float]] | None = None
+    sun: list[int] | None = None  # per sample 1: the sun in frame (sun_in_frame); None: tests
     color_range: str = "tv"  # the proxy's colour range as ffprobe reports it
     # per sample, across the usable width in PROFILE_BINS columns: where the edges are
     # (shares summing to 1), and how much of each column moves fast (0..1; the first sample
@@ -124,6 +135,8 @@ class ClipMeasures(BaseModel):
             raise ValueError("samples, edges, fast and faces must have one entry per sample")
         if self.exposure is not None and len(self.exposure) != len(self.samples):
             raise ValueError("exposure must have one entry per sample")
+        if self.sun is not None and len(self.sun) != len(self.samples):
+            raise ValueError("sun must have one entry per sample")
         return self
 
     cuts: list[float]
@@ -262,6 +275,55 @@ def exposure_of(luma: np.ndarray, levels: Levels, exposure: Exposure) -> tuple[f
 FULL_RANGE = Levels(0.0, 255.0)
 
 
+def _sun_masks(scale: float) -> tuple[np.ndarray, np.ndarray, int, list[np.ndarray]]:
+    core_r, far_r = SUN_CORE_R * scale, SUN_FAR_R * scale
+    size = math.ceil(2 * far_r)
+    yy, xx = np.mgrid[-size : size + 1, -size : size + 1]
+    distance, angle = np.hypot(yy, xx), np.arctan2(yy, xx)
+    ring = (distance >= core_r) & (distance < 2 * core_r)
+    sectors = [
+        ring & (angle >= -math.pi + k * math.pi / 4) & (angle < -math.pi + (k + 1) * math.pi / 4)
+        for k in range(8)
+    ]
+    far = (distance >= far_r) & (distance < 2 * far_r)
+    return distance < core_r, far, size, sectors
+
+
+def _finite_mean(values: np.ndarray) -> float:
+    """The mean of the values inside the frame (outside is NaN); none: 0."""
+    inside = values[np.isfinite(values)]
+    return float(inside.mean()) if inside.size else 0.0
+
+
+def sun_in_frame(luma: np.ndarray, levels: Levels) -> bool:
+    """True when the sun (or a strong light) with a glare halo is in the frame (see the
+    SUN_* constants)."""
+    height, width = luma.shape
+    scale = width / 960
+    norm = np.clip((luma.astype(np.float32) - levels.black) / (levels.white - levels.black), 0, 1)
+    blurred = cv2.GaussianBlur(norm, (0, 0), 3 * scale)
+    window = round(31 * scale) | 1
+    peaks = (blurred == cv2.dilate(blurred, np.ones((window, window), np.uint8))) & (blurred > 0.9)
+    edge = round(2 * SUN_CORE_R * scale)
+    peaks[:edge], peaks[height - edge :], peaks[:, :edge], peaks[:, width - edge :] = (
+        False, False, False, False,
+    )  # fmt: skip
+    ys, xs = np.nonzero(peaks)
+    if len(ys) == 0:
+        return False
+    core, far, size, sectors = _sun_masks(scale)
+    padded = np.pad(norm, size, mode="constant", constant_values=np.nan)
+    for index in np.argsort(-blurred[ys, xs])[:SUN_PEAKS]:
+        y, x = ys[index] + size, xs[index] + size
+        patch = padded[y - size : y + size + 1, x - size : x + size + 1]
+        centre = _finite_mean(patch[core])
+        if centre < SUN_CORE or centre - _finite_mean(patch[far]) < SUN_DROP:
+            continue
+        if min(_finite_mean(patch[s]) for s in sectors) >= SUN_RING:
+            return True
+    return False
+
+
 def _crop(box: tuple[int, int, int, int]) -> str:
     x, y, w, h = box
     return f"crop={w}:{h}:{x}:{y}"
@@ -374,6 +436,7 @@ class Measured:
     fast: list[list[float]]
     faces: list[list[tuple[float, float, float, float]]]
     exposure: list[tuple[float, float]]
+    sun: list[int]
 
 
 def _columns(values: np.ndarray) -> np.ndarray:
@@ -427,7 +490,7 @@ def measure(
     blown share, motion), the edge and fast-motion profiles, the faces (fractions of the
     frame) and (crushed, blown). Brightness and exposure come from `luma` (the raw Y planes of
     the same frames, in `levels`); without it from the gray frame, as full range."""
-    samples, edges, fast, faces, shares = [], [], [], [], []
+    samples, edges, fast, faces, shares, suns = [], [], [], [], [], []
     previous: np.ndarray | None = None
     planes = iter(luma) if luma is not None else None
     levels = levels or FULL_RANGE
@@ -443,6 +506,7 @@ def measure(
         motion = 0.0 if diff is None else float(diff.mean()) / 255.0
         samples.append((round(index / fps, 3), sharpness, brightness, clipped, motion))
         shares.append((round(crushed, 6), round(blown, 6)))
+        suns.append(int(sun_in_frame(plane, levels)))
         edges.append(edge_profile(gray))
         fast.append(fast_profile(diff))
         height, width = gray.shape
@@ -451,7 +515,7 @@ def measure(
         previous = gray
     if planes is not None and next(planes, None) is not None:
         raise AnalysisError("the luma planes do not match the sampled frames")
-    return Measured(samples, edges, fast, faces, shares)
+    return Measured(samples, edges, fast, faces, shares, suns)
 
 
 def analyse(
@@ -509,6 +573,7 @@ def analyse(
         fast=measured.fast,
         faces=measured.faces,
         exposure=measured.exposure,
+        sun=measured.sun,
         color_range=tagged,
         face_confidence=None if faces is None else faces.min_confidence,
         cuts=scene_cuts(proxy, analysis.scene_threshold, box, tools),
@@ -622,6 +687,7 @@ class Candidate:
     blown: float = 0.0
     exposure_score: float = 1.0
     overexposed: bool = False
+    sun_share: float = 0.0  # share of the candidate's samples with the sun in frame
     edges: tuple[float, ...] = ()  # the mean edge profile over the candidate's samples
     fast: tuple[float, ...] = ()  # the mean fast-motion profile (motion samples only)
 
@@ -636,7 +702,8 @@ class Candidate:
             + scoring.motion * self.motion_score
             + scoring.exposure * self.exposure_score
         )
-        raw = (good - scoring.face_penalty * face_penalty) / weights
+        penalty = scoring.face_penalty * face_penalty + scoring.sun_penalty * self.sun_share
+        raw = (good - penalty) / weights
         return round(calibrated(raw, scoring.calibration), 4)
 
 
@@ -670,6 +737,7 @@ def candidates(
         shares = [measures.exposure[i] for i in rows] if measures.exposure else [(0.0, 0.0)]
         crushed = sum(c for c, _ in shares) / len(shares)
         blown = sum(b for _, b in shares) / len(shares)
+        sun_share = sum(measures.sun[i] for i in rows) / len(rows) if measures.sun else 0.0
         found.append(
             Candidate(
                 clip=measures.clip,
@@ -688,6 +756,7 @@ def candidates(
                 blown=round(blown, 5),
                 exposure_score=round(exposure_score(crushed, blown, exposure), 4),
                 overexposed=overexposed(crushed, blown, exposure),
+                sun_share=round(sun_share, 4),
                 edges=tuple(round(float(v), 5) for v in edges),
                 fast=tuple(round(float(v), 5) for v in fast) if moving else (),
             )
