@@ -189,7 +189,6 @@ def cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         store_dir=store, work_dir=work))  # fmt: skip
     monkeypatch.setattr(Tools, "find", classmethod(lambda cls: None))
     monkeypatch.setattr(checkset, "Detectors", lambda settings: fake)
-    monkeypatch.setattr(checkset, "load_ingest_settings", lambda: SimpleNamespace(source=source))
     frame4k = np.ones((2160, 3840, 3), np.uint8)
     monkeypatch.setattr(checkset, "grab_frame", lambda clip, t, tools: frame4k)
     return SimpleNamespace(plan=plan, path=path, folder=work / checkset.FOLDER, fake=fake)
@@ -244,13 +243,19 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     assert "f001.jpg is missing" in capsys.readouterr().err
 
 
-def test_extra_frames_need_clips_and_avoid_plan_shots(cli: SimpleNamespace, capsys: Any) -> None:
+def test_extra_frames_need_clips_and_avoid_plan_shots(
+    cli: SimpleNamespace, capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     plan_module.decide(cli.path, "approved", 30, AT)
     shot = cli.plan.shots[0]
     assert checkset.in_shot(cli.plan, shot.clip, shot.start + 0.5)
     assert checkset.in_shot(cli.plan, shot.clip, shot.end + 1.0)  # within the margin
     assert not checkset.in_shot(cli.plan, "elsewhere.MP4", shot.start)
-    for path in Path(shot.clip).parent.glob("*.MP4"):
-        path.unlink()
+    short = tuple(
+        c.model_copy(update={"info": c.info.model_copy(update={"duration": 2.0})})
+        for c in cli.plan.clips
+    )
+    stored = SimpleNamespace(plan=cli.plan.model_copy(update={"clips": short}), approved=True)
+    monkeypatch.setattr(checkset, "stored_plans", lambda folder: [stored])
     assert checkset.main(["pick", "--date", cli.plan.date, "--extra", "3"]) == 1
-    assert "no clips in" in capsys.readouterr().err
+    assert "no clips in the plan" in capsys.readouterr().err

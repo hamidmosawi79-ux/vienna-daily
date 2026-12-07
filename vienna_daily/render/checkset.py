@@ -37,7 +37,6 @@ from vienna_daily.contracts import ShotPlan
 from vienna_daily.contracts.base import describe_errors
 from vienna_daily.core import ConfigError, build_paths, load_config
 from vienna_daily.ingest.index import fingerprint
-from vienna_daily.ingest.settings import load_ingest_settings
 from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
 from vienna_daily.render.masks import Rect, cover, frame_areas, hold
 from vienna_daily.render.privacy_settings import PrivacySettings, load_privacy_settings
@@ -340,18 +339,21 @@ def _pick(
     if not approved:
         raise CheckSetError(f"no APPROVED shot plan for {args.date}")
     plan = approved[-1].plan
-    source = load_ingest_settings().source
-    clips = sorted(str(p) for p in source.glob("*.MP4"))
+    # (path, seconds) of every clip the planner looked at (all of the footage folder)
+    clips = [(c.path, c.info.duration) for c in plan.clips if c.info.duration > 3]
     rng = random.Random(args.seed)
 
     def frame_at(clip: str, t: float) -> np.ndarray[Any, Any]:
         return grab_frame(Path(clip), t, tools)
 
     if args.extra and not clips:
-        raise CheckSetError(f"no clips in {source} for the extra frames")
+        raise CheckSetError(f"no clips in the plan of {args.date} for the extra frames")
     # clips may be drawn more than once (there are fewer clips than extra frames); a set so
     # the same moment is never picked twice
-    draws = {(rng.choice(clips), round(rng.uniform(5, 60), 1)) for _ in range(args.extra * 3)}
+    draws = set()
+    for _ in range(args.extra * 3):
+        clip, seconds = rng.choice(clips)
+        draws.add((clip, round(rng.uniform(1, seconds - 1), 1)))
     pool = sorted(d for d in draws if not in_shot(plan, *d))
     extra = busiest(pool, args.extra, detectors, frame_at)
     chosen = [*pick_times(plan), *(("", c, t) for c, t in extra)]
