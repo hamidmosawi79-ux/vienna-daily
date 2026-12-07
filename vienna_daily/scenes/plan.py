@@ -64,7 +64,7 @@ PLAN_FILE = re.compile(r"^shot-plan-(\d{4}-\d{2}-\d{2})-(\d{2})\.json$")
 ONLY_16X9 = "16:9 only: 9:16 would need more than {limit}x upscaling"
 NO_SHOTS = "no usable shots"
 OTHER_TIME = "{tag} clip: not used in a {plan} plan"
-EXPOSURE_NOTE = "exposure: {n} of {of} candidates excluded (crushed or blown)"
+EXPOSURE_NOTE = "exposure: {n} of {of} excluded"
 
 Span = tuple[float, float]
 
