@@ -10,7 +10,14 @@ import numpy as np
 import pytest
 
 from vienna_daily.render import detectors as det
-from vienna_daily.render.detectors import Box, DetectorError, Detectors, check_model, lpd_priors
+from vienna_daily.render.detectors import (
+    Box,
+    DetectorError,
+    Detectors,
+    check_model,
+    grid_of,
+    lpd_priors,
+)
 from vienna_daily.render.masks import cover, frame_areas, hold, pixelate, plate_zone
 from vienna_daily.render.privacy_settings import (
     PrivacyConfigError,
@@ -150,7 +157,7 @@ def test_objects_decode_people_and_vehicles(
     rows[2, :5] = (0, 0, 0, 0, 0.9)
     rows[2, 5 + 16] = 1.0
     monkeypatch.setattr(detectors, "_objects", FakeNet(rows[None]))
-    whole = detectors.settings.model_copy(update={"object_tiles": (1, 1)})  # one pass only
+    whole = detectors.settings.model_copy(update={"object_tiles": (1, 1), "small_tile_up": 1.0})
     monkeypatch.setattr(detectors, "settings", whole)
     found = detectors.objects(np.zeros((2160, 3840, 3), np.uint8))
     assert sorted(b.kind for b in found) == ["person", "vehicle"]
@@ -170,7 +177,7 @@ def test_objects_also_run_on_overlapping_tiles(
 
     monkeypatch.setattr(detectors, "_yolox", yolox)
     tiles = detectors.settings.model_copy(
-        update={"object_tiles": (3, 2), "object_tile_overlap": 0.2}
+        update={"object_tiles": (3, 2), "object_tile_overlap": 0.2, "small_tile_up": 1.0}
     )
     monkeypatch.setattr(detectors, "settings", tiles)
     found = detectors.objects(np.zeros((2160, 3840, 3), np.uint8))
@@ -178,6 +185,28 @@ def test_objects_also_run_on_overlapping_tiles(
     assert all(size == (1477, 1200) for size in seen[1:])  # 3840 / 2.6, 2160 / 1.8
     assert len(found) == 6  # ... offset into each tile: six people, duplicates merged by NMS
     assert sorted({round(b.x) for b in found}) == [10, 1192, 2373]  # 10 + round(1477 x 0.8)
+
+
+def test_small_people_are_looked_for_on_upscaled_tiles(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[int, int]] = []
+
+    def yolox(image: Any) -> list[Box]:
+        seen.append((image.shape[1], image.shape[0]))
+        return [Box("person", 1, 1, 5, 15, 0.9), Box("vehicle", 1, 1, 5, 5, 0.9)]
+
+    monkeypatch.setattr(detectors, "_yolox", yolox)
+    small = detectors.settings.model_copy(
+        update={"object_tiles": (1, 1), "small_tile_up": 2.0, "small_tile_overlap": 0.2}
+    )
+    monkeypatch.setattr(detectors, "settings", small)
+    found = detectors.objects(np.zeros((600, 800, 3), np.uint8))
+    assert seen[0] == (800, 600) and len(seen) == 1 + 3 * 3  # tiles of <= 320 px: 3 x 3
+    assert max(seen[1:]) <= (320, 320)  # YOLOX sees each at 640: upscaled 2x
+    assert sum(b.kind == "vehicle" for b in found) == 1  # only people come from the small tiles
+    assert sum(b.kind == "person" for b in found) == 9  # one per tile (different places)
+    assert grid_of(100, 100, 320, 0.2) == [(0, 0, 100, 100)]
 
 
 def test_plates_decode_filter_and_vehicle_crops(
@@ -225,10 +254,18 @@ def test_faces_are_scaled_back_to_source_pixels(
 
     monkeypatch.setattr(detectors, "_face", Face())
     monkeypatch.setattr(detectors, "_face_size", None)
-    half = detectors.settings.model_copy(update={"face_scale": 0.5})  # not the config's value
+    half = detectors.settings.model_copy(update={"face_scale": 0.5, "small_tile_up": 1.0})
     monkeypatch.setattr(detectors, "settings", half)
     (face,) = detectors.faces(np.zeros((2160, 3840, 3), np.uint8))
     assert (face.x, face.y, face.w, face.h) == (20, 40, 60, 80)
+    tiles = half.model_copy(update={"small_tile_up": 2.0, "small_tiles": (2, 2)})
+    monkeypatch.setattr(detectors, "settings", tiles)
+    found = detectors.faces(np.zeros((2160, 3840, 3), np.uint8))
+    assert len(found) == 1 + 4  # the frame, then four 2x tiles (all different places)
+    assert {(b.w, b.h) for b in found[1:]} == {(15, 20)}  # 30 x 40 in a 2x tile
+    assert (
+        min(b.x for b in found[1:]) == 5 and max(b.x for b in found[1:]) == 3840 - 2134 + 5
+    )  # last tile at the edge
 
 
 # ---------------------------------------------------------------------------------- masks
@@ -270,6 +307,10 @@ def test_a_vehicle_gets_its_plate_zone_unless_a_plate_was_found_there() -> None:
     assert zone[0] < x and zone[1] < y and zone[2] > x + w
     plate = Box("plate", 1150, 1200, 80, 20, 0.9)  # inside the zone: only the plate itself
     assert len(frame_areas([car, plate], S, SIZE)) == 1
+    unsure = Box("plate", 1150, 1200, 80, 20, S.fallback.plate_keep_confidence - 0.01)
+    assert len(frame_areas([car, unsure], S, SIZE)) == 2  # not sure: the zone stays
+    narrow = Box("plate", 1150, 1200, 20, 20, 0.9)  # sure, but cannot cover a 21 px plate
+    assert len(frame_areas([car, narrow], S, SIZE)) == 2
 
 
 def test_hold_spreads_areas_to_neighbours() -> None:

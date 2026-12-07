@@ -1,0 +1,33 @@
+# Model licences and training data
+
+The privacy blur (Stage 7b) and the shot planner (Stage 6) use three detection models. All
+three are committed in `assets/models` with their licence files and are SHA-256 checked before
+every use (`vienna_daily/render/detectors.py`).
+
+| Model | File | Publisher | Weight licence | Trained on |
+|---|---|---|---|---|
+| YuNet (faces) | `face_detection_yunet_2023mar.onnx` | OpenCV Zoo | MIT (`LICENSE-yunet.txt`) | WIDER FACE |
+| LPD-YuNet (plates) | `license_plate_detection_lpd_yunet_2023mar.onnx` | OpenCV Zoo | Apache-2.0 (`LICENSE-lpd-yunet.txt`) | CCPD (Chinese plates) |
+| YOLOX-s (people, vehicles) | `object_detection_yolox_2022nov.onnx` | OpenCV Zoo | Apache-2.0 (`LICENSE-yolox.txt`) | COCO |
+
+## Rule (lead decision, 2026-12-07)
+
+- We rely on the licence that the model's **publisher** gives the **weights** (not only the
+  code). A model is used only when that licence is clear and permits our use.
+- Never AGPL or GPL models (e.g. Ultralytics YOLO, YOLOv5-face, YOLOv9 code).
+- Not used because the weight licence is unclear: DSFD (Tencent, own licence file), RetinaFace
+  weights trained on WIDER FACE, open-image-models plate detectors (MIT repository, weights
+  derived from GPL-3 YOLOv9). SCRFD (InsightFace): weights are non-commercial.
+
+## Known risk: training data
+
+YuNet is trained on WIDER FACE. Mirrors of WIDER FACE (e.g. Hugging Face) tag the dataset
+CC BY-NC-ND 4.0 (non-commercial). Its publisher (OpenCV Zoo) releases the YuNet weights under
+MIT, and we rely on that licence. Whether the dataset's terms reach a model trained on it is
+legally unsettled; this is a known, accepted risk, to be revisited if OpenCV Zoo changes the
+licence or the channel's use changes.
+
+## Adding a model
+
+Record it in this table first: publisher, weight licence (with the licence file committed next
+to the model), training data, and the SHA-256 in the code. Then the separate review.

@@ -48,6 +48,19 @@ def plate_zone(vehicle: Box, s: PrivacySettings) -> tuple[float, float, float, f
     )
 
 
+def _replaces_zone(plate: Box, vehicle: Box, zone: tuple[float, float, float, float],
+                   s: PrivacySettings) -> bool:  # fmt: skip
+    """A found plate switches off its vehicle's zone only when it is sure (confidence) and its
+    pixelated area would cover a plate of the size expected on that vehicle: a misplaced or
+    too small low-confidence box must not leave the real plate half visible."""
+    if not _inside(plate, zone) or plate.score < s.fallback.plate_keep_confidence:
+        return False
+    expected = vehicle.h * s.fallback.vehicle_plate_ratio
+    grown_w = plate.w + 2 * max(s.blur.min_pad_px, s.blur.dilate * plate.w)
+    grown_h = plate.h + 2 * max(s.blur.min_pad_px, s.blur.dilate * plate.h)
+    return grown_h >= expected and grown_w >= expected * s.fallback.plate_aspect
+
+
 def _inside(box: Box, area: tuple[float, float, float, float]) -> bool:
     cx, cy = box.x + box.w / 2, box.y + box.h / 2
     x, y, w, h = area
@@ -75,7 +88,7 @@ def frame_areas(
             and b.h * f.vehicle_plate_ratio * scale >= f.margin * need.min_plate_height_px
         ):
             zone = plate_zone(b, s)
-            if not any(_inside(p, zone) for p in plates):
+            if not any(_replaces_zone(p, b, zone, s) for p in plates):
                 raw.append(zone)
     return [r for r in (_grow(*a, s, size) for a in raw) if r is not None]
 

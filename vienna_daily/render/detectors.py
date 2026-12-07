@@ -42,7 +42,7 @@ OBJECT_SHA256 = (
     "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"  # pragma: allowlist secret
 )
 # Bump when detection changes in a way the settings do not show (part of the cache key).
-DETECTOR_VERSION = "2"  # 2: YOLOX on tiles too
+DETECTOR_VERSION = "3"  # 2: YOLOX on tiles; 3: upscaled small tiles
 
 Kind = Literal["face", "plate", "person", "vehicle"]
 PERSON = 0
@@ -54,6 +54,28 @@ LPD_MIN_SIZES = ((10, 16, 24), (32, 48), (64, 96), (128, 192, 256))
 LPD_STRIDES = (8, 16, 32, 64)
 VEHICLE_CROP = 640  # longest side of a vehicle crop given to LPD-YuNet
 NMS_IOU = 0.4
+
+
+def grid(
+    width: int, height: int, cols: int, rows: int, over: float
+) -> list[tuple[int, int, int, int]]:
+    """(x0, y0, w, h) of `cols` x `rows` tiles covering width x height, each sharing `over` of
+    its size with the next."""
+    tw = math.ceil(width / (cols - (cols - 1) * over))
+    th = math.ceil(height / (rows - (rows - 1) * over))
+    return [
+        (min(width - tw, round(c * tw * (1 - over))), min(height - th, round(r * th * (1 - over))),
+         tw, th)
+        for r in range(rows) for c in range(cols)
+    ]  # fmt: skip
+
+
+def grid_of(width: int, height: int, side: float, over: float) -> list[tuple[int, int, int, int]]:
+    """Tiles of at most about `side` px covering width x height (overlap `over`)."""
+    step = side * (1 - over)
+    cols = 1 if width <= side else math.ceil((width - side) / step) + 1
+    rows = 1 if height <= side else math.ceil((height - side) / step) + 1
+    return grid(width, height, cols, rows, over)
 
 
 class DetectorError(Exception):
@@ -169,17 +191,30 @@ class Detectors:
         scale = self.settings.face_scale
         h, w = frame.shape[:2]
         size = (max(1, round(w * scale)), max(1, round(h * scale)))
+        small = frame if size == (w, h) else cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        boxes = self._yunet(small, scale, 0, 0)
+        up = self.settings.small_tile_up
+        if up > 1:  # small faces: overlapping tiles, each upscaled
+            cols, rows = self.settings.small_tiles
+            for x0, y0, tw, th in grid(w, h, cols, rows, self.settings.small_tile_overlap):
+                part = frame[y0 : y0 + th, x0 : x0 + tw]
+                big = (round(tw * up), round(th * up))
+                tile = cv2.resize(part, big, interpolation=cv2.INTER_CUBIC)
+                boxes += self._yunet(tile, up, x0, y0)
+            boxes = _nms(boxes, self.settings.face_min_confidence)
+        return boxes
+
+    def _yunet(self, image: np.ndarray[Any, Any], scale: float, x0: int, y0: int) -> list[Box]:
+        """Faces in `image` (the frame scaled by `scale`, its origin at x0, y0 of the frame)."""
+        size = (image.shape[1], image.shape[0])
         if size != self._face_size:
             self._face.setInputSize(size)
             self._face_size = size
-        small = frame if size == (w, h) else cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
-        _, found = self._face.detect(small)
+        _, found = self._face.detect(image)
         if found is None:
             return []
-        return [
-            Box("face", f[0] / scale, f[1] / scale, f[2] / scale, f[3] / scale, float(f[-1]))
-            for f in found
-        ]
+        return [Box("face", f[0] / scale + x0, f[1] / scale + y0, f[2] / scale, f[3] / scale,
+                    float(f[-1])) for f in found]  # fmt: skip
 
     def objects(self, frame: np.ndarray[Any, Any]) -> list[Box]:
         """People and vehicles: YOLOX on the whole frame and on overlapping tiles (one 640 px
@@ -187,17 +222,16 @@ class Detectors:
         found = self._yolox(frame)
         h, w = frame.shape[:2]
         cols, rows = self.settings.object_tiles
-        if cols * rows > 1:
-            over = self.settings.object_tile_overlap
-            tw, th = (
-                math.ceil(w / (cols - (cols - 1) * over)),
-                math.ceil(h / (rows - (rows - 1) * over)),
-            )
-            for r in range(rows):
-                for c in range(cols):
-                    x0 = min(w - tw, round(c * tw * (1 - over))) if cols > 1 else 0
-                    y0 = min(h - th, round(r * th * (1 - over))) if rows > 1 else 0
-                    for b in self._yolox(frame[y0 : y0 + th, x0 : x0 + tw]):
+        tiles = grid(w, h, cols, rows, self.settings.object_tile_overlap) if cols * rows > 1 else []
+        for x0, y0, tw, th in tiles:
+            for b in self._yolox(frame[y0 : y0 + th, x0 : x0 + tw]):
+                found.append(Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score))
+        up = self.settings.small_tile_up
+        if up > 1:  # small people: tiles YOLOX sees upscaled `up` times (input fixed at 640)
+            side = YOLOX_SIZE / up
+            for x0, y0, tw, th in grid_of(w, h, side, self.settings.small_tile_overlap):
+                for b in self._yolox(frame[y0 : y0 + th, x0 : x0 + tw]):
+                    if b.kind == "person":
                         found.append(Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score))
         threshold = self.settings.object_min_confidence
         return [*_nms([b for b in found if b.kind == "person"], threshold),

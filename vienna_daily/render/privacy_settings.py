@@ -29,6 +29,9 @@ class Detection(_Strict):
     object_min_confidence: float = Field(gt=0, lt=1)
     object_tiles: tuple[int, int]  # columns, rows of YOLOX tiles (plus the whole frame)
     object_tile_overlap: float = Field(ge=0, le=0.5)  # share of a tile shared with the next
+    small_tiles: tuple[int, int]  # columns, rows of upscaled YuNet tiles
+    small_tile_overlap: float = Field(ge=0, le=0.5)
+    small_tile_up: float = Field(ge=1, le=4)  # 1: no small-face / small-person pass
     plate_min_confidence: float = Field(gt=0, lt=1)
     plate_input_width: int = Field(ge=320, le=3840, multiple_of=32)
     plate_min_aspect: float = Field(gt=0)
@@ -38,8 +41,8 @@ class Detection(_Strict):
     def _check(self) -> Self:
         if self.plate_min_aspect >= self.plate_max_aspect:
             raise ValueError("plate_min_aspect must be below plate_max_aspect")
-        if not all(1 <= n <= 4 for n in self.object_tiles):
-            raise ValueError("object_tiles must be 1..4 columns and 1..4 rows")
+        if not all(1 <= n <= 4 for n in (*self.object_tiles, *self.small_tiles)):
+            raise ValueError("object_tiles and small_tiles: 1..4 columns and 1..4 rows")
         return self
 
 
@@ -53,6 +56,8 @@ class Fallback(_Strict):
     person_face_ratio: float = Field(gt=0, le=1)
     head_share: float = Field(gt=0, le=1)
     vehicle_plate_ratio: float = Field(gt=0, le=1)
+    plate_keep_confidence: float = Field(gt=0, lt=1)
+    plate_aspect: float = Field(gt=1)
     plate_zone: tuple[float, float, float, float]
 
     @model_validator(mode="after")
@@ -89,7 +94,11 @@ def parse_privacy_settings(data: object, where: str = "config/privacy.yaml") -> 
     if not isinstance(data, dict):
         raise PrivacyConfigError(f"{where} must be a mapping")
     data = upgrade("privacy", data, PrivacyConfigError, where)
-    for section, key in (("fallback", "plate_zone"), ("detection", "object_tiles")):
+    for section, key in (
+        ("fallback", "plate_zone"),
+        ("detection", "object_tiles"),
+        ("detection", "small_tiles"),
+    ):
         if isinstance(data.get(section), dict) and isinstance(data[section].get(key), list):
             data[section] = {**data[section], key: tuple(data[section][key])}  # YAML: no tuples
     try:
