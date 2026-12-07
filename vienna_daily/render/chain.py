@@ -84,15 +84,16 @@ def section_fades(count: int, v: VideoSettings) -> list[tuple[bool, bool]]:
 
 
 def gain(i: int, total: int, fade: tuple[bool, bool], ramp: int) -> float:
-    """The brightness of frame `i` of `total` (0..1): a ramp of `ramp` frames at a faded end."""
+    """The brightness of frame `i` of `total` (0..1): at a faded end a ramp of `ramp` frames
+    from black (the first / last frame is black: a true dip)."""
     if ramp <= 0:
         return 1.0
     value = 1.0
     if fade[0]:
-        value = min(value, (i + 1) / (ramp + 1))
+        value = min(value, i / ramp)
     if fade[1]:
-        value = min(value, (total - i) / (ramp + 1))
-    return value
+        value = min(value, (total - 1 - i) / ramp)
+    return max(0.0, value)
 
 
 # -------------------------------------------------------------------------------- privacy
@@ -166,11 +167,33 @@ def privacy_frames(
             raise ChainError(str(exc)) from None
 
     every, reach = s.detection.every_nth_frame, s.blur.hold_frames
-    for image, areas in held(images(), detect, every, reach):
+    total = round((shot.end - shot.start) * OUTPUT_FPS)
+    for image, areas in held(exactly(images(), total, shot), detect, every, reach):
         own = np.array(image)  # the stream's buffer is read-only
         pixelate(own, [(a - x0, b - y0, c - x0, d - y0) for a, b, c, d in areas], s)
         stats.frames += 1
         yield own
+
+
+def exactly(
+    images: Iterator[np.ndarray[Any, Any]], total: int, shot: Shot
+) -> Iterator[np.ndarray[Any, Any]]:
+    """Exactly `total` frames (the plan's length): one more from the stream is dropped, one
+    short is padded with the last frame (ffmpeg's fps filter rounds at the ends); anything
+    else is a shot read only in part and is never rendered."""
+    count = 0
+    last: np.ndarray[Any, Any] | None = None
+    for image in images:
+        if count == total:
+            break
+        last = image
+        count += 1
+        yield image
+    if count == total - 1 and last is not None:
+        yield last
+    elif count < total:
+        raise ChainError(f"shot {shot.id}: only {count} of {total} frames were read from "
+                         f"{shot.clip}")  # fmt: skip
 
 
 def to_output(
@@ -198,6 +221,11 @@ def encoder_args(encoder: Encoder, profile: RenderProfile) -> list[str]:
         *codec,
         *("-profile:v", profile.video_profile, "-r", profile.fps, "-fps_mode", "cfr"),
         *("-b:v", profile.video_bitrate, "-maxrate", profile.maxrate, "-bufsize", profile.bufsize),
+        # the sources are BT.709 SDR (check_sdr): ffmpeg's default matrix is used both ways
+        # (YUV -> BGR when reading, BGR -> YUV here), so the source's YUV values pass through;
+        # the output says what they are
+        *("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"),
+        *("-color_range", "tv"),
         "-an",
     ]
 
@@ -266,12 +294,28 @@ class Segment:
         self._errors.close()
 
 
+def quoted(path: Path) -> str:
+    """`path` for a single-quoted entry of ffmpeg's concat list (a ' ends the quote)."""
+    return path.resolve().as_posix().replace("'", "'\\''")
+
+
+def frame_count(tools: Tools, path: Path) -> int:
+    """The video frames the MP4 at `path` says it holds."""
+    done = tools.run(
+        [tools.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=nb_frames", "-of", "default=nw=1:nk=1", str(path)],
+        capture_output=True, timeout=120, check=False,
+    )  # fmt: skip
+    try:
+        return int((done.stdout or b"").decode().strip())
+    except ValueError:
+        raise ChainError(f"ffprobe cannot count the frames of {path.name}") from None
+
+
 def join(tools: Tools, segments: Sequence[Path], target: Path) -> None:
     """The segments one after the other by stream copy (same encoder and settings)."""
     listing = target.with_suffix(".txt")
-    listing.write_text(
-        "".join(f"file '{p.resolve().as_posix()}'\n" for p in segments), encoding="utf-8"
-    )
+    listing.write_text("".join(f"file '{quoted(p)}'\n" for p in segments), encoding="utf-8")
     done = tools.run(
         [tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0",
          "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(target)],
@@ -351,9 +395,11 @@ def render_videos(
         assert box is not None  # shot_windows gives a window for every profile in use
         total = round((shot.end - shot.start) * OUTPUT_FPS)
         stat = ShotStats(shot.id)
-        writers = {name: Segment(tools, profiles[name], chosen[name],
-                                 work / f"{name}-{shot.id}.mp4") for name in uses}  # fmt: skip
+        writers: dict[str, Segment] = {}
         try:
+            for name in uses:  # one by one: a failed start stops the ones already started
+                writers[name] = Segment(tools, profiles[name], chosen[name],
+                                        work / f"{name}-{shot.id}.mp4")  # fmt: skip
             for i, image in enumerate(privacy_frames(shot, windows, frames, detectors, s,
                                                      sizes[shot.clip], stat)):  # fmt: skip
                 for name, writer in writers.items():
@@ -362,9 +408,6 @@ def render_videos(
                     if g < 1.0:
                         out = cv2.convertScaleAbs(out, alpha=g)
                     writer.write(out)
-            if stat.frames < 0.9 * total - 1:  # a shot only partly read is never rendered
-                raise ChainError(f"shot {shot.id}: only {stat.frames} of about {total} frames "
-                                 f"were read from {shot.clip}")  # fmt: skip
             for name, writer in writers.items():
                 writer.finish()
                 segments[name][uses[name][0]] = writer.path
@@ -383,5 +426,8 @@ def render_videos(
             raise ChainError(f"{name}: a shot of its order is not in the plan's shots")
         target = work / f"{name}-video.mp4"
         join(tools, done, target)
+        found = frame_count(tools, target)
+        if found != counted[name]:
+            raise ChainError(f"{target.name} holds {found} frames, {counted[name]} were encoded")
         videos[name] = ProfileVideo(name, chosen[name], target, counted[name])
     return ChainResult(videos, stats)

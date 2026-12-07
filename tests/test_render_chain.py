@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import json
+import random
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
@@ -29,9 +31,10 @@ from vienna_daily.render.chain import (
     section_fades,
 )
 from vienna_daily.render.detectors import Box
+from vienna_daily.render.masks import hold
 from vienna_daily.render.privacy_settings import load_privacy_settings
 from vienna_daily.render.proof import ProofError
-from vienna_daily.render.windows import shot_windows
+from vienna_daily.render.windows import Window, shot_windows
 from vienna_daily.scenes.analysis import Tools
 
 S = load_privacy_settings()
@@ -53,6 +56,8 @@ class FakeDetectors:
 
 
 def synthetic(missing: int = 0) -> Any:
+    """A stream of `round(seconds * fps) - missing` frames (negative: more than planned)."""
+
     def frames(
         shot: Shot, box: tuple[int, int, int, int], fps: float
     ) -> Iterator[tuple[float, np.ndarray[Any, Any]]]:
@@ -94,8 +99,10 @@ def test_fades_only_between_sections() -> None:
 
 
 def test_gain_ramps_at_faded_ends() -> None:
-    assert [gain(i, 10, (True, False), 3) for i in range(4)] == [0.25, 0.5, 0.75, 1.0]
-    assert [gain(i, 10, (False, True), 3) for i in range(6, 10)] == [1.0, 0.75, 0.5, 0.25]
+    third = pytest.approx([0.0, 1 / 3, 2 / 3, 1.0])
+    assert [gain(i, 10, (True, False), 3) for i in range(4)] == third  # from black
+    assert [gain(i, 10, (False, True), 3) for i in range(9, 5, -1)] == third  # to black
+    assert gain(10, 10, (False, True), 3) == 0.0  # never negative
     assert gain(0, 10, (True, True), 0) == 1.0  # no fade length
     assert gain(5, 10, (False, False), 3) == 1.0
 
@@ -244,7 +251,7 @@ def test_a_shot_read_only_in_part_is_never_rendered(
     plan: ShotPlan, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(chain, "OUTPUT_FPS", 2.0)
-    with pytest.raises(ChainError, match=r"shot s\d{3}: only 6 of about 12 frames"):
+    with pytest.raises(ChainError, match=r"shot s\d{3}: only 6 of 12 frames were read"):
         render_videos(plan, PROFILES, synthetic(missing=6), FakeDetectors(), S,  # type: ignore[arg-type]
                       VideoSettings(), Tools.find(), tmp_path,
                       {"long_16x9": "libx264", "vertical_9x16": "libx264"})  # fmt: skip
@@ -278,3 +285,65 @@ def test_the_chain_end_to_end(
         profile = PROFILES[name]
         assert (stream["width"], stream["height"]) == (profile.width, profile.height)
         assert int(stream["nb_read_frames"]) == video.frames
+
+
+def area_of(areas: list[list[tuple[int, int, int, int]]], img: np.ndarray[Any, Any]) -> Any:
+    return areas[int(img[0, 0])]
+
+
+def test_held_matches_masks_hold_on_random_inputs() -> None:
+    rng = random.Random(7)
+    for _ in range(200):
+        count, every = rng.randint(1, 30), rng.randint(1, 4)
+        reach = rng.randint(every - 1, every + 2)
+        areas: list[list[tuple[int, int, int, int]]] = [
+            [(i, rng.randint(0, 9), i + 1, 10)] for i in range(count)
+        ]
+        detect = functools.partial(area_of, areas)
+        streamed = list(held((np.full((1, 1), i) for i in range(count)), detect, every, reach))
+        planned = hold([areas[i] if i % every == 0 else None for i in range(count)], reach)
+        assert [sorted(a) for _, a in streamed] == [sorted(a) for a in planned]
+
+
+def test_a_shot_gets_exactly_its_planned_frames() -> None:
+    shot = SimpleNamespace(id="s001", clip="c.MP4")
+    frames = [np.full((1, 1), i) for i in range(5)]
+    assert [int(f[0, 0]) for f in chain.exactly(iter(frames), 4, shot)] == [0, 1, 2, 3]  # type: ignore[arg-type]
+    padded = [int(f[0, 0]) for f in chain.exactly(iter(frames), 6, shot)]  # type: ignore[arg-type]
+    assert padded == [0, 1, 2, 3, 4, 4]  # one short: the last frame again
+    with pytest.raises(ChainError, match="only 5 of 7 frames"):
+        list(chain.exactly(iter(frames), 7, shot))  # type: ignore[arg-type]
+
+
+def test_pixelation_lands_where_the_face_is_with_a_region_offset(plan: ShotPlan) -> None:
+    shot = plan.shots[0]
+    window = Window("16:9", 400, 300, 1920, 1080, 1.0)  # the region starts at (400, 300)
+    stats = chain.ShotStats(shot.id)
+    out = next(chain.privacy_frames(shot, [window], synthetic(), FakeDetectors(), S,  # type: ignore[arg-type]
+                                    (3840, 2160), stats))  # fmt: skip
+    face = out[200:280, 200:280, 1]  # the detector's box, in region pixels
+    assert face.std() < out[600:680, 600:680, 1].std()  # flattened there, detail elsewhere
+    assert out.shape == (1080, 1920, 3) and stats.found["face"] == stats.detected >= 1
+
+
+def test_concat_entries_quote_apostrophes() -> None:
+    assert chain.quoted(Path("C:/a/O'Brien/x.mp4")).endswith("/O'\\''Brien/x.mp4")
+
+
+def test_an_uncountable_video_is_an_error(tmp_path: Path) -> None:
+    def run(command: list[str], **kwargs: Any) -> Any:
+        return SimpleNamespace(returncode=1, stdout=b"N/A", stderr=b"")
+
+    with pytest.raises(ChainError, match=r"cannot count the frames of v\.mp4"):
+        chain.frame_count(Tools("ffmpeg", "ffprobe", run=run), tmp_path / "v.mp4")
+
+
+def test_a_joined_video_with_missing_frames_is_refused(
+    plan: ShotPlan, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chain, "OUTPUT_FPS", 2.0)
+    monkeypatch.setattr(chain, "frame_count", lambda tools, path: 1)
+    encoders: Any = {"long_16x9": "libx264", "vertical_9x16": "libx264"}
+    with pytest.raises(ChainError, match=r"long_16x9-video\.mp4 holds 1 frames, 360 were encoded"):
+        render_videos(plan, PROFILES, synthetic(missing=-1), FakeDetectors(), S,  # type: ignore[arg-type]
+                      VideoSettings(), Tools.find(), tmp_path, encoders)  # fmt: skip
