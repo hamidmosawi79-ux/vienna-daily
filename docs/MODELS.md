@@ -27,6 +27,22 @@ MIT, and we rely on that licence. Whether the dataset's terms reach a model trai
 legally unsettled; this is a known, accepted risk, to be revisited if OpenCV Zoo changes the
 licence or the channel's use changes.
 
+## Known limit: face recall (measured 2026-12-07)
+
+On the blind labelled check set (100 frames, data/store/privacy_check/labels-01.json; a face
+counts from 12 px wide in the output where it appears) the blur hides 39 of 45 readable faces
+= 86.7 % (plan frames and all frames, every and every 2nd frame; commit 0b860bc). Plates: 98.3 %
+on the plan frames, 97.4 % overall. Tried without reaching 95 % on faces: full-resolution YuNet
+(53 % -> 71 %), person and vehicle fallbacks from 0.7x the readable size (81 %), output-pixel
+judging and YOLOX tiles (80 %), YuNet on 2x upscaled tiles (87 %). The remaining misses are
+faces 10-35 px wide with no person detected around them (f006, f008, f013/f014, f015).
+
+Therefore: the face gate is a floor at the measured level (`check.min_recall_face` 0.866, no
+regression), plates keep 95 %. Compensating controls: the lead's proof sheet before any render
+is accepted (`python -m vienna_daily.render.proof`), and (next) a Stage 6 penalty for shots
+with people close to the camera. A stronger face model needs a publisher's clear weight
+licence (see the rule above).
+
 ## Adding a model
 
 Record it in this table first: publisher, weight licence (with the licence file committed next

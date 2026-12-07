@@ -304,6 +304,17 @@ their own git worktree and log the commit SHA.
   lead reviewed sheet f301fa4"; backup after: store-files-20261207-113905 (11 files).
   Rejections stored: 0001 232-260 s (A-pillar), 0005 64-72 s (wipers). Plan -01
   (2026-12-06, old footage source) stays rejected.
+- Stage 7b (2026-12-07): privacy blur. render/detectors.py (YuNet faces at full resolution
+  plus 4x3 tiles upscaled 2x; LPD-YuNet plates; YOLOX-s people and vehicles, whole frame plus
+  3x2 tiles), masks.py (pixelation, head-area and plate-zone fallbacks from 0.7x the readable
+  size, a found plate replaces its zone only when sure and big enough), windows.py (output
+  windows: privacy is judged and pixelated only inside them, in OUTPUT pixels: faces from
+  12 px wide, plates from 10 px tall), checkset.py (blind labelled check set: 100 frames,
+  data/store/privacy_check/labels-01.json; recall per plan / extra / all frames),
+  proof.py (the lead's proof sheet). Detection every 2nd output frame (same recall as every
+  frame). Check set at 0b860bc, every 2nd frame: plates 59/60 = 98.3 % on the plan frames,
+  74/76 = 97.4 % overall (gate 95 %); faces 39/45 = 86.7 % on both (known limit, below).
+  Detection ~2.5 s per detected 4K frame (with decoding): ~1.9 h for a 180 s video.
 
 ## Releases
 - v0.3.0 (2026-12-07): Stage 6 (scenes) complete; first approved shot plan
@@ -325,7 +336,16 @@ their own git worktree and log the commit SHA.
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 - HLG/HDR sources: proxies are HLG-tagged, not tone-mapped; decide HDR->SDR handling in
   Stage 6 render.
+- Face blur recall is 86.7 % (39/45 readable faces on the blind check set, 2026-12-07), not
+  95 %: our models (YuNet, YOLOX) miss faces 10-35 px wide with no person found around them.
+  The gate keeps this as a floor (check.min_recall_face 0.866, no regression). Compensating
+  controls: the lead's proof sheet before any render is accepted (`python -m
+  vienna_daily.render.proof --plan <plan>`, rejects via `scenes --reject-range`) and a
+  Stage 6 penalty for people close to the camera (next PR). See docs/MODELS.md.
 
 ## Next
-- Stage 7: starts after the lead's go.
+- Stage 6 follow-up (before the first render): person detection in the analysis, a score
+  penalty for shots with people close to the camera (person height in the output above a
+  config value), excluded above a second value; re-analysis of the footage.
+- Stage 7c-7f: video chain, overlay, QA/CLI/manifest, first render (v0.4.0).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).

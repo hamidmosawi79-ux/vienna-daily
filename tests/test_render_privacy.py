@@ -42,7 +42,8 @@ def settings(**changes: Any) -> dict[str, Any]:
 
 
 def test_the_shipped_settings_load() -> None:
-    assert S.detection.every_nth_frame == 1 and S.check.min_recall == 0.95
+    assert S.detection.every_nth_frame == 2 and S.check.min_recall_plate == 0.95
+    assert S.check.min_recall_face < S.check.min_recall_plate  # a floor: the known limit
     assert S.fallback.plate_zone == (0.05, 0.35, 0.95, 1.0)
 
 

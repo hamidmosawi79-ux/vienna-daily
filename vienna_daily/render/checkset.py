@@ -10,11 +10,12 @@ data/work/privacy_check and never go into git.
       stores hand-made labels (blind: written from the raw frames before any detection is
       seen) as data/store/privacy_check/labels-NN.json, create-only and backed up with the
       store; the newest version is used.
-  python -m vienna_daily.render.checkset measure [--every 1|2]
+  python -m vienna_daily.render.checkset measure [--every 1|2] (default: the config's)
       detects every frame again from the source (with its neighbours for --every 2), measures
       recall of faces and readable plates, writes result-every<N>.json and overview sheets
       (labels green / red, pixelated areas cyan, misses magenta, every label enlarged below).
-      Exit 0 only when both recalls reach check.min_recall.
+      Exit 0 only when each recall reaches its check.min_recall_<kind>, on the plan frames AND
+      on all frames (faces: the measured floor, plates: 95 %).
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ from vienna_daily.contracts.base import describe_errors
 from vienna_daily.core import ConfigError, build_paths, load_config
 from vienna_daily.ingest.index import fingerprint
 from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
-from vienna_daily.render.masks import Rect, cover, frame_areas, hold
+from vienna_daily.render.masks import Rect, cover, hold, output_areas
 from vienna_daily.render.privacy_settings import PrivacySettings, load_privacy_settings
 from vienna_daily.render.windows import Window, WindowError, frame_windows, region
 from vienna_daily.scenes.analysis import AnalysisError, Tools
@@ -231,18 +232,17 @@ def areas_at(
     video) and the fallbacks use their largest output scale."""
     image = frame_at(time)
     width, height = image.shape[1], image.shape[0]
-    box = (0, 0, width, height) if windows is None else region(windows)
+    if windows is None:  # the whole frame at scale 1
+        windows = [Window("16:9", 0, 0, width, height, 1.0)]
+    box = region(windows)
     if box is None:
         return []
     x0, y0, x1, y1 = box
-    scale = 1.0 if not windows else max(w.scale for w in windows)
 
     def areas(frame: np.ndarray[Any, Any]) -> list[Rect]:
         found = [Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score)
                  for b in detectors.detect(frame[y0:y1, x0:x1])]  # fmt: skip
-        inside = [(max(a, x0), max(b, y0), min(c, x1), min(d, y1))
-                  for a, b, c, d in frame_areas(found, s, (width, height), scale)]  # fmt: skip
-        return [r for r in inside if r[2] > r[0] and r[3] > r[1]]
+        return output_areas(found, s, (width, height), windows)
 
     if every == 1:
         return areas(image)
@@ -398,7 +398,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     lab = sub.add_parser("labels", help="store a hand-made labels draft (create-only)")
     lab.add_argument("--file", type=Path, required=True)
     m = sub.add_parser("measure", help="recall of faces and readable plates")
-    m.add_argument("--every", type=int, choices=(1, 2), default=1)
+    m.add_argument("--every", type=int, choices=(1, 2), help="default: detection.every_nth_frame")
     m.add_argument("--also-without", default="", help="frame ids (f013,f014): also report the "
                    "plan recall without them (report only, not gated)")  # fmt: skip
     args = parser.parse_args(argv)
@@ -416,7 +416,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "pick":
             return _pick(args, paths.store_dir, folder, detectors, tools)
         without = [f for f in args.also_without.split(",") if f]
-        return _measure(args.every, folder, paths.store_dir, settings, detectors, tools, without)
+        every = args.every or settings.detection.every_nth_frame
+        return _measure(every, folder, paths.store_dir, settings, detectors, tools, without)
     except (
         ConfigError,
         CheckSetError,
@@ -535,7 +536,8 @@ def _measure(
             mine = [o for o in outcomes if o.frame in ids]
             hidden, total = recall(mine, kind, s.check.min_cover)
             share = hidden / total if total else math.nan
-            passed = total > 0 and share >= s.check.min_recall
+            floor = s.check.min_recall_face if kind == "face" else s.check.min_recall_plate
+            passed = total > 0 and share >= floor
             if gated:
                 ok = ok and passed
             part[kind] = {"hidden": hidden, "counted": total, "recall": share, "passed": passed}

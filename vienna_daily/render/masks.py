@@ -22,6 +22,7 @@ import numpy as np
 
 from vienna_daily.render.detectors import Box
 from vienna_daily.render.privacy_settings import PrivacySettings
+from vienna_daily.render.windows import Window, region
 
 Rect = tuple[int, int, int, int]  # x0, y0, x1, y1 in source pixels, x1/y1 exclusive
 
@@ -91,6 +92,21 @@ def frame_areas(
             if not any(_replaces_zone(p, b, zone, s) for p in plates):
                 raw.append(zone)
     return [r for r in (_grow(*a, s, size) for a in raw) if r is not None]
+
+
+def output_areas(
+    boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int], windows: Sequence[Window]
+) -> list[Rect]:
+    """The areas to pixelate, only inside the region of the output windows (nothing else
+    reaches a video), with the fallbacks at the windows' largest output scale."""
+    box = region(windows)
+    if box is None:
+        return []
+    x0, y0, x1, y1 = box
+    scale = max(w.scale for w in windows)
+    inside = [(max(a, x0), max(b, y0), min(c, x1), min(d, y1))
+              for a, b, c, d in frame_areas(boxes, s, size, scale)]  # fmt: skip
+    return [r for r in inside if r[2] > r[0] and r[3] > r[1]]
 
 
 def hold(per_frame: Sequence[Sequence[Rect] | None], frames: int) -> list[list[Rect]]:

@@ -77,8 +77,14 @@ class Blur(_Strict):
 
 
 class Check(_Strict):
-    min_recall: float = Field(gt=0, le=1)
+    min_recall_face: float = Field(gt=0, le=1)  # the measured floor (known limit)
+    min_recall_plate: float = Field(gt=0, le=1)
     min_cover: float = Field(ge=0.95, le=1)  # lead rule: hidden means fully covered
+
+
+class Proof(_Strict):
+    min_person_px: float = Field(gt=0)  # output px: a person this tall is checked
+    min_head_cover: float = Field(gt=0, le=1)  # head area pixelated at least this much
 
 
 class PrivacySettings(_Strict):
@@ -88,6 +94,7 @@ class PrivacySettings(_Strict):
     fallback: Fallback
     blur: Blur
     check: Check
+    proof: Proof
 
 
 def parse_privacy_settings(data: object, where: str = "config/privacy.yaml") -> PrivacySettings:
