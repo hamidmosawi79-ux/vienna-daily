@@ -52,11 +52,12 @@ def settings(**change: Any) -> dict[str, Any]:
         "height": 1920,
         "min_seconds": 45,
         "max_seconds": 60,
-        "fps": 30,
+        "fps": "30000/1001",
         "video_bitrate": "12M",
         "maxrate": "12M",
         "bufsize": "24M",
         "audio_bitrate": "192k",
+        "safe_zone": {"top": 250, "bottom": 480, "left": 90, "right": 160},
     }
     return {**base, **change}
 
@@ -73,7 +74,7 @@ def test_the_project_profiles() -> None:
             "yuv420p",
         )
         assert (profile.fps, profile.video_bitrate, profile.maxrate, profile.bufsize) == (
-            30,
+            "30000/1001",
             "12M",
             "12M",
             "24M",
@@ -81,12 +82,20 @@ def test_the_project_profiles() -> None:
         assert (profile.audio_codec, profile.sample_rate, profile.channels) == ("aac", 48000, 2)
         assert profile.audio_bitrate == "192k"
         assert (profile.container, profile.faststart) == ("mp4", True)
+        assert profile.encoders == ("h264_qsv", "libx264")
+    assert (VERTICAL.safe_zone.bottom, VERTICAL.safe_zone.right, VERTICAL.text.whole) == (
+        480,
+        160,
+        True,
+    )
+    assert (long.safe_zone.top, long.safe_zone.left) == (54, 96)
+    assert (long.text.head_seconds, long.text.tail_seconds) == (30, 20)
 
 
 def test_encode_args() -> None:
     assert encode_args(VERTICAL) == [
         *("-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p"),
-        *("-r", "30", "-fps_mode", "cfr"),
+        *("-r", "30000/1001", "-fps_mode", "cfr"),
         *("-b:v", "12M", "-maxrate", "12M", "-bufsize", "24M"),
         *("-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k"),
         *("-movflags", "+faststart", "-f", "mp4"),
@@ -106,10 +115,23 @@ def test_encode_args() -> None:
         ({"faststart": False}, "faststart"),
         ({"channels": 1}, "channels"),
         ({"crf": 18}, "crf"),
+        ({"fps": 30}, "fps"),
+        ({"fps": "30/0"}, "fps"),
+        ({"fps": "600/2"}, "between 1 and 120"),
+        ({"fps": "60/2"}, "must be reduced: 30/1"),
+        ({"text": {"head_seconds": 30, "tail_seconds": 20}}, "longer than min_seconds"),
+        ({"encoders": []}, "encoders"),
+        ({"encoders": ["libx264", "libx264"]}, "must not repeat"),
+        ({"encoders": ["nvenc"]}, "encoders"),
+        ({"safe_zone": {"top": 1000, "bottom": 920, "left": 0, "right": 0}}, "no room"),
+        ({"safe_zone": {"top": 0, "bottom": 0, "left": 600, "right": 480}}, "no room"),
+        ({"safe_zone": None}, "safe_zone"),
+        ({"text": {"head_seconds": 30}}, "both"),
+        ({"text": {"head_seconds": 0, "tail_seconds": 0}}, "never show"),
     ],
 )
 def test_invalid_profiles_are_refused(change: dict[str, Any], message: str) -> None:
-    data = {"config_version": 1, "profiles": {"vertical_9x16": settings(**change)}}
+    data = {"config_version": 2, "profiles": {"vertical_9x16": settings(**change)}}
     with pytest.raises(RenderProfileError, match=message):
         parse_render_profiles(data)
 
@@ -117,11 +139,11 @@ def test_invalid_profiles_are_refused(change: dict[str, Any], message: str) -> N
 @pytest.mark.parametrize(
     ("data", "message"),
     [
-        ({"config_version": 1, "profiles": {}}, "'profiles' must map"),
-        ({"config_version": 1, "profiles": {"x": [1]}}, "must be a mapping"),
-        ({"config_version": 1, "profiles": {"Bad Name": settings()}}, "name"),
-        ({"config_version": 1, "profile": {}}, "'profile'"),
-        ({"config_version": 2}, "config_version 2"),
+        ({"config_version": 2, "profiles": {}}, "'profiles' must map"),
+        ({"config_version": 2, "profiles": {"x": [1]}}, "must be a mapping"),
+        ({"config_version": 2, "profiles": {"Bad Name": settings()}}, "name"),
+        ({"config_version": 2, "profile": {}}, "'profile'"),
+        ({"config_version": 3}, "config_version 3"),
     ],
 )
 def test_invalid_render_yaml_is_refused(data: dict[str, Any], message: str) -> None:
@@ -131,7 +153,7 @@ def test_invalid_render_yaml_is_refused(data: dict[str, Any], message: str) -> N
 
 def test_load_from_a_file(tmp_path: Path) -> None:
     path = tmp_path / "render.yaml"
-    path.write_text("config_version: 1\nprofiles:\n  p: {}\n", encoding="utf-8")
+    path.write_text("config_version: 2\nprofiles:\n  p: {}\n", encoding="utf-8")
     with pytest.raises(RenderProfileError, match="profile 'p'"):
         load_render_profiles(path)
 
@@ -149,8 +171,8 @@ def good_probe(profile: RenderProfile) -> dict[str, Any]:
                 "pix_fmt": "yuv420p",
                 "width": profile.width,
                 "height": profile.height,
-                "r_frame_rate": "30/1",
-                "avg_frame_rate": "30/1",
+                "r_frame_rate": "30000/1001",
+                "avg_frame_rate": "30000/1001",
             },
             {
                 "codec_type": "audio",
@@ -176,7 +198,8 @@ def test_a_matching_probe_has_no_problems() -> None:
         (0, {"pix_fmt": "yuv420p10le"}, "pixel format"),
         (0, {"width": 1920, "height": 1080}, "size is (1920, 1080)"),
         (0, {"r_frame_rate": "60/1"}, "frame rate is '60/1'"),
-        (0, {"avg_frame_rate": "2997/100"}, "average frame rate (constant rate)"),
+        (0, {"avg_frame_rate": "30/1"}, "average frame rate (constant rate)"),
+        (0, {"avg_frame_rate": "0/0"}, "average frame rate (constant rate)"),
         (0, {"sample_aspect_ratio": "2:1"}, "sample aspect ratio is '2:1'"),
         (1, {"codec_name": "mp3"}, "audio codec"),
         (1, {"sample_rate": "44100"}, "sample rate is '44100'"),
@@ -316,3 +339,23 @@ def test_the_gate_catches_quicktime_and_non_square_pixels(tmp_path: Path) -> Non
     problems = verify_output(out, VERTICAL, check_duration=False)
     assert "major brand is 'qt  ': not an MP4 file (QuickTime?)" in problems
     assert any(p.startswith("sample aspect ratio is '2:1'") for p in problems)
+
+
+def test_a_version_1_file_is_upgraded_in_memory() -> None:
+    v1 = {key: value for key, value in settings().items() if key != "safe_zone"}
+    data = {"config_version": 1, "profiles": {"vertical_9x16": {**v1, "fps": 30}}}
+    (profile,) = parse_render_profiles(data).values()
+    assert profile.fps == "30/1" and profile.frame_rate == 30
+    assert (profile.safe_zone.top, profile.safe_zone.left) == (96, 54)  # 5 % of 1920 / 1080
+    assert profile.text.whole and profile.encoders == ("h264_qsv", "libx264")
+    broken = {"config_version": 1, "profiles": {"a": [1], "b": {"fps": True}}}
+    with pytest.raises(RenderProfileError):
+        parse_render_profiles(broken)
+    with pytest.raises(RenderProfileError, match="'profiles' must map"):
+        parse_render_profiles({"config_version": 1, "profiles": "x"})
+
+
+def test_an_average_rate_written_differently_is_still_accepted() -> None:
+    base = good_probe(VERTICAL)
+    base["streams"][0]["avg_frame_rate"] = "2997/100"  # 29.97: within the tolerance
+    assert check_probe(base, VERTICAL) == []

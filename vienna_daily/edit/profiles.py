@@ -24,6 +24,7 @@ import json
 import re
 import subprocess
 from collections.abc import Mapping
+from fractions import Fraction
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -36,6 +37,7 @@ from vienna_daily.core.media_tools import Runner, ToolError, find_tool
 
 DEFAULT_RENDER = PROJECT_ROOT / "config" / "render.yaml"
 PROBE_TIMEOUT = 60.0  # seconds
+RATE_TOLERANCE = 0.0005  # relative; 30/1 vs 30000/1001 differ by 0.1 %: still told apart
 AUDIO_BITRATE_TOLERANCE = 0.15  # AAC is not exactly constant: +-15 % of the target
 MP4_BRANDS = frozenset({"isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42"})
 _X264_SETTING = re.compile(rb"\b(bitrate|vbv_maxrate|vbv_bufsize)=(\d+)")
@@ -75,7 +77,7 @@ def encode_args(profile: RenderProfile) -> list[str]:
     """ffmpeg output options for `profile` (put them after the inputs and filters)."""
     return [
         *("-c:v", "libx264", "-profile:v", profile.video_profile, "-pix_fmt", profile.pix_fmt),
-        *("-r", str(profile.fps), "-fps_mode", "cfr"),
+        *("-r", profile.fps, "-fps_mode", "cfr"),
         *("-b:v", profile.video_bitrate, "-maxrate", profile.maxrate, "-bufsize", profile.bufsize),
         *("-c:a", "aac", "-ar", str(profile.sample_rate), "-ac", str(profile.channels)),
         *("-b:a", profile.audio_bitrate),
@@ -155,6 +157,16 @@ def check_probe(
         if got != want:
             problems.append(f"{what} is {got!r}, the profile needs {want!r}")
 
+    def expect_rate(what: str, got: Any, profile: RenderProfile) -> None:
+        """ffprobe's rate as a fraction, within RATE_TOLERANCE of the profile's (an encoder
+        may write 30000/1001 as e.g. 2997/100 in the average)."""
+        try:
+            value = Fraction(str(got))
+        except (ValueError, ZeroDivisionError):
+            value = Fraction(0)
+        if abs(value - profile.frame_rate) > profile.frame_rate * RATE_TOLERANCE:
+            problems.append(f"{what} is {got!r}, the profile needs {profile.fps!r}")
+
     video, audio = _stream(info, "video"), _stream(info, "audio")
     if video is None:
         problems.append("needs exactly one video stream")
@@ -164,9 +176,8 @@ def check_probe(
         expect("pixel format", video.get("pix_fmt"), profile.pix_fmt)
         expect("size", (video.get("width"), video.get("height")), (profile.width, profile.height))
         expect("sample aspect ratio", video.get("sample_aspect_ratio", "1:1"), "1:1")
-        rate = f"{profile.fps}/1"
-        expect("frame rate", video.get("r_frame_rate"), rate)
-        expect("average frame rate (constant rate)", video.get("avg_frame_rate"), rate)
+        expect_rate("frame rate", video.get("r_frame_rate"), profile)
+        expect_rate("average frame rate (constant rate)", video.get("avg_frame_rate"), profile)
     if audio is None:
         problems.append("needs exactly one audio stream")
     else:

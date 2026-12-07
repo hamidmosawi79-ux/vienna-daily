@@ -1,0 +1,211 @@
+{
+  "$defs": {
+    "SafeZone": {
+      "additionalProperties": false,
+      "properties": {
+        "bottom": {
+          "minimum": 0,
+          "title": "Bottom",
+          "type": "integer"
+        },
+        "left": {
+          "minimum": 0,
+          "title": "Left",
+          "type": "integer"
+        },
+        "right": {
+          "minimum": 0,
+          "title": "Right",
+          "type": "integer"
+        },
+        "top": {
+          "minimum": 0,
+          "title": "Top",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "top",
+        "bottom",
+        "left",
+        "right"
+      ],
+      "title": "SafeZone",
+      "type": "object"
+    },
+    "TextTiming": {
+      "additionalProperties": false,
+      "properties": {
+        "head_seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Head Seconds"
+        },
+        "tail_seconds": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tail Seconds"
+        }
+      },
+      "title": "TextTiming",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "audio_bitrate": {
+      "title": "Audio Bitrate",
+      "type": "string"
+    },
+    "audio_codec": {
+      "const": "aac",
+      "default": "aac",
+      "title": "Audio Codec",
+      "type": "string"
+    },
+    "bufsize": {
+      "title": "Bufsize",
+      "type": "string"
+    },
+    "channels": {
+      "const": 2,
+      "default": 2,
+      "title": "Channels",
+      "type": "integer"
+    },
+    "container": {
+      "const": "mp4",
+      "default": "mp4",
+      "title": "Container",
+      "type": "string"
+    },
+    "encoders": {
+      "default": [
+        "h264_qsv",
+        "libx264"
+      ],
+      "items": {
+        "enum": [
+          "h264_qsv",
+          "libx264"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Encoders",
+      "type": "array"
+    },
+    "faststart": {
+      "const": true,
+      "default": true,
+      "title": "Faststart",
+      "type": "boolean"
+    },
+    "fps": {
+      "pattern": "^[1-9][0-9]*/[1-9][0-9]*$",
+      "title": "Fps",
+      "type": "string"
+    },
+    "height": {
+      "maximum": 7680,
+      "minimum": 16,
+      "multipleOf": 2,
+      "title": "Height",
+      "type": "integer"
+    },
+    "max_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Max Seconds",
+      "type": "number"
+    },
+    "maxrate": {
+      "title": "Maxrate",
+      "type": "string"
+    },
+    "min_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Min Seconds",
+      "type": "number"
+    },
+    "name": {
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "title": "Name",
+      "type": "string"
+    },
+    "pix_fmt": {
+      "const": "yuv420p",
+      "default": "yuv420p",
+      "title": "Pix Fmt",
+      "type": "string"
+    },
+    "safe_zone": {
+      "$ref": "#/$defs/SafeZone"
+    },
+    "sample_rate": {
+      "default": 48000,
+      "enum": [
+        44100,
+        48000
+      ],
+      "title": "Sample Rate",
+      "type": "integer"
+    },
+    "text": {
+      "$ref": "#/$defs/TextTiming"
+    },
+    "video_bitrate": {
+      "title": "Video Bitrate",
+      "type": "string"
+    },
+    "video_codec": {
+      "const": "h264",
+      "default": "h264",
+      "title": "Video Codec",
+      "type": "string"
+    },
+    "video_profile": {
+      "const": "high",
+      "default": "high",
+      "title": "Video Profile",
+      "type": "string"
+    },
+    "width": {
+      "maximum": 7680,
+      "minimum": 16,
+      "multipleOf": 2,
+      "title": "Width",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "name",
+    "width",
+    "height",
+    "min_seconds",
+    "max_seconds",
+    "fps",
+    "video_bitrate",
+    "maxrate",
+    "bufsize",
+    "audio_bitrate",
+    "safe_zone"
+  ],
+  "title": "RenderProfile",
+  "type": "object"
+}

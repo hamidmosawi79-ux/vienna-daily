@@ -1,7 +1,7 @@
-# Output profiles (Stage 5.5 item 2b; contract: vienna_daily/contracts/render.py).
+# Output profiles (contract: vienna_daily/contracts/render.py, RenderProfile v2).
 # Every video is made in each profile. Codec fields accept only what the code can produce and
 # check (H.264 High / yuv420p / AAC / MP4 + faststart); see docs/EXTENDING.md.
-config_version: 1   # see vienna_daily/core/config_schema.py
+config_version: 2   # see vienna_daily/core/config_schema.py (v1 -> v2: fps fraction, safe zone)
 
 profiles:
   long_16x9:          # YouTube, about 3 minutes
@@ -9,21 +9,27 @@ profiles:
     height: 1080
     min_seconds: 150
     max_seconds: 210
-    fps: 30
+    fps: "30000/1001"   # 29.97: every 4th frame of the 119.88 fps DJI sources, no judder
+    encoders: [h264_qsv, libx264]   # tried in this order (Quick Sync, then the CPU)
     video_bitrate: 12M
     maxrate: 12M
     bufsize: 24M
     sample_rate: 48000
     audio_bitrate: 192k
+    safe_zone: {top: 54, bottom: 54, left: 96, right: 96}   # px kept free of text (title safe)
+    text: {head_seconds: 30, tail_seconds: 20}   # the fact in the first 30 s and the last 20 s
 
   vertical_9x16:      # Reels / TikTok / Shorts
     width: 1080
     height: 1920
     min_seconds: 45
     max_seconds: 60
-    fps: 30
+    fps: "30000/1001"
+    encoders: [h264_qsv, libx264]
     video_bitrate: 12M
     maxrate: 12M
     bufsize: 24M
     sample_rate: 48000
     audio_bitrate: 192k
+    safe_zone: {top: 250, bottom: 480, left: 90, right: 160}   # platform UI: bottom and right
+    text: {}            # the fact for the whole video
