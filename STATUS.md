@@ -258,28 +258,8 @@ their own git worktree and log the commit SHA.
   usable (rule DJI_20261112*), 0009 none. Decision: full-bleed 9:16, upscale up to 1.26x
   (flagged per shot); 16:9 never upscales; 1080p is 16:9 only. docs/FOOTAGE.md: mount the
   camera so the dashboard is out of frame.
-
-## Releases
-- v0.2.0 (2026-12-06, tag on 13e3d96, GitHub Release): Stage 5.5 complete, accepted at
-  Checkpoint C. Rollback check: `rollback v0.2.0` plan reports every database ok.
-  Dependabot: #14 closed (tenacity clash; ignore rule, PR #18), #15 cryptography 51 merged.
-
-## Known limits (accepted 2026-12-06)
-- Publish is at-least-once in two cases: the process dies during an upload, or publish.db
-  cannot record a success after an upload (the error then names the upload id). The next
-  run uploads that key again.
-- Credential redaction finds a secret as is, URL-encoded, escaped or base64, but not when it
-  is encoded together with other text (e.g. base64 of "user:secret").
-- The publish lock never removes itself: a lock left by a crash (stale) blocks every publish
-  until a person checks publish.db / the platform and deletes it; a lock from another
-  computer always counts as running.
-- No command yet to resolve a publish.db row in `needs_review` (a person checks the platform
-  and fixes the row by hand) -> Stage 8 adds a resolve command.
-- HLG/HDR sources: proxies are HLG-tagged, not tone-mapped; decide HDR->SDR handling in
-  Stage 6 render.
-
-## Next
-- Stage 6 (plan approved 2026-12-06): 6a done (PR #23); launcher menu (#24-#26); 6b done
+- Stage 6 (DONE 2026-12-07, v0.3.0; plan approved 2026-12-06): 6a done (PR #23); launcher
+  menu (#24-#26); 6b done
   (#27: scenes/analysis.py, candidates + raw measures from the proxies, cache in
   <work_dir>/scenes keyed by versions); 6c done (#28: scenes/framing.py, YuNet faces, face
   penalty 0.02 -> 0.08 = excluded, 16:9 window never upscaled, 9:16 window up to 1.26x and
@@ -315,3 +295,37 @@ their own git worktree and log the commit SHA.
   `scenes --reject-range CLIP START END --reason TEXT` (data/store/shot_rejects/, create-only,
   in the store-files backup; never picked again). Near-duplicates (a car at a red light) are
   skipped by look hash (`similar.min_look_distance` 0.15).
+  Review round 2 (2026-12-07): #42 dashboard rules from measured frames + sun / flare
+  penalty and exclude; #43 usable area = the largest band per session; #44 the lead's
+  rejected ranges + near-duplicates. First real plan (2026-12-07, main f301fa4): verified
+  store_files backup D:\ViennaDaily-backups\store-files-20261207-113820 (9 files); plan
+  data/store/shot_plans/shot-plan-2026-12-07-02.json, the same 30 + 9 shots as the approved
+  dry-run sheet f301fa4 (summary identical); APPROVED with note "first plan, test footage,
+  lead reviewed sheet f301fa4"; backup after: store-files-20261207-113905 (11 files).
+  Rejections stored: 0001 232-260 s (A-pillar), 0005 64-72 s (wipers). Plan -01
+  (2026-12-06, old footage source) stays rejected.
+
+## Releases
+- v0.3.0 (2026-12-07): Stage 6 (scenes) complete; first approved shot plan
+  (shot-plan-2026-12-07-02).
+- v0.2.0 (2026-12-06, tag on 13e3d96, GitHub Release): Stage 5.5 complete, accepted at
+  Checkpoint C. Rollback check: `rollback v0.2.0` plan reports every database ok.
+  Dependabot: #14 closed (tenacity clash; ignore rule, PR #18), #15 cryptography 51 merged.
+
+## Known limits (accepted 2026-12-06)
+- Publish is at-least-once in two cases: the process dies during an upload, or publish.db
+  cannot record a success after an upload (the error then names the upload id). The next
+  run uploads that key again.
+- Credential redaction finds a secret as is, URL-encoded, escaped or base64, but not when it
+  is encoded together with other text (e.g. base64 of "user:secret").
+- The publish lock never removes itself: a lock left by a crash (stale) blocks every publish
+  until a person checks publish.db / the platform and deletes it; a lock from another
+  computer always counts as running.
+- No command yet to resolve a publish.db row in `needs_review` (a person checks the platform
+  and fixes the row by hand) -> Stage 8 adds a resolve command.
+- HLG/HDR sources: proxies are HLG-tagged, not tone-mapped; decide HDR->SDR handling in
+  Stage 6 render.
+
+## Next
+- Stage 7: starts after the lead's go.
+- Later (optional): a menu entry for `scenes --reject-range` (the command line works now).

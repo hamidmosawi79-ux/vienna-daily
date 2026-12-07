@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+Stage 6 (scenes) complete: shot plans from the footage, the contact sheet, the lead's
+approval. First approved plan: shot-plan-2026-12-07-02 (test footage, 30 shots + 9 vertical).
+Third rollback point. Nothing is published (`dry_run: true`, flag `real_publish` off).
+
 ### Added
 
 - Stage 6 review fixes (2026-12-07): the lead's rejected clip ranges (`scenes --reject-range`,
