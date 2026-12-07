@@ -118,6 +118,10 @@ def test_main_backs_up_every_database_that_exists(
     make_db(work / "clips.db", rows=5)
     monkeypatch.setattr(backup_db, "load_config", lambda: Config(tmp_path))
     monkeypatch.setattr(backup_db, "build_paths", lambda config, create: Paths(store, work))
+    real = backup_db.backup_one  # a fixed clock: both runs in the "same second" on any runner
+    monkeypatch.setattr(
+        backup_db, "backup_one", lambda path, folder: real(path, folder, lambda: NOW)
+    )
     assert backup_db.main([]) == 0
     out = capsys.readouterr().out
     assert out.count("BACKED UP (verified, SHA256SUMS next to it)") == 2
