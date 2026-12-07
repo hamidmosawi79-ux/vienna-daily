@@ -152,6 +152,30 @@ def _ingest_2_to_3(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "proxy": {**defaults, **proxy}}
 
 
+def _render_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 2 (Stage 7): fps is a fraction ("30/1" for a version-1 30) and every profile
+    has a safe zone; version-1 files get 5 % of the height (top, bottom) and of the width
+    (left, right), rounded to whole pixels."""
+    profiles = data.get("profiles")
+    if not isinstance(profiles, Mapping):
+        return data  # the parser reports the problem
+    upgraded: dict[str, Any] = {}
+    for name, profile in profiles.items():
+        if not isinstance(profile, Mapping):
+            upgraded[name] = profile  # the parser reports the problem
+            continue
+        profile = dict(profile)
+        fps = profile.get("fps")
+        if isinstance(fps, int) and not isinstance(fps, bool):
+            profile["fps"] = f"{fps}/1"
+        width, height = profile.get("width"), profile.get("height")
+        if "safe_zone" not in profile and isinstance(width, int) and isinstance(height, int):
+            v, h = round(height * 0.05), round(width * 0.05)
+            profile["safe_zone"] = {"top": v, "bottom": v, "left": h, "right": h}
+        upgraded[name] = profile
+    return {**data, "profiles": upgraded}
+
+
 def _content_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     """Version 2: the Gemini API version is a setting (`api_version`), no longer hard-coded.
     Version 1 always used v1beta."""
@@ -173,7 +197,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "topics": Schema("topics.yaml", 1, {0: _unchanged}),
     "brand": Schema("brand.yaml", 1, {0: _unchanged}),
     "plugins": Schema("plugins.yaml", 1, {0: _unchanged}),
-    "render": Schema("render.yaml", 1, {0: _unchanged}),
+    "render": Schema("render.yaml", 2, {0: _unchanged, 1: _render_1_to_2}),
     "flags": Schema("flags.yaml", 1, {0: _unchanged}),
     "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
 }

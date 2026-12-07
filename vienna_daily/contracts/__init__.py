@@ -25,7 +25,8 @@ from vienna_daily.contracts.publish import (
     PublishResult,
     publish_key,
 )
-from vienna_daily.contracts.render import RenderProfile
+from vienna_daily.contracts.render import RenderProfile, SafeZone, TextTiming
+from vienna_daily.contracts.render_manifest import QaCheck, RenderedShot, RenderManifest
 from vienna_daily.contracts.run import ConfigRef, FileRef, RunManifest
 from vienna_daily.contracts.scenes import (
     CropWindow,
@@ -55,8 +56,12 @@ CONTRACTS: tuple[type[Contract], ...] = (
     PublishReceipt,
     PublishRecord,
     PublishResult,
+    QaCheck,
+    RenderManifest,
     RenderProfile,
+    RenderedShot,
     RunManifest,
+    SafeZone,
     Shot,
     ShotPlan,
     ShotPlanDecision,
@@ -64,6 +69,7 @@ CONTRACTS: tuple[type[Contract], ...] = (
     ShotScores,
     SourceRef,
     StoredFact,
+    TextTiming,
     UsableArea,
 )
 
@@ -87,8 +93,12 @@ __all__ = [
     "PublishReceipt",
     "PublishRecord",
     "PublishResult",
+    "QaCheck",
+    "RenderManifest",
     "RenderProfile",
+    "RenderedShot",
     "RunManifest",
+    "SafeZone",
     "Shot",
     "ShotPlan",
     "ShotPlanDecision",
@@ -96,6 +106,7 @@ __all__ = [
     "ShotScores",
     "SourceRef",
     "StoredFact",
+    "TextTiming",
     "UsableArea",
     "canonical_content",
     "content_sha256",

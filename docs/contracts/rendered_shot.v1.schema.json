@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "clip": {
+      "minLength": 1,
+      "title": "Clip",
+      "type": "string"
+    },
+    "end": {
+      "exclusiveMinimum": 0,
+      "title": "End",
+      "type": "number"
+    },
+    "id": {
+      "pattern": "^s[0-9]{3}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "start": {
+      "minimum": 0,
+      "title": "Start",
+      "type": "number"
+    }
+  },
+  "required": [
+    "id",
+    "clip",
+    "start",
+    "end"
+  ],
+  "title": "RenderedShot",
+  "type": "object"
+}

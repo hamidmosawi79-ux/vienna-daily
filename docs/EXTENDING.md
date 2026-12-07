@@ -54,11 +54,15 @@ A plugin written for an older interface version is refused at start-up with
 
 Profiles are defined in `config/render.yaml` (contract `RenderProfile`,
 `vienna_daily/contracts/render.py`): `long_16x9` 1920×1080, 150–210 s, and `vertical_9x16`
-1080×1920, 45–60 s. Both are H.264 High, yuv420p, 30 fps constant, 12M video bitrate with
-maxrate 12M and bufsize 24M, AAC 48 kHz stereo 192k, and MP4 with faststart.
+1080×1920, 45–60 s. Both are H.264 High, yuv420p, 29.97 fps constant (`fps: "30000/1001"`,
+every 4th frame of the 119.88 fps sources), 12M video bitrate with maxrate 12M and bufsize
+24M, AAC 48 kHz stereo 192k, and MP4 with faststart. Since config_version 2 (Stage 7) each
+profile also names its `encoders` in order (Quick Sync `h264_qsv`, then `libx264`), its
+`safe_zone` (px kept free of text on each edge; 9:16 keeps the bottom and right free for the
+platform UI) and `text` timing (`{}` = the whole video, or `head_seconds` + `tail_seconds`).
 
 A new profile, for example a 4:5 feed format, is one entry under `profiles:` (size, duration
-range, rate, bitrates). The codec fields accept only what the code can produce and check;
+range, rate, bitrates, safe zone, text timing). The codec fields accept only what the code can produce and check;
 another codec needs a contract version bump and code. `vienna_daily/edit/profiles.py` gives:
 - `encode_args(profile)`: the ffmpeg output options (no scaling: frames are already the
   profile's size; we never upscale);
@@ -67,8 +71,8 @@ another codec needs a contract version bump and code. `vienna_daily/edit/profile
   faststart). `tests/test_render_profiles.py` encodes a test clip in every profile and
   checks it; CI installs ffmpeg so this test runs there.
 
-Still to come (Stage 6/7): safe zones per profile (text only inside, tested), loudness
-target, faces and plates blurred, one end-to-end smoke test per profile in CI.
+Still to come (Stage 7b-7e): text only inside the safe zone (tested), loudness target,
+faces and plates blurred, one end-to-end smoke test per profile in CI.
 
 ## Add a publishing platform
 

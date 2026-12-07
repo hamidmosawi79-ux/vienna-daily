@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bottom": {
+      "minimum": 0,
+      "title": "Bottom",
+      "type": "integer"
+    },
+    "left": {
+      "minimum": 0,
+      "title": "Left",
+      "type": "integer"
+    },
+    "right": {
+      "minimum": 0,
+      "title": "Right",
+      "type": "integer"
+    },
+    "top": {
+      "minimum": 0,
+      "title": "Top",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "top",
+    "bottom",
+    "left",
+    "right"
+  ],
+  "title": "SafeZone",
+  "type": "object"
+}

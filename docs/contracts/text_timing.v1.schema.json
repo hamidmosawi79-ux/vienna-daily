@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "head_seconds": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Head Seconds"
+    },
+    "tail_seconds": {
+      "anyOf": [
+        {
+          "minimum": 0,
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tail Seconds"
+    }
+  },
+  "title": "TextTiming",
+  "type": "object"
+}

@@ -75,7 +75,7 @@ def encode_args(profile: RenderProfile) -> list[str]:
     """ffmpeg output options for `profile` (put them after the inputs and filters)."""
     return [
         *("-c:v", "libx264", "-profile:v", profile.video_profile, "-pix_fmt", profile.pix_fmt),
-        *("-r", str(profile.fps), "-fps_mode", "cfr"),
+        *("-r", profile.fps, "-fps_mode", "cfr"),
         *("-b:v", profile.video_bitrate, "-maxrate", profile.maxrate, "-bufsize", profile.bufsize),
         *("-c:a", "aac", "-ar", str(profile.sample_rate), "-ac", str(profile.channels)),
         *("-b:a", profile.audio_bitrate),
@@ -164,7 +164,7 @@ def check_probe(
         expect("pixel format", video.get("pix_fmt"), profile.pix_fmt)
         expect("size", (video.get("width"), video.get("height")), (profile.width, profile.height))
         expect("sample aspect ratio", video.get("sample_aspect_ratio", "1:1"), "1:1")
-        rate = f"{profile.fps}/1"
+        rate = profile.fps
         expect("frame rate", video.get("r_frame_rate"), rate)
         expect("average frame rate (constant rate)", video.get("avg_frame_rate"), rate)
     if audio is None:
