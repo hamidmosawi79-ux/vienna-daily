@@ -18,6 +18,13 @@ scoring:                   # weights of the parts of a shot's total score
   motion: 1.0
   face_penalty: 2.0
   exposure: 2.0            # strong: crushed shadows / blown highlights (see exposure)
+  # The total = the weighted mean above (minus the face penalty), mapped through these
+  # [raw, total] anchors (and 0->0, 1->1): calibrated on the 2026-11/12 day footage so a
+  # day spans about 0.3 (10th pct) / 0.6 (median) / 0.9 (90th pct). Never reorders shots.
+  calibration:
+    - [0.516, 0.3]
+    - [0.829, 0.6]
+    - [0.902, 0.9]
 
 exposure:                  # on the proxy's RAW luma (Y plane); no exposure is ever corrected
   # crushed: at or below black + shadow_margin; blown: at or above white - highlight_margin.
@@ -56,7 +63,7 @@ crop:
   # profile may come out flat (then it changes nothing). On driving footage the most motion is at the sides (roadside objects, blurred)
   # while the subject is near the centre, so motion counts against a position and the window
   # leaves the centre only when one side clearly holds more detail.
-  center_bias: 0.5
+  center_bias: 1.0        # 2026-12-07: 1.0 (was 0.5), the window stays nearer the centre
   fast_motion_penalty: 1.0
 
 # Usable area per camera mount: fractions of the UPRIGHT frame left out on each side (e.g. a

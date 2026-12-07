@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fnmatch import fnmatch
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -46,6 +47,18 @@ class Scoring(_Strict):
     motion: float = Field(ge=0, le=10)
     face_penalty: float = Field(ge=0, le=10)
     exposure: float = Field(default=0.0, ge=0, le=10)  # weight of the exposure part score
+    # (raw weighted mean, total) anchors of a monotone piecewise-linear map (analysis.py);
+    # empty: the total is the raw weighted mean
+    calibration: list[list[float]] = Field(default_factory=list, max_length=10)
+
+    @model_validator(mode="after")
+    def _check_calibration(self) -> Self:
+        points = [(0.0, 0.0), *(tuple(a) for a in self.calibration), (1.0, 1.0)]
+        if any(len(p) != 2 for p in points):
+            raise ValueError("each calibration anchor is [raw, total]")
+        if any(not (a[0] < b[0] and a[1] < b[1]) for a, b in pairwise(points)):
+            raise ValueError("calibration anchors must rise strictly, inside 0..1")
+        return self
 
 
 class Exposure(_Strict):
