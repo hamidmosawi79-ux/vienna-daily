@@ -114,14 +114,21 @@ class RenderProfile(Contract):
             raise ValueError("maxrate is below video_bitrate")
         if rate_bits(self.bufsize) < rate_bits(self.maxrate):
             raise ValueError("bufsize is below maxrate")
-        if not 1 <= Fraction(self.fps) <= 120:
+        rate = Fraction(self.fps)
+        if not 1 <= rate <= 120:
             raise ValueError(f"fps {self.fps} must be between 1 and 120")
+        if f"{rate.numerator}/{rate.denominator}" != self.fps:  # ffprobe reports it reduced
+            raise ValueError(f"fps {self.fps} must be reduced: {rate.numerator}/{rate.denominator}")
         if len(set(self.encoders)) != len(self.encoders):
             raise ValueError("encoders must not repeat")
         zone = self.safe_zone
         if zone.top + zone.bottom >= self.height or zone.left + zone.right >= self.width:
             raise ValueError("the safe zone leaves no room for text")
         text = self.text
-        if not text.whole and (text.head_seconds or 0) + (text.tail_seconds or 0) <= 0:
-            raise ValueError("text would never show: head_seconds + tail_seconds is 0")
+        if not text.whole:
+            shown = (text.head_seconds or 0) + (text.tail_seconds or 0)
+            if shown <= 0:
+                raise ValueError("text would never show: head_seconds + tail_seconds is 0")
+            if shown > self.min_seconds:
+                raise ValueError("head_seconds + tail_seconds is longer than min_seconds")
         return self

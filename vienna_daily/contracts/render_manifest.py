@@ -5,9 +5,9 @@ the approved plan and fact, stay in data/store). docs/adr/0004.
 
 from __future__ import annotations
 
-from typing import Any, ClassVar, Literal
+from typing import Any, ClassVar, Literal, Self
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from vienna_daily.contracts.base import Contract
 from vienna_daily.contracts.fact import IsoDate
@@ -32,6 +32,12 @@ class RenderedShot(Contract):
     clip: str = Field(min_length=1)
     start: float = Field(ge=0)
     end: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _a_span(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError(f"shot {self.id}: end {self.end} must be after start {self.start}")
+        return self
 
 
 class QaCheck(Contract):

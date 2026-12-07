@@ -59,8 +59,13 @@ def plan_ref(item: StoredPlan) -> FileRef:
                    sha256=item.sha256)  # fmt: skip
 
 
-def approved_fact(day: str, store: FactStore, content_dir: Path) -> ApprovedFact:
-    """The approved fact of `day` and its file; refuses a draft, a rejected or a changed fact."""
+def approved_fact(plan: ShotPlan, store: FactStore, content_dir: Path) -> ApprovedFact:
+    """The approved fact of the plan's date and its file; refuses a draft, a rejected or a
+    changed fact. The file is hashed before and after the approval check: the manifest's hash
+    is the one that was checked."""
+    day = plan.date
+    path = fact_file_path(content_dir, day)
+    before = _sha256(path) if path.is_file() else ""
     try:
         fact = store.approved(day, content_dir)
     except (StoreError, ContractError) as exc:
@@ -69,14 +74,17 @@ def approved_fact(day: str, store: FactStore, content_dir: Path) -> ApprovedFact
         raise RenderInputError(
             f"no APPROVED Daily Fact for {day}: make and approve one first (menu: Daily fact)"
         )
-    path = fact_file_path(content_dir, day)
-    ref = FileRef(role="fact", path=str(path), size=path.stat().st_size, sha256=_sha256(path))
+    after = _sha256(path)
+    if after != before:
+        raise RenderInputError(f"the fact file of {day} changed during the check: try again")
+    ref = FileRef(role="fact", path=str(path), size=path.stat().st_size, sha256=after)
     return ApprovedFact(overlay_spec_of(fact), ref)
 
 
 def check_sources(plan: ShotPlan, source_root: Path) -> dict[str, FileRef]:
     """Per clip path the plan's shots use: its FileRef (size, fingerprint), after checking the
-    footage folder is reachable and each file is in it, present and unchanged."""
+    footage folder is reachable and each file is in it (after resolving "..", links and
+    junctions), present and unchanged."""
     if not source_root.is_dir():
         raise RenderInputError(
             f"the footage folder {source_root} is not reachable: connect the drive and try again"
@@ -87,7 +95,7 @@ def check_sources(plan: ShotPlan, source_root: Path) -> dict[str, FileRef]:
         if clip.path not in used:
             continue
         path = Path(clip.path)
-        if not path.is_relative_to(source_root):
+        if not path.resolve().is_relative_to(source_root.resolve()):
             raise RenderInputError(f"{path} is not in the footage folder {source_root}")
         if not path.is_file():
             raise RenderInputError(f"the source {path} is missing from {source_root}")

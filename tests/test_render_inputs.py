@@ -84,6 +84,17 @@ def test_sources_must_be_reachable_present_and_unchanged(tmp_path: Path) -> None
     elsewhere.mkdir()
     with pytest.raises(RenderInputError, match="is not in the footage folder"):
         check_sources(plan, elsewhere)
+    first = plan.shots[0].clip
+    sneaky = str(root / ".." / "other" / Path(first).name)  # textually inside, really not
+    (elsewhere / Path(first).name).write_bytes(Path(first).read_bytes())
+    moved = plan.model_copy(update={
+        "clips": tuple(c.model_copy(update={"path": sneaky}) if c.path == first else c
+                       for c in plan.clips),
+        "shots": tuple(s.model_copy(update={"clip": sneaky}) if s.clip == first else s
+                       for s in plan.shots),
+    })  # fmt: skip
+    with pytest.raises(RenderInputError, match="is not in the footage folder"):
+        check_sources(moved, root)
     one = Path(sorted(used)[0])
     one.write_bytes(b"changed" * 100)
     with pytest.raises(RenderInputError, match="changed since the plan was made"):
@@ -98,15 +109,16 @@ def test_only_an_intact_approved_fact_is_rendered(
     content: Path,  # noqa: F811
     tmp_path: Path,
 ) -> None:
-    fact = approved_fact(FACT_DAY, store, content)
+    plan = a_plan(tmp_path / "used").model_copy(update={"date": FACT_DAY})
+    fact = approved_fact(plan, store, content)
     path = fact_file_path(content, FACT_DAY)
     assert fact.spec.english and fact.file.path == str(path) and fact.file.role == "fact"
     assert fact.file.sha256 is not None and len(fact.file.sha256) == 64
     with pytest.raises(RenderInputError, match="no APPROVED Daily Fact for 2026-12-01"):
-        approved_fact("2026-12-01", store, content)
+        approved_fact(plan.model_copy(update={"date": "2026-12-01"}), store, content)
     edit_file(content, english="Changed after the approval.")
     with pytest.raises(RenderInputError, match="cannot be used"):
-        approved_fact(FACT_DAY, store, content)
+        approved_fact(plan, store, content)
 
 
 def test_a_render_manifest_validates_and_upgrades(tmp_path: Path) -> None:
@@ -134,3 +146,30 @@ def test_a_render_manifest_validates_and_upgrades(tmp_path: Path) -> None:
     manifest = validate(RenderManifest, data, "m")
     assert manifest.schema_version == 1 and manifest.profile == profile
     assert manifest.models == {} and manifest.qa[0].detail == ""
+
+
+def test_a_fact_changed_during_the_check_is_refused(
+    store: FactStore,  # noqa: F811
+    content: Path,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = a_plan(tmp_path / "used").model_copy(update={"date": FACT_DAY})
+    real = store.approved
+
+    def approved_then_changed(day: str, folder: Path) -> Any:
+        found = real(day, folder)
+        path = fact_file_path(folder, day)
+        path.write_bytes(path.read_bytes() + b" ")
+        return found
+
+    monkeypatch.setattr(store, "approved", approved_then_changed)
+    with pytest.raises(RenderInputError, match="changed during the check"):
+        approved_fact(plan, store, content)
+
+
+def test_a_rendered_shot_needs_a_span() -> None:
+    from vienna_daily.contracts import RenderedShot
+
+    with pytest.raises(ValueError, match="must be after start"):
+        RenderedShot(id="s001", clip="a", start=6, end=6)

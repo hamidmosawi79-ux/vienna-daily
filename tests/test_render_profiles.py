@@ -118,6 +118,8 @@ def test_encode_args() -> None:
         ({"fps": 30}, "fps"),
         ({"fps": "30/0"}, "fps"),
         ({"fps": "600/2"}, "between 1 and 120"),
+        ({"fps": "60/2"}, "must be reduced: 30/1"),
+        ({"text": {"head_seconds": 30, "tail_seconds": 20}}, "longer than min_seconds"),
         ({"encoders": []}, "encoders"),
         ({"encoders": ["libx264", "libx264"]}, "must not repeat"),
         ({"encoders": ["nvenc"]}, "encoders"),
@@ -196,7 +198,8 @@ def test_a_matching_probe_has_no_problems() -> None:
         (0, {"pix_fmt": "yuv420p10le"}, "pixel format"),
         (0, {"width": 1920, "height": 1080}, "size is (1920, 1080)"),
         (0, {"r_frame_rate": "60/1"}, "frame rate is '60/1'"),
-        (0, {"avg_frame_rate": "2997/100"}, "average frame rate (constant rate)"),
+        (0, {"avg_frame_rate": "30/1"}, "average frame rate (constant rate)"),
+        (0, {"avg_frame_rate": "0/0"}, "average frame rate (constant rate)"),
         (0, {"sample_aspect_ratio": "2:1"}, "sample aspect ratio is '2:1'"),
         (1, {"codec_name": "mp3"}, "audio codec"),
         (1, {"sample_rate": "44100"}, "sample rate is '44100'"),
@@ -350,3 +353,9 @@ def test_a_version_1_file_is_upgraded_in_memory() -> None:
         parse_render_profiles(broken)
     with pytest.raises(RenderProfileError, match="'profiles' must map"):
         parse_render_profiles({"config_version": 1, "profiles": "x"})
+
+
+def test_an_average_rate_written_differently_is_still_accepted() -> None:
+    base = good_probe(VERTICAL)
+    base["streams"][0]["avg_frame_rate"] = "2997/100"  # 29.97: within the tolerance
+    assert check_probe(base, VERTICAL) == []
