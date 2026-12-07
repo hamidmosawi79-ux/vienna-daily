@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 6 review fixes (2026-12-07): the lead's rejected clip ranges (`scenes --reject-range`,
+  ShotReject v1 files in data/store/shot_rejects/, backed up and restored with the store
+  files, a note on the sheet, never picked again); near-duplicate shots skipped by a 16x16
+  difference hash of the usable area (`similar.min_look_distance`, analysis cache v6).
 - Stage 6 fixes (2026-12-07, #35-#38): exposure on the proxies' raw luma (crushed / blown
   shares in the colour range; penalty from 0.5 %, a shot above 2 % blown or 5 % crushed is
   not used; no correction); day / night per clip from the capture time and Vienna's
