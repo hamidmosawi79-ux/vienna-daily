@@ -42,7 +42,7 @@ OBJECT_SHA256 = (
     "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"  # pragma: allowlist secret
 )
 # Bump when detection changes in a way the settings do not show (part of the cache key).
-DETECTOR_VERSION = "1"
+DETECTOR_VERSION = "2"  # 2: YOLOX on tiles too
 
 Kind = Literal["face", "plate", "person", "vehicle"]
 PERSON = 0
@@ -182,6 +182,28 @@ class Detectors:
         ]
 
     def objects(self, frame: np.ndarray[Any, Any]) -> list[Box]:
+        """People and vehicles: YOLOX on the whole frame and on overlapping tiles (one 640 px
+        pass over a 4K frame loses people under ~150 px), merged per kind by NMS."""
+        found = self._yolox(frame)
+        h, w = frame.shape[:2]
+        cols, rows = self.settings.object_tiles
+        if cols * rows > 1:
+            over = self.settings.object_tile_overlap
+            tw, th = (
+                math.ceil(w / (cols - (cols - 1) * over)),
+                math.ceil(h / (rows - (rows - 1) * over)),
+            )
+            for r in range(rows):
+                for c in range(cols):
+                    x0 = min(w - tw, round(c * tw * (1 - over))) if cols > 1 else 0
+                    y0 = min(h - th, round(r * th * (1 - over))) if rows > 1 else 0
+                    for b in self._yolox(frame[y0 : y0 + th, x0 : x0 + tw]):
+                        found.append(Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score))
+        threshold = self.settings.object_min_confidence
+        return [*_nms([b for b in found if b.kind == "person"], threshold),
+                *_nms([b for b in found if b.kind == "vehicle"], threshold)]  # fmt: skip
+
+    def _yolox(self, frame: np.ndarray[Any, Any]) -> list[Box]:
         h, w = frame.shape[:2]
         scale = YOLOX_SIZE / max(h, w)
         rw, rh = round(w * scale), round(h * scale)
@@ -207,8 +229,7 @@ class Detectors:
             found[kind].append(
                 Box(kind, float(x0), float(y0), float(bw), float(bh), float(best[i]))
             )
-        threshold = self.settings.object_min_confidence
-        return _nms(found["person"], threshold) + _nms(found["vehicle"], threshold)
+        return found["person"] + found["vehicle"]
 
     def _lpd(self, image: np.ndarray[Any, Any], longest: int) -> list[Box]:
         h, w = image.shape[:2]

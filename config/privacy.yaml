@@ -8,14 +8,17 @@ detection:
   face_scale: 1.0             # YuNet on the full frame: at 0.5 most 14-35 px faces were missed
   face_min_confidence: 0.35   # tuned on data/work/privacy_tune (not the check set)
   object_min_confidence: 0.3  # YOLOX-s: people and vehicles
+  object_tiles: [3, 2]        # YOLOX also on 3x2 overlapping tiles of the output region:
+  object_tile_overlap: 0.2    # small people and vehicles (one 640 px pass loses them)
   plate_min_confidence: 0.3   # LPD-YuNet; tuned on data/work/privacy_tune
   plate_input_width: 1920     # LPD on the whole frame at this width (and inside every vehicle)
   plate_min_aspect: 1.5       # a plate box is wider than tall: width / height in this range
   plate_max_aspect: 7.0
 
-need:                         # smaller than this cannot be recognised in either output size
-  min_face_px: 14             # face width
-  min_plate_height_px: 12     # plate height (~10 px in the 9:16 output, the larger scale)
+need:                         # in OUTPUT pixels, in the output where the box appears (16:9 or
+                              # 9:16 window at its scale, the larger): smaller is unreadable
+  min_face_px: 12             # face width (lead decision, fixed before measuring)
+  min_plate_height_px: 10     # plate height
 
 fallback:
   margin: 0.7                 # the fallbacks below trigger at this share of the readable size

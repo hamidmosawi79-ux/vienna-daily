@@ -22,7 +22,7 @@ from vienna_daily.render.checkset import (
     Outcome,
     areas_at,
     check_clip,
-    counted,
+    judge,
     load,
     pages,
     pick_times,
@@ -31,6 +31,7 @@ from vienna_daily.render.checkset import (
 )
 from vienna_daily.render.detectors import Box
 from vienna_daily.render.privacy_settings import load_privacy_settings
+from vienna_daily.render.windows import Window
 from vienna_daily.scenes import plan as plan_module
 from vienna_daily.scenes.analysis import Tools
 from vienna_daily.scenes.plan import write_plan
@@ -45,8 +46,16 @@ class FakeDetectors:
         self.seen = 0
 
     def detect(self, frame: Any) -> list[Box]:
+        """The boxes in full-frame pixels, moved into `frame` when it is a crop of a frame."""
         self.seen += 1
-        return list(self.boxes)
+        dx = dy = 0
+        if frame.base is not None and frame.base.ndim == 3:  # a view: find where it starts
+            offset = (
+                frame.__array_interface__["data"][0] - frame.base.__array_interface__["data"][0]
+            )
+            dy, rest = divmod(offset, frame.base.strides[0])
+            dx = rest // frame.base.strides[1]
+        return [Box(b.kind, b.x - dx, b.y - dy, b.w, b.h, b.score) for b in self.boxes]
 
     def objects(self, frame: Any) -> list[Box]:
         return [Box("vehicle", 0, 0, 10, 10, 0.9)] * int(frame[0, 0, 0])
@@ -65,11 +74,20 @@ def a_clip(tmp_path: Path, name: str = "a.MP4") -> tuple[Path, CheckFrame]:
     return path, frame
 
 
-def test_only_big_enough_labels_count() -> None:
-    assert counted(Label(kind="face", box=(0, 0, 20, 20)), S)
-    assert not counted(Label(kind="face", box=(0, 0, 5, 5)), S)
-    assert counted(Label(kind="plate", box=(0, 0, 60, 14)), S)
-    assert not counted(Label(kind="plate", box=(0, 0, 40, 8)), S)
+def test_labels_count_by_their_size_in_the_output_where_they_appear() -> None:
+    wide = Window("16:9", 0, 0, 3840, 2160, 0.5)  # 4K into 1920x1080
+    tall = Window("9:16", 1000, 0, 1216, 2160, 0.9)  # 1080x1920 from 1216 x 2160 (rounded)
+    face = Label(kind="face", box=(1100, 100, 20, 20))  # 10 px in 16:9, 18 px in 9:16
+    assert judge(face, [wide], [], S) == (False, 0.0)  # 10 px < 12 px: unreadable
+    assert judge(face, [wide, tall], [], S) == (True, 0.0)  # the larger output counts
+    assert judge(face, [wide, tall], [(1090, 90, 1130, 130)], S) == (True, 1.0)
+    plate = Label(kind="plate", box=(3000, 100, 60, 22))  # 11 px tall in 16:9, outside 9:16
+    assert judge(plate, [wide, tall], [], S) == (True, 0.0)
+    assert judge(Label(kind="plate", box=(3000, 100, 60, 18)), [wide], [], S)[0] is False
+    outside = Label(kind="face", box=(5000, 100, 40, 40))  # in no window: never in a video
+    assert judge(outside, [wide, tall], [], S) == (False, 0.0)
+    half = Label(kind="face", box=(990, 100, 40, 40))  # the part inside 9:16: 30 px x 0.9
+    assert judge(half, [tall], [(1000, 90, 1040, 150)], S) == (True, 1.0)
 
 
 def test_recall_counts_hidden_counted_labels_of_a_kind() -> None:
@@ -147,7 +165,7 @@ def test_tiles_and_pages_have_fixed_sizes(tmp_path: Path) -> None:
     miss = Outcome("f001", Label(kind="plate", box=(2000, 1500, 80, 20)), True, 0.0)
     small = Outcome("f001", Label(kind="plate", box=(3000, 1500, 30, 6)), False, 0.0)
     many = [hit, miss, small] + [hit] * 30  # more zooms than fit: the strip stops
-    t = tile(frame, big, many, [(90, 90, 150, 150)], S)
+    t = tile(frame, big, many, [(90, 90, 150, 150)], S, [Window("16:9", 0, 0, 3840, 2160, 0.5)])
     assert t.shape == (540 + checkset.ZOOM_HEIGHT + 8, 960, 3)
     edge = Outcome("f001", Label(kind="face", box=(5000, 5000, 10, 10)), True, 0.0)
     assert tile(frame, big, [edge], [], S).shape == t.shape  # a label outside is skipped
@@ -240,7 +258,8 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     assert result["all"]["plate"]["recall"] == 1.0 and result["misses"] == []
     assert result["plan"]["gated"] and not result["plan_without"]["gated"]
     assert result["plan_without"]["without"] == ["f001"]
-    assert 0 < result["plan"]["pixelated"]["mean"] <= result["plan"]["pixelated"]["max"] < 1
+    cost = result["plan"]["pixelated"]["16:9"]
+    assert 0 < cost["mean"] <= cost["max"] < 1 and result["seconds_per_frame"] >= 0
     assert checkset.main(["measure", "--also-without", "f999"]) == 1
     assert "not in the check set: ['f999']" in capsys.readouterr().err
     assert result["labelled"] == "blind" and result["min_cover"] == 0.95
@@ -282,3 +301,25 @@ def test_groups_split_plan_and_extra_frames() -> None:
 def test_pixelated_share_counts_overlaps_once() -> None:
     assert checkset.pixelated_share([(0, 0, 5, 10), (0, 0, 5, 10), (5, 0, 10, 5)], (10, 10)) == 0.75
     assert checkset.pixelated_share([], (10, 10)) == 0.0
+
+
+def test_only_the_output_region_is_detected_and_pixelated() -> None:
+    fake = FakeDetectors([FACE, Box("plate", 3000, 1000, 80, 20, 0.9)])
+    full = np.zeros((2160, 3840, 3), np.uint8)
+    windows = [Window("16:9", 0, 0, 2000, 1125, 0.96), Window("9:16", 500, 0, 632, 1124, 1.7)]
+    found = areas_at(fake, lambda t: full, 1.0, 1, S, windows)  # type: ignore[arg-type]  # a fake
+    assert len(found) == 1 and found[0][2] <= 2000  # the plate at x 3000 is outside: dropped
+    assert areas_at(fake, lambda t: full, 1.0, 1, S, []) == []  # type: ignore[arg-type]
+
+
+def test_cost_is_the_pixelated_share_of_each_output() -> None:
+    window = Window("9:16", 100, 0, 100, 200, 1.0)
+    assert checkset.window_share([(50, 0, 150, 100)], window) == 0.25  # half of it is outside
+    assert checkset.window_share([(0, 0, 50, 50)], window) == 0.0
+
+
+def test_measure_needs_an_approved_plan_with_the_frames(tmp_path: Path) -> None:
+    _, frame = a_clip(tmp_path)
+    frames = Frames(frames=(frame.model_copy(update={"shot": "s999"}),))
+    with pytest.raises(CheckSetError, match="no APPROVED shot plan holds"):
+        checkset.check_plan(tmp_path, frames)

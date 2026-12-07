@@ -24,6 +24,7 @@ import json
 import math
 import random
 import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,8 +41,10 @@ from vienna_daily.ingest.index import fingerprint
 from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
 from vienna_daily.render.masks import Rect, cover, frame_areas, hold
 from vienna_daily.render.privacy_settings import PrivacySettings, load_privacy_settings
+from vienna_daily.render.windows import Window, WindowError, frame_windows, region
 from vienna_daily.scenes.analysis import AnalysisError, Tools
 from vienna_daily.scenes.plan import PlanError, stored_plans, write_create_only
+from vienna_daily.scenes.settings import ScenesConfigError, load_scenes_settings
 from vienna_daily.scenes.sheet import grab_frame, write_png
 
 FOLDER = "privacy_check"
@@ -128,15 +131,37 @@ class Outcome:
         return self.share >= min_cover
 
 
-def counted(label: Label, s: PrivacySettings) -> bool:
-    _, _, w, h = label.box
-    return w >= s.need.min_face_px if label.kind == "face" else h >= s.need.min_plate_height_px
+def judge(
+    label: Label, windows: Sequence[Window], areas: Sequence[Rect], s: PrivacySettings
+) -> tuple[bool, float]:
+    """(counted, share hidden) of a label, in OUTPUT pixels: counted when the part of it inside
+    some output window is readable there (need: face width, plate height, at that window's
+    scale); the share is the least covered of those parts. Outside every window: never in a
+    video, not counted."""
+    need = s.need.min_face_px if label.kind == "face" else s.need.min_plate_height_px
+    shares = []
+    for window in windows:
+        part = window.clip(label.box)
+        if (
+            part is not None
+            and (part[2] if label.kind == "face" else part[3]) * window.scale >= need
+        ):
+            shares.append(cover(part, areas))
+    return bool(shares), min(shares, default=0.0)
 
 
 def recall(outcomes: Sequence[Outcome], kind: str, min_cover: float) -> tuple[int, int]:
     """(hidden, counted) labels of `kind`."""
     mine = [o for o in outcomes if o.counted and o.label.kind == kind]
     return sum(o.hidden(min_cover) for o in mine), len(mine)
+
+
+def window_share(areas: Sequence[Rect], window: Window) -> float:
+    """Share of the OUTPUT frame of `window` that is pixelated."""
+    shifted = [(a - window.x, b - window.y, c - window.x, d - window.y) for a, b, c, d in areas]
+    inside = [(max(0, a), max(0, b), min(window.w, c), min(window.h, d))
+              for a, b, c, d in shifted]  # fmt: skip
+    return pixelated_share([r for r in inside if r[2] > r[0] and r[3] > r[1]], (window.w, window.h))
 
 
 def pixelated_share(areas: Sequence[Rect], size: tuple[int, int]) -> float:
@@ -198,38 +223,73 @@ def check_clip(frame: CheckFrame) -> Path:
 
 def areas_at(
     detectors: Detectors, frame_at: Callable[[float], np.ndarray[Any, Any]], time: float,
-    every: int, s: PrivacySettings,
+    every: int, s: PrivacySettings, windows: Sequence[Window] | None = None,
 ) -> list[Rect]:  # fmt: skip
     """The pixelated areas of the frame at `time` as the render makes them: with --every 2 the
-    frame itself is not detected and gets its neighbours' areas (held one frame)."""
+    frame itself is not detected and gets its neighbours' areas (held one frame). With
+    `windows`, only the region around them is detected and pixelated (nothing else reaches a
+    video) and the fallbacks use their largest output scale."""
     image = frame_at(time)
-    size = (image.shape[1], image.shape[0])
+    width, height = image.shape[1], image.shape[0]
+    box = (0, 0, width, height) if windows is None else region(windows)
+    if box is None:
+        return []
+    x0, y0, x1, y1 = box
+    scale = 1.0 if not windows else max(w.scale for w in windows)
+
+    def areas(frame: np.ndarray[Any, Any]) -> list[Rect]:
+        found = [Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score)
+                 for b in detectors.detect(frame[y0:y1, x0:x1])]  # fmt: skip
+        inside = [(max(a, x0), max(b, y0), min(c, x1), min(d, y1))
+                  for a, b, c, d in frame_areas(found, s, (width, height), scale)]  # fmt: skip
+        return [r for r in inside if r[2] > r[0] and r[3] > r[1]]
+
     if every == 1:
-        return frame_areas(detectors.detect(image), s, size)
-    near = [frame_areas(detectors.detect(frame_at(time + d * OUTPUT_FRAME)), s, size)
-            for d in (-1, 1)]  # fmt: skip
+        return areas(image)
+    near = [areas(frame_at(time + d * OUTPUT_FRAME)) for d in (-1, 1)]
     return hold([near[0], None, near[1]], max(s.blur.hold_frames, 1))[1]
+
+
+def check_plan(store: Path, frames: Frames) -> ShotPlan:
+    """The newest APPROVED plan that holds the shots of the check frames."""
+    wanted = {(f.shot, f.clip) for f in frames.frames if f.shot}
+    for item in reversed(stored_plans(store / "shot_plans")):
+        if item.approved and wanted <= {(shot.id, shot.clip) for shot in item.plan.shots}:
+            return item.plan
+    raise CheckSetError("no APPROVED shot plan holds the shots of the check frames")
+
+
+@dataclass
+class Measured:
+    outcomes: list[Outcome]
+    areas: dict[str, list[Rect]]
+    windows: dict[str, list[Window]]
+    seconds_per_frame: float
 
 
 def measure(
     frames: Frames, labels: Labels, detectors: Detectors, tools: Tools, every: int,
-    s: PrivacySettings,
-) -> tuple[list[Outcome], dict[str, list[Rect]]]:  # fmt: skip
-    outcomes: list[Outcome] = []
-    areas: dict[str, list[Rect]] = {}
+    s: PrivacySettings, plan: ShotPlan, max_up_9x16: float,
+) -> Measured:  # fmt: skip
+    done = Measured([], {}, {}, 0.0)
+    spent = 0.0
     for frame in frames.frames:
         clip = check_clip(frame)
+        windows = frame_windows(plan, frame.shot, frame.clip, max_up_9x16)
 
         def frame_at(t: float, c: Path = clip) -> np.ndarray[Any, Any]:
             return grab_frame(c, max(0.0, t), tools)
 
-        found = areas_at(detectors, frame_at, frame.time, every, s)
-        areas[frame.id] = found
-        outcomes.extend(
-            Outcome(frame.id, label, counted(label, s), cover(label.box, found))
+        start = time.perf_counter()
+        found = areas_at(detectors, frame_at, frame.time, every, s, windows)
+        spent += time.perf_counter() - start  # includes decoding the frame(s)
+        done.areas[frame.id], done.windows[frame.id] = found, windows
+        done.outcomes.extend(
+            Outcome(frame.id, label, *judge(label, windows, found, s))
             for label in labels.labels[frame.id]
         )
-    return outcomes, areas
+    done.seconds_per_frame = spent / len(frames.frames) if frames.frames else 0.0
+    return done
 
 
 # ------------------------------------------------------------------------------- the sheet
@@ -259,10 +319,14 @@ def _zooms(
 
 def tile(
     frame: CheckFrame, image: np.ndarray[Any, Any], outcomes: Sequence[Outcome],
-    areas: Sequence[Rect], s: PrivacySettings,
+    areas: Sequence[Rect], s: PrivacySettings, windows: Sequence[Window] = (),
 ) -> np.ndarray[Any, Any]:  # fmt: skip
     scale = TILE[0] / image.shape[1]
     small = cv2.resize(image, TILE, interpolation=cv2.INTER_AREA)
+    for w in windows:  # the output windows: white
+        cv2.rectangle(small, (int(w.x * scale), int(w.y * scale)),
+                      (int((w.x + w.w) * scale) - 1, int((w.y + w.h) * scale) - 1),
+                      (255, 255, 255), 1)  # fmt: skip
     for x0, y0, x1, y1 in areas:
         cv2.rectangle(
             small, (int(x0 * scale), int(y0 * scale)), (int(x1 * scale), int(y1 * scale)), CYAN, 1
@@ -353,7 +417,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _pick(args, paths.store_dir, folder, detectors, tools)
         without = [f for f in args.also_without.split(",") if f]
         return _measure(args.every, folder, paths.store_dir, settings, detectors, tools, without)
-    except (ConfigError, CheckSetError, DetectorError, AnalysisError, PlanError, OSError) as exc:
+    except (
+        ConfigError,
+        CheckSetError,
+        DetectorError,
+        AnalysisError,
+        PlanError,
+        WindowError,
+        ScenesConfigError,
+        OSError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -415,17 +488,20 @@ def _measure(
 ) -> int:
     frames, labels = load(folder, store)
     report_groups = groups(frames, without)
-    outcomes, areas = measure(frames, labels, detectors, tools, every, s)
+    plan = check_plan(store, frames)
+    done = measure(frames, labels, detectors, tools, every, s, plan,
+                   load_scenes_settings().crop.max_upscale_9x16)  # fmt: skip
+    outcomes, areas = done.outcomes, done.areas
     tiles = []
-    shares: dict[str, float] = {}
+    shares: dict[str, dict[str, float]] = {}  # frame -> profile -> share of the output
     for frame in frames.frames:
         image = cv2.imread(str(folder / "frames" / f"{frame.id}.jpg"))
         if image is None:
             raise CheckSetError(f"{frame.id}.jpg is missing in {folder / 'frames'}")
-        shares[frame.id] = pixelated_share(areas[frame.id], (image.shape[1], image.shape[0]))
-        tiles.append(
-            tile(frame, image, [o for o in outcomes if o.frame == frame.id], areas[frame.id], s)
-        )
+        windows = done.windows[frame.id]
+        shares[frame.id] = {w.profile: window_share(areas[frame.id], w) for w in windows}
+        mine = [o for o in outcomes if o.frame == frame.id]
+        tiles.append(tile(frame, image, mine, areas[frame.id], s, windows))
     for i, page in enumerate(pages(tiles), 1):
         write_png(folder / f"overview-every{every}-{i:02d}.png", page)
     result: dict[str, Any] = {
@@ -437,15 +513,22 @@ def _measure(
         "labelled": "blind" if labels.blind else "NOT blind",
         "label_note": labels.note,
         "min_cover": s.check.min_cover,
+        "need_output_px": s.need.model_dump(mode="json"),
+        "plan": plan.date,
+        "seconds_per_frame": done.seconds_per_frame,
     }
+    print(f"detection: {done.seconds_per_frame:.2f} s per frame (with decoding)")
     ok = True
     for name, ids in report_groups.items():
         gated = name in GATED
-        cost = [shares[i] for i in ids]
-        part: dict[str, Any] = {"frames": len(ids), "gated": gated, "pixelated": {
-            "mean": sum(cost) / len(cost) if cost else math.nan,
-            "max": max(cost, default=math.nan),
-        }}  # fmt: skip
+        part: dict[str, Any] = {"frames": len(ids), "gated": gated, "pixelated": {}}
+        for profile in ("16:9", "9:16"):
+            cost = [shares[i][profile] for i in sorted(ids) if profile in shares[i]]
+            part["pixelated"][profile] = {
+                "frames": len(cost),
+                "mean": sum(cost) / len(cost) if cost else math.nan,
+                "max": max(cost, default=math.nan),
+            }
         if name == "plan_without":
             part["without"] = sorted(without)
         for kind in ("face", "plate"):
@@ -460,8 +543,9 @@ def _measure(
             shown = f"{share:.1%}" if total else "n/a"
             print(f"{name} {kind}: {hidden}/{total} hidden = {shown} ({verdict})")
         result[name] = part
-        print(f"{name} pixelated: mean {part['pixelated']['mean']:.1%}, "
-              f"max {part['pixelated']['max']:.1%} of the frame")  # fmt: skip
+        for profile, c in part["pixelated"].items():
+            print(f"{name} pixelated {profile}: mean {c['mean']:.1%}, max {c['max']:.1%} of the "
+                  f"output ({c['frames']} frames)")  # fmt: skip
     result["misses"] = [
         {"frame": o.frame, "kind": o.label.kind, "box": o.label.box, "share": o.share}
         for o in outcomes

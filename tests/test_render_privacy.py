@@ -150,11 +150,34 @@ def test_objects_decode_people_and_vehicles(
     rows[2, :5] = (0, 0, 0, 0, 0.9)
     rows[2, 5 + 16] = 1.0
     monkeypatch.setattr(detectors, "_objects", FakeNet(rows[None]))
+    whole = detectors.settings.model_copy(update={"object_tiles": (1, 1)})  # one pass only
+    monkeypatch.setattr(detectors, "settings", whole)
     found = detectors.objects(np.zeros((2160, 3840, 3), np.uint8))
     assert sorted(b.kind for b in found) == ["person", "vehicle"]
     person = next(b for b in found if b.kind == "person")
     scale = 3840 / 640
     assert person.x == pytest.approx((16 - 16) * scale) and person.h == pytest.approx(64 * scale)
+
+
+def test_objects_also_run_on_overlapping_tiles(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[int, int]] = []
+
+    def yolox(image: Any) -> list[Box]:
+        seen.append((image.shape[1], image.shape[0]))
+        return [Box("person", 10, 10, 20, 60, 0.9)]  # the same person in every pass ...
+
+    monkeypatch.setattr(detectors, "_yolox", yolox)
+    tiles = detectors.settings.model_copy(
+        update={"object_tiles": (3, 2), "object_tile_overlap": 0.2}
+    )
+    monkeypatch.setattr(detectors, "settings", tiles)
+    found = detectors.objects(np.zeros((2160, 3840, 3), np.uint8))
+    assert seen[0] == (3840, 2160) and len(seen) == 1 + 6  # the whole frame, then 3 x 2 tiles
+    assert all(size == (1477, 1200) for size in seen[1:])  # 3840 / 2.6, 2160 / 1.8
+    assert len(found) == 6  # ... offset into each tile: six people, duplicates merged by NMS
+    assert sorted({round(b.x) for b in found}) == [10, 1192, 2373]  # 10 + round(1477 x 0.8)
 
 
 def test_plates_decode_filter_and_vehicle_crops(

@@ -27,6 +27,8 @@ class Detection(_Strict):
     face_scale: float = Field(gt=0, le=1)
     face_min_confidence: float = Field(gt=0, lt=1)
     object_min_confidence: float = Field(gt=0, lt=1)
+    object_tiles: tuple[int, int]  # columns, rows of YOLOX tiles (plus the whole frame)
+    object_tile_overlap: float = Field(ge=0, le=0.5)  # share of a tile shared with the next
     plate_min_confidence: float = Field(gt=0, lt=1)
     plate_input_width: int = Field(ge=320, le=3840, multiple_of=32)
     plate_min_aspect: float = Field(gt=0)
@@ -36,10 +38,12 @@ class Detection(_Strict):
     def _check(self) -> Self:
         if self.plate_min_aspect >= self.plate_max_aspect:
             raise ValueError("plate_min_aspect must be below plate_max_aspect")
+        if not all(1 <= n <= 4 for n in self.object_tiles):
+            raise ValueError("object_tiles must be 1..4 columns and 1..4 rows")
         return self
 
 
-class Need(_Strict):
+class Need(_Strict):  # in OUTPUT pixels (see render/windows.py)
     min_face_px: float = Field(gt=0)
     min_plate_height_px: float = Field(gt=0)
 
@@ -85,10 +89,9 @@ def parse_privacy_settings(data: object, where: str = "config/privacy.yaml") -> 
     if not isinstance(data, dict):
         raise PrivacyConfigError(f"{where} must be a mapping")
     data = upgrade("privacy", data, PrivacyConfigError, where)
-    if isinstance(data.get("fallback"), dict) and isinstance(
-        data["fallback"].get("plate_zone"), list
-    ):  # YAML has no tuples
-        data["fallback"] = {**data["fallback"], "plate_zone": tuple(data["fallback"]["plate_zone"])}
+    for section, key in (("fallback", "plate_zone"), ("detection", "object_tiles")):
+        if isinstance(data.get(section), dict) and isinstance(data[section].get(key), list):
+            data[section] = {**data[section], key: tuple(data[section][key])}  # YAML: no tuples
     try:
         return PrivacySettings.model_validate(data)
     except ValidationError as exc:

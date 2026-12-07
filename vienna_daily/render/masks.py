@@ -54,19 +54,25 @@ def _inside(box: Box, area: tuple[float, float, float, float]) -> bool:
     return x <= cx <= x + w and y <= cy <= y + h
 
 
-def frame_areas(boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int]) -> list[Rect]:
-    """The areas to pixelate in one frame (width, height = size), grown by the margin."""
+def frame_areas(
+    boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int], scale: float = 1.0
+) -> list[Rect]:
+    """The areas to pixelate in one frame (width, height = size), grown by the margin. `scale`
+    is the largest output scale of the frame (output px per source px, render/windows.py):
+    the readable sizes in `need` are output pixels."""
     plates = [b for b in boxes if b.kind == "plate"]
     f, need = s.fallback, s.need
     raw: list[tuple[float, float, float, float]] = []
     for b in boxes:
         if b.kind in ("face", "plate"):
             raw.append((b.x, b.y, b.w, b.h))
-        elif b.kind == "person" and b.h * f.person_face_ratio >= f.margin * need.min_face_px:
+        elif (
+            b.kind == "person" and b.h * f.person_face_ratio * scale >= f.margin * need.min_face_px
+        ):
             raw.append((b.x, b.y, b.w, b.h * f.head_share))
         elif (
             b.kind == "vehicle"
-            and b.h * f.vehicle_plate_ratio >= f.margin * need.min_plate_height_px
+            and b.h * f.vehicle_plate_ratio * scale >= f.margin * need.min_plate_height_px
         ):
             zone = plate_zone(b, s)
             if not any(_inside(p, zone) for p in plates):
