@@ -84,11 +84,13 @@ def test_windows_split_long_parts_and_never_cross_a_cut() -> None:
 
 
 def test_part_scores() -> None:
-    assert sharpness_score(0) == 0 and sharpness_score(analysis.SHARP_FULL) == 1
+    assert sharpness_score(0) == 0 and sharpness_score(analysis.SHARP_LOW) == 0
+    assert sharpness_score(analysis.SHARP_FULL) == 1
     assert sharpness_score(10 * analysis.SHARP_FULL) == 1
-    assert 0 < sharpness_score(20) < sharpness_score(100) < 1
+    assert 0 < sharpness_score(100) < sharpness_score(400) < 1
     assert brightness_score(analysis.BRIGHT_BEST) == 1
-    assert brightness_score(0) == 0 and brightness_score(1) == 0
+    assert brightness_score(0.25) == 0 and brightness_score(0.65) == 0
+    assert brightness_score(0.35) == pytest.approx(0.5)
     assert motion_score(0) == 0 and motion_score(0.5) == 0  # parked, shaking
     assert motion_score(0.03) == 1
     assert 0 < motion_score(0.01) < 1 and 0 < motion_score(0.15) < 1
@@ -554,3 +556,18 @@ def test_luma_frames_are_gray_planes() -> None:
     frames = list(analysis.sampled_frames(Path("p.mp4"), 2, (0, 0, 4, 2), scripted(script),
                                           luma=True))  # fmt: skip
     assert len(frames) == 2 and frames[0].shape == (2, 4) and frames[0][1, 3] == 7
+
+
+def test_calibration_spreads_the_total_without_reordering() -> None:
+    anchors = [[0.516, 0.3], [0.829, 0.6], [0.902, 0.9]]
+    assert analysis.calibrated(0.516, anchors) == pytest.approx(0.3)
+    assert analysis.calibrated(0.8655, anchors) == pytest.approx(0.75)
+    assert analysis.calibrated(-0.2, anchors) == 0 and analysis.calibrated(1.0, anchors) == 1
+    assert analysis.calibrated(0.42, []) == 0.42  # no anchors: the raw mean
+    raws = [i / 100 for i in range(101)]
+    totals = [analysis.calibrated(r, anchors) for r in raws]
+    assert totals == sorted(totals)
+    candidate = Candidate("c", 0, 6, 1, 1, 0, 0, sharpness_score=1.0, brightness_score=0.5,
+                          motion_score=0.0, audio_lufs=None)  # fmt: skip
+    scoring = Scoring(sharpness=1, brightness=1, motion=1, face_penalty=2, calibration=anchors)
+    assert candidate.total(scoring) == round(analysis.calibrated(0.5, anchors), 4)

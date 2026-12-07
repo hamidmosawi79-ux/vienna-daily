@@ -33,7 +33,7 @@ def test_the_committed_file_loads_with_the_agreed_values() -> None:
     settings = load_scenes_settings()
     assert settings.look_back_days == 30 and settings.warn_below_plans == 7
     assert settings.crop.max_upscale_9x16 == 1.26
-    assert (settings.crop.center_bias, settings.crop.fast_motion_penalty) == (0.5, 1.0)
+    assert (settings.crop.center_bias, settings.crop.fast_motion_penalty) == (1.0, 1.0)
     assert settings.variety.max_same_clip_in_a_row >= 1
     exposure = settings.exposure
     assert (exposure.shadow_margin, exposure.highlight_margin) == (4.0, 4.0)
@@ -79,6 +79,9 @@ def test_the_first_matching_rule_wins_case_insensitive() -> None:
         ("faces.exclude_area", 0.01, "exclude_area must not be smaller"),
         ("exposure.penalty_from", 0.03, "penalty_from must be below"),
         ("exposure.exclude_blown", 0, "exclude_blown"),
+        ("scoring.calibration", [[0.5, 0.6], [0.4, 0.7]], "must rise strictly"),
+        ("scoring.calibration", [[0.5, 0.6, 0.7]], "each calibration anchor"),
+        ("scoring.calibration", [[1.0, 0.9]], "must rise strictly"),
         ("analysis.sample_fps", 0, "sample_fps"),
         ("variety.max_same_clip_in_a_row", 0, "max_same_clip_in_a_row"),
         ("usable_area", [{"pattern": "x*", "bottom": 0.5}], "usable_area"),

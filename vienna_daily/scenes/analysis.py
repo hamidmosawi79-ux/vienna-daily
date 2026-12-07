@@ -24,13 +24,17 @@ windows of that length every `window_step_seconds` (dashcam footage has few cuts
 shorter than `min_shot_seconds` are dropped. No candidate crosses a cut.
 
 Scores, each 0..1 (higher is better), from the medians over the candidate's samples:
-- sharpness: log scale, SHARP_FULL (at 540p) and above is 1;
-- brightness: 1 at mean luma BRIGHT_BEST, falling to 0 at 0 and 1;
+- sharpness: log scale, 0 at SHARP_LOW and below, 1 at SHARP_FULL (at 540p) and above;
+- brightness: 1 at mean luma BRIGHT_BEST, falling to 0 at BRIGHT_BEST +- BRIGHT_SPREAD;
 - exposure: from the MEAN crushed and blown shares over the samples (a short glare counts):
   1 up to exposure.penalty_from, linear to 0 at the exclude share; above it the candidate
   is `overexposed` and never used;
 - motion: 0 when parked (below MOTION_PARKED) or shaking (above MOTION_SHAKE), 1 inside
   MOTION_GOOD, linear in between.
+The total: the weighted mean of the parts minus the weighted face penalty, then mapped by
+scoring.calibration (piecewise linear, monotone: it spreads the totals, it never reorders
+them). The curves and the anchors were calibrated on the 2026-11/12 day footage (Stage 6
+fix b): 10th percentile ~0.3, median ~0.6, 90th ~0.9.
 """
 
 from __future__ import annotations
@@ -67,8 +71,8 @@ PROFILE_BINS = 64  # columns of the horizontal profiles (where the crop goes)
 # A pixel that changes by at least this much (of 255) between two samples counts as fast
 # motion (roadside objects rushing past, usually blurred); it counts AGAINST a crop position.
 FAST_DIFF = 40
-SHARP_FULL = 400.0  # Laplacian variance at 540p that counts as fully sharp
-BRIGHT_BEST = 0.45  # mean luma (0..1) that scores 1
+SHARP_LOW, SHARP_FULL = 60.0, 1200.0  # Laplacian variance at 540p: scores 0 .. 1
+BRIGHT_BEST, BRIGHT_SPREAD = 0.45, 0.2  # mean luma (0..1) that scores 1; 0 this far away
 LIMITED_CODES = 219.0  # 8-bit limited range: black 16, white 235
 DEFAULT_EXPOSURE = Exposure()
 MOTION_PARKED, MOTION_GOOD, MOTION_SHAKE = 0.004, (0.015, 0.08), 0.25  # mean abs diff, 0..1
@@ -538,12 +542,21 @@ def windows(
 
 
 def sharpness_score(value: float) -> float:
-    return min(1.0, math.log1p(max(value, 0.0)) / math.log1p(SHARP_FULL))
+    if value <= SHARP_LOW:
+        return 0.0
+    return min(1.0, math.log(value / SHARP_LOW) / math.log(SHARP_FULL / SHARP_LOW))
 
 
 def brightness_score(mean: float) -> float:
-    spread = BRIGHT_BEST if mean <= BRIGHT_BEST else 1.0 - BRIGHT_BEST
-    return max(0.0, 1.0 - abs(mean - BRIGHT_BEST) / spread)
+    return max(0.0, 1.0 - abs(mean - BRIGHT_BEST) / BRIGHT_SPREAD)
+
+
+def calibrated(raw: float, anchors: Sequence[Sequence[float]]) -> float:
+    """`raw` (0..1) mapped through the anchors (raw, total), with (0, 0) and (1, 1) added;
+    below 0 is 0, above 1 is 1."""
+    xs = [0.0, *(a[0] for a in anchors), 1.0]
+    ys = [0.0, *(a[1] for a in anchors), 1.0]
+    return float(np.interp(raw, xs, ys))
 
 
 def _falling(share: float, start: float, stop: float) -> float:
@@ -613,7 +626,7 @@ class Candidate:
     fast: tuple[float, ...] = ()  # the mean fast-motion profile (motion samples only)
 
     def total(self, scoring: Scoring, face_penalty: float = 0.0) -> float:
-        """Weighted mean of the part scores minus the weighted face penalty."""
+        """Weighted mean of the part scores minus the weighted face penalty, calibrated."""
         weights = scoring.sharpness + scoring.brightness + scoring.motion + scoring.exposure
         if weights <= 0:
             return 0.0
@@ -623,7 +636,8 @@ class Candidate:
             + scoring.motion * self.motion_score
             + scoring.exposure * self.exposure_score
         )
-        return round((good - scoring.face_penalty * face_penalty) / weights, 4)
+        raw = (good - scoring.face_penalty * face_penalty) / weights
+        return round(calibrated(raw, scoring.calibration), 4)
 
 
 def candidates(

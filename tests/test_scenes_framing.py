@@ -23,7 +23,8 @@ from vienna_daily.scenes.settings import load_scenes_settings
 
 SETTINGS = load_scenes_settings()  # the committed config/scenes.yaml
 FACES = SETTINGS.faces
-CROP = SETTINGS.crop
+# the placement mechanism is tested at centre bias 0.5; the committed value is checked below
+CROP = SETTINGS.crop.model_copy(update={"center_bias": 0.5})
 MAX_UP = CROP.max_upscale_9x16
 DASHBOARD = SETTINGS.usable_area_for("DJI_20261112_0010.MP4")
 WHOLE = SETTINGS.usable_area_for("DJI_20250101_0009.MP4")
@@ -190,3 +191,9 @@ def test_odd_usable_edges_give_even_offsets() -> None:
         assert window.x % 2 == 0 and window.y % 2 == 0 and window.width % 2 == 0
         assert window.height % 2 == 0 and window.x + window.width <= 3840
         assert window.y + window.height <= 2160 and window.x >= 1 and window.y >= 1
+
+
+def test_the_committed_centre_bias_keeps_a_one_sided_detail_window_centred() -> None:
+    assert SETTINGS.crop.center_bias == 1.0
+    edges = tuple([0.5 / 48] * 48 + [0.5 / 16] * 16)  # the right quarter holds half the edges
+    assert place(edges, (), 0.25, SETTINGS.crop) == pytest.approx(0.375)  # 0.5 moved it
