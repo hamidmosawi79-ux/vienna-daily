@@ -384,3 +384,9 @@ def test_a_plan_uses_only_clips_of_its_time_of_day() -> None:
     notes = {Path(c.path).name: c.notes for c in plan.clips}
     assert "night clip: not used in a day plan" in notes["DJI_20261104184633_0005_D.MP4"]
     assert all(s.scores.exposure == 1 for s in plan.shots)
+
+
+def test_no_clip_of_the_plans_time_of_day_is_refused_plainly() -> None:
+    night = clip("DJI_20261104184633_0005_D.MP4")
+    with pytest.raises(PlanError, match=r"no day clips to plan from \(night: 1;"):
+        make([night])

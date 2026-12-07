@@ -278,6 +278,11 @@ def build_plan(
         history = used.get(clip.fingerprint, ())
         options += [o for o in framed if not any(overlaps(o.span, h) for h in history)]
 
+    if clips and wanted not in tags.values():
+        counted = ", ".join(
+            f"{t}: {list(tags.values()).count(t)}" for t in sorted(set(tags.values()))
+        )
+        raise PlanError(f"no {wanted} clips to plan from ({counted}; daylight.plan in scenes.yaml)")
     in_a_row = settings.variety.max_same_clip_in_a_row
     long = arrange(
         choose(options, wide.min_seconds, wide.max_seconds, settings, wide_name), in_a_row
