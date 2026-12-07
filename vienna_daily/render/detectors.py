@@ -1,0 +1,250 @@
+"""The three privacy detectors (Stage 7b), all from github.com/opencv/opencv_zoo, committed in
+assets/models with their licences, SHA-256 checked before every use:
+
+- faces: YuNet face_detection_yunet_2023mar.onnx (MIT, LICENSE-yunet.txt);
+- plates: LPD-YuNet license_plate_detection_lpd_yunet_2023mar.onnx (Apache-2.0,
+  LICENSE-lpd-yunet.txt; trained on Chinese plates: it misses many Austrian plates, so every
+  vehicle is a plate fallback, see masks.py);
+- people and vehicles: YOLOX-s object_detection_yolox_2022nov.onnx (Apache-2.0,
+  LICENSE-yolox.txt; COCO classes).
+
+The output decoders are written here from the models' output shapes: YOLOX gives one row per
+grid cell (centre offset, log size, objectness, 80 class scores) on strides 8/16/32; LPD-YuNet
+gives SSD rows (offsets from fixed prior boxes, variances 0.1 and 0.2) with a class and an IoU
+score. Any failure raises: a frame is never treated as "nothing found" because a model failed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+from typing import Any, Literal
+
+import cv2
+import numpy as np
+
+from vienna_daily.core.config import PROJECT_ROOT
+from vienna_daily.render.privacy_settings import Detection
+from vienna_daily.scenes.faces import MODEL as FACE_MODEL
+from vienna_daily.scenes.faces import MODEL_SHA256 as FACE_SHA256
+
+MODELS = PROJECT_ROOT / "assets" / "models"
+# Public checksums of the published model files, not secrets (detect-secrets sees hex).
+PLATE_MODEL = MODELS / "license_plate_detection_lpd_yunet_2023mar.onnx"
+PLATE_SHA256 = (
+    "6d4978a7b6d25514d5e24811b82bfb511d166bdd8ca3b03aa63c1623d4d039c7"  # pragma: allowlist secret
+)
+OBJECT_MODEL = MODELS / "object_detection_yolox_2022nov.onnx"
+OBJECT_SHA256 = (
+    "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"  # pragma: allowlist secret
+)
+# Bump when detection changes in a way the settings do not show (part of the cache key).
+DETECTOR_VERSION = "1"
+
+Kind = Literal["face", "plate", "person", "vehicle"]
+PERSON = 0
+VEHICLES = frozenset({2, 3, 5, 7})  # COCO car, motorcycle, bus, truck
+YOLOX_SIZE = 640
+YOLOX_STRIDES = (8, 16, 32)
+# LPD-YuNet prior boxes: minimum sizes (px of the model input) per feature level and stride.
+LPD_MIN_SIZES = ((10, 16, 24), (32, 48), (64, 96), (128, 192, 256))
+LPD_STRIDES = (8, 16, 32, 64)
+VEHICLE_CROP = 640  # longest side of a vehicle crop given to LPD-YuNet
+NMS_IOU = 0.4
+
+
+class DetectorError(Exception):
+    """A model is missing, changed, or failed on a frame: nothing may be rendered."""
+
+
+@dataclass(frozen=True)
+class Box:
+    kind: Kind
+    x: float
+    y: float
+    w: float
+    h: float
+    score: float
+
+    @property
+    def x1(self) -> float:
+        return self.x + self.w
+
+    @property
+    def y1(self) -> float:
+        return self.y + self.h
+
+
+def check_model(path: Path, sha256: str) -> Path:
+    if not path.is_file():
+        raise DetectorError(f"privacy model {path} is missing")
+    actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    if actual != sha256:
+        raise DetectorError(f"privacy model {path} has SHA-256 {actual}, expected {sha256}")
+    return path
+
+
+def versions() -> dict[str, str]:
+    """What the detections depend on (recorded in every render manifest, part of cache keys)."""
+    return {
+        "detector": DETECTOR_VERSION,
+        "opencv": cv2.__version__,
+        "numpy": np.__version__,
+        "face_model": f"{FACE_MODEL.name} sha256:{FACE_SHA256}",
+        "plate_model": f"{PLATE_MODEL.name} sha256:{PLATE_SHA256}",
+        "object_model": f"{OBJECT_MODEL.name} sha256:{OBJECT_SHA256}",
+    }
+
+
+def _nms(boxes: list[Box], threshold: float) -> list[Box]:
+    if not boxes:
+        return []
+    keep = cv2.dnn.NMSBoxes(
+        [[b.x, b.y, b.w, b.h] for b in boxes], [b.score for b in boxes], threshold, NMS_IOU
+    )
+    return [boxes[int(i)] for i in np.array(keep).ravel()]
+
+
+@cache
+def _yolox_grid() -> np.ndarray[Any, Any]:
+    cells = []
+    for stride in YOLOX_STRIDES:
+        n = YOLOX_SIZE // stride
+        ys, xs = np.divmod(np.arange(n * n), n)
+        cells.append(np.stack([xs, ys, np.full(n * n, stride)], 1))
+    return np.concatenate(cells).astype(np.float32)
+
+
+def lpd_priors(width: int, height: int) -> np.ndarray[Any, Any]:
+    """(cx, cy, w, h) of every prior box, relative to the input size, in output order."""
+    rows: list[tuple[float, float, float, float]] = []
+    for sizes, step in zip(LPD_MIN_SIZES, LPD_STRIDES, strict=True):
+        for i in range(math.floor(height / step)):
+            for j in range(math.floor(width / step)):
+                rows.extend(
+                    ((j + 0.5) * step / width, (i + 0.5) * step / height, s / width, s / height)
+                    for s in sizes
+                )
+    return np.array(rows, np.float32).reshape(-1, 4)
+
+
+def _input_size(width: int, height: int, longest: int) -> tuple[int, int]:
+    scale = longest / max(width, height)
+    return (max(32, round(width * scale / 32) * 32), max(32, round(height * scale / 32) * 32))
+
+
+class Detectors:
+    """Faces, plates, people and vehicles in BGR frames at source resolution."""
+
+    def __init__(self, settings: Detection) -> None:
+        self.settings = settings
+        self._face_size: tuple[int, int] | None = None
+        try:
+            self._face = cv2.FaceDetectorYN.create(
+                str(check_model(FACE_MODEL, FACE_SHA256)),
+                "",
+                (320, 320),
+                settings.face_min_confidence,
+            )
+            self._objects = cv2.dnn.readNet(str(check_model(OBJECT_MODEL, OBJECT_SHA256)))
+            self._plates = cv2.dnn.readNet(str(check_model(PLATE_MODEL, PLATE_SHA256)))
+        except cv2.error as exc:
+            raise DetectorError(f"a privacy model cannot be loaded: {exc}") from exc
+
+    def detect(self, frame: np.ndarray[Any, Any]) -> list[Box]:
+        """Every face, person, vehicle and plate in one frame (source pixels)."""
+        if frame.ndim != 3 or frame.shape[2] != 3 or frame.size == 0:
+            raise DetectorError(f"not a BGR frame: shape {frame.shape}")
+        try:
+            objects = self.objects(frame)
+            vehicles = [b for b in objects if b.kind == "vehicle"]
+            return [*self.faces(frame), *objects, *self.plates(frame, vehicles)]
+        except cv2.error as exc:
+            raise DetectorError(f"detection failed on a frame: {exc}") from exc
+
+    def faces(self, frame: np.ndarray[Any, Any]) -> list[Box]:
+        scale = self.settings.face_scale
+        h, w = frame.shape[:2]
+        size = (max(1, round(w * scale)), max(1, round(h * scale)))
+        if size != self._face_size:
+            self._face.setInputSize(size)
+            self._face_size = size
+        small = frame if size == (w, h) else cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        _, found = self._face.detect(small)
+        if found is None:
+            return []
+        return [
+            Box("face", f[0] / scale, f[1] / scale, f[2] / scale, f[3] / scale, float(f[-1]))
+            for f in found
+        ]
+
+    def objects(self, frame: np.ndarray[Any, Any]) -> list[Box]:
+        h, w = frame.shape[:2]
+        scale = YOLOX_SIZE / max(h, w)
+        rw, rh = round(w * scale), round(h * scale)
+        canvas = np.full((YOLOX_SIZE, YOLOX_SIZE, 3), 114, np.uint8)
+        canvas[:rh, :rw] = cv2.resize(frame, (rw, rh), interpolation=cv2.INTER_AREA)
+        self._objects.setInput(cv2.dnn.blobFromImage(canvas, 1.0, (YOLOX_SIZE, YOLOX_SIZE)))
+        out = self._objects.forward()[0]
+        grid = _yolox_grid()
+        centre = (out[:, :2] + grid[:, :2]) * grid[:, 2:3]
+        size = np.exp(out[:, 2:4]) * grid[:, 2:3]
+        scores = out[:, 4:5] * out[:, 5:]
+        cls = scores.argmax(1)
+        best = scores.max(1)
+        found: dict[Kind, list[Box]] = {"person": [], "vehicle": []}
+        for i in np.nonzero(best > self.settings.object_min_confidence)[0]:
+            kind: Kind | None = (
+                "person" if cls[i] == PERSON else "vehicle" if cls[i] in VEHICLES else None
+            )
+            if kind is None:
+                continue
+            x0, y0 = (centre[i] - size[i] / 2) / scale
+            bw, bh = size[i] / scale
+            found[kind].append(
+                Box(kind, float(x0), float(y0), float(bw), float(bh), float(best[i]))
+            )
+        threshold = self.settings.object_min_confidence
+        return _nms(found["person"], threshold) + _nms(found["vehicle"], threshold)
+
+    def _lpd(self, image: np.ndarray[Any, Any], longest: int) -> list[Box]:
+        h, w = image.shape[:2]
+        iw, ih = _input_size(w, h, longest)
+        self._plates.setInput(cv2.dnn.blobFromImage(cv2.resize(image, (iw, ih))))
+        loc, conf, iou = self._plates.forward(["loc", "conf", "iou"])
+        priors = lpd_priors(iw, ih)
+        if len(priors) != len(loc):
+            raise DetectorError(f"LPD-YuNet gave {len(loc)} rows for {len(priors)} priors")
+        score = np.sqrt(np.clip(conf[:, 1], 0, 1) * np.clip(iou[:, 0], 0, 1))
+        keep = score > self.settings.plate_min_confidence
+        p, d = priors[keep], loc[keep]
+        cx = p[:, 0] + d[:, 0] * 0.1 * p[:, 2]
+        cy = p[:, 1] + d[:, 1] * 0.1 * p[:, 3]
+        bw = p[:, 2] * np.exp(d[:, 2] * 0.2)
+        bh = p[:, 3] * np.exp(d[:, 3] * 0.2)
+        boxes = [
+            Box("plate", (x - pw / 2) * w, (y - ph / 2) * h, pw * w, ph * h, float(s))
+            for x, y, pw, ph, s in zip(cx, cy, bw, bh, score[keep], strict=True)
+        ]
+        s = self.settings
+        return [
+            b for b in boxes if b.h > 0 and s.plate_min_aspect <= b.w / b.h <= s.plate_max_aspect
+        ]
+
+    def plates(self, frame: np.ndarray[Any, Any], vehicles: list[Box]) -> list[Box]:
+        """Plates on the whole frame, and inside every vehicle (where small plates show)."""
+        found = self._lpd(frame, self.settings.plate_input_width)
+        fh, fw = frame.shape[:2]
+        for v in vehicles:
+            mx, my = v.w * 0.1, v.h * 0.1
+            x0, y0 = max(0, int(v.x - mx)), max(0, int(v.y - my))
+            x1, y1 = min(fw, int(v.x1 + mx)), min(fh, int(v.y1 + my))
+            if x1 - x0 < 32 or y1 - y0 < 32:
+                continue
+            for b in self._lpd(frame[y0:y1, x0:x1], VEHICLE_CROP):
+                if b.w < 0.9 * (x1 - x0):  # a "plate" as wide as the vehicle is the vehicle
+                    found.append(Box("plate", b.x + x0, b.y + y0, b.w, b.h, b.score))
+        return _nms(found, self.settings.plate_min_confidence)

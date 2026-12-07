@@ -1,0 +1,101 @@
+"""Load and validate config/privacy.yaml (Stage 7b) into a typed, read-only object."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Self
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from vienna_daily.contracts.base import describe_errors
+from vienna_daily.core.config import PROJECT_ROOT
+from vienna_daily.core.config_schema import read_yaml, upgrade
+
+DEFAULT_PRIVACY = PROJECT_ROOT / "config" / "privacy.yaml"
+
+
+class PrivacyConfigError(Exception):
+    """config/privacy.yaml is missing, unreadable or invalid."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+class Detection(_Strict):
+    every_nth_frame: int = Field(ge=1, le=2)
+    face_scale: float = Field(gt=0, le=1)
+    face_min_confidence: float = Field(gt=0, lt=1)
+    object_min_confidence: float = Field(gt=0, lt=1)
+    plate_min_confidence: float = Field(gt=0, lt=1)
+    plate_input_width: int = Field(ge=320, le=3840, multiple_of=32)
+    plate_min_aspect: float = Field(gt=0)
+    plate_max_aspect: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.plate_min_aspect >= self.plate_max_aspect:
+            raise ValueError("plate_min_aspect must be below plate_max_aspect")
+        return self
+
+
+class Need(_Strict):
+    min_face_px: float = Field(gt=0)
+    min_plate_height_px: float = Field(gt=0)
+
+
+class Fallback(_Strict):
+    person_min_height_px: float = Field(gt=0)
+    head_share: float = Field(gt=0, le=1)
+    vehicle_plate_ratio: float = Field(gt=0, le=1)
+    plate_zone: tuple[float, float, float, float]
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        x0, y0, x1, y1 = self.plate_zone
+        if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+            raise ValueError("plate_zone must be x0 < x1 and y0 < y1, all within 0..1")
+        return self
+
+
+class Blur(_Strict):
+    dilate: float = Field(ge=0, le=2)
+    min_pad_px: int = Field(ge=0)
+    hold_frames: int = Field(ge=0, le=30)
+    blocks_across: int = Field(ge=1, le=8)  # more blocks would start to show detail
+    min_block_px: int = Field(ge=4)
+
+
+class Check(_Strict):
+    min_recall: float = Field(gt=0, le=1)
+    min_cover: float = Field(gt=0, le=1)
+
+
+class PrivacySettings(_Strict):
+    # config_version is checked and removed by core.config_schema.upgrade
+    detection: Detection
+    need: Need
+    fallback: Fallback
+    blur: Blur
+    check: Check
+
+
+def parse_privacy_settings(data: object, where: str = "config/privacy.yaml") -> PrivacySettings:
+    if not isinstance(data, dict):
+        raise PrivacyConfigError(f"{where} must be a mapping")
+    data = upgrade("privacy", data, PrivacyConfigError, where)
+    if isinstance(data.get("fallback"), dict) and isinstance(
+        data["fallback"].get("plate_zone"), list
+    ):  # YAML has no tuples
+        data["fallback"] = {**data["fallback"], "plate_zone": tuple(data["fallback"]["plate_zone"])}
+    try:
+        return PrivacySettings.model_validate(data)
+    except ValidationError as exc:
+        raise PrivacyConfigError(f"{where}: {describe_errors(exc)}") from exc
+
+
+def load_privacy_settings(path: Path | str | None = None) -> PrivacySettings:
+    path = Path(path) if path else DEFAULT_PRIVACY
+    return parse_privacy_settings(
+        dict(read_yaml(path, "Privacy settings", PrivacyConfigError)), str(path)
+    )

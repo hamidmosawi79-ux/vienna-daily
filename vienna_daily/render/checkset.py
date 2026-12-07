@@ -1,0 +1,373 @@
+"""The labelled privacy check set and the recall gate (Stage 7b).
+
+The check frames are real footage (faces, plates): they live only in
+data/work/privacy_check and never go into git.
+
+  python -m vienna_daily.render.checkset pick --date 2026-12-07 [--extra 22]
+      picks frames: two from every shot of the approved plan of that date, plus the busiest of
+      random frames from other clips; writes frames.json and a JPG per frame.
+  (labels.json is written by hand: every face and plate per frame, see Labels.)
+  python -m vienna_daily.render.checkset measure [--every 1|2]
+      detects every frame again from the source (with its neighbours for --every 2), measures
+      recall of faces and readable plates, writes result-every<N>.json and overview sheets
+      (labels green / red, pixelated areas cyan, misses magenta, every label enlarged below).
+      Exit 0 only when both recalls reach check.min_recall.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import random
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import cv2
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from vienna_daily.contracts import ShotPlan
+from vienna_daily.contracts.base import describe_errors
+from vienna_daily.core import ConfigError, build_paths, load_config
+from vienna_daily.ingest.index import fingerprint
+from vienna_daily.ingest.settings import load_ingest_settings
+from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
+from vienna_daily.render.masks import Rect, cover, frame_areas, hold
+from vienna_daily.render.privacy_settings import PrivacySettings, load_privacy_settings
+from vienna_daily.scenes.analysis import AnalysisError, Tools
+from vienna_daily.scenes.plan import PlanError, stored_plans
+from vienna_daily.scenes.sheet import grab_frame, write_png
+
+FOLDER = "privacy_check"
+OUTPUT_FRAME = 1001 / 30000  # one output frame at 29.97 fps
+TILE = (960, 540)
+ZOOM_HEIGHT = 72
+PER_PAGE = 8
+GREEN, RED, YELLOW, CYAN, MAGENTA = (
+    (60, 200, 60),
+    (40, 40, 230),
+    (0, 200, 230),
+    (230, 200, 0),
+    (230, 0, 230),
+)
+
+
+class CheckSetError(Exception):
+    """The check set is missing, incomplete or does not match its sources."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class CheckFrame(_Strict):
+    id: str = Field(pattern=r"^f[0-9]{3}$")
+    clip: str
+    size: int = Field(gt=0)
+    fingerprint: str
+    time: float = Field(ge=0)
+    shot: str = ""  # the plan shot it was taken from ("" = an extra frame)
+
+
+class Frames(_Strict):
+    version: Literal[1] = 1
+    frames: tuple[CheckFrame, ...]
+
+
+class Label(_Strict):
+    kind: Literal["face", "plate"]
+    box: tuple[float, float, float, float]  # x, y, w, h in source pixels
+
+
+class Labels(_Strict):
+    """Every face and plate visible in each frame, readable or not (the size rule decides what
+    counts). A frame with nothing to label has an empty list: every frame needs an entry."""
+
+    version: Literal[1] = 1
+    labels: dict[str, tuple[Label, ...]]
+
+
+@dataclass(frozen=True)
+class Outcome:
+    frame: str
+    label: Label
+    counted: bool  # big enough to be recognisable at output size
+    share: float  # share of the label pixelated
+
+    def hidden(self, min_cover: float) -> bool:
+        return self.share >= min_cover
+
+
+def counted(label: Label, s: PrivacySettings) -> bool:
+    _, _, w, h = label.box
+    return w >= s.need.min_face_px if label.kind == "face" else h >= s.need.min_plate_height_px
+
+
+def recall(outcomes: Sequence[Outcome], kind: str, min_cover: float) -> tuple[int, int]:
+    """(hidden, counted) labels of `kind`."""
+    mine = [o for o in outcomes if o.counted and o.label.kind == kind]
+    return sum(o.hidden(min_cover) for o in mine), len(mine)
+
+
+def _read(path: Path, model: type[BaseModel], what: str) -> Any:
+    if not path.is_file():
+        raise CheckSetError(f"{what} {path} is missing")
+    try:
+        return model.model_validate(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError) as exc:
+        detail = describe_errors(exc) if isinstance(exc, ValidationError) else str(exc)
+        raise CheckSetError(f"{what} {path} cannot be read: {detail}") from exc
+
+
+def load(folder: Path) -> tuple[Frames, Labels]:
+    frames = _read(folder / "frames.json", Frames, "check frames")
+    labels = _read(folder / "labels.json", Labels, "labels")
+    missing = [f.id for f in frames.frames if f.id not in labels.labels]
+    if missing:
+        raise CheckSetError(f"frames without labels: {', '.join(missing)} (label them first)")
+    return frames, labels
+
+
+def check_clip(frame: CheckFrame) -> Path:
+    path = Path(frame.clip)
+    if not path.is_file():
+        raise CheckSetError(f"{frame.id}: {path} is missing (connect the drive)")
+    if fingerprint(path, path.stat().st_size) != frame.fingerprint:
+        raise CheckSetError(f"{frame.id}: {path} changed since the frame was picked")
+    return path
+
+
+def areas_at(
+    detectors: Detectors, frame_at: Callable[[float], np.ndarray[Any, Any]], time: float,
+    every: int, s: PrivacySettings,
+) -> list[Rect]:  # fmt: skip
+    """The pixelated areas of the frame at `time` as the render makes them: with --every 2 the
+    frame itself is not detected and gets its neighbours' areas (held one frame)."""
+    image = frame_at(time)
+    size = (image.shape[1], image.shape[0])
+    if every == 1:
+        return frame_areas(detectors.detect(image), s, size)
+    near = [frame_areas(detectors.detect(frame_at(time + d * OUTPUT_FRAME)), s, size)
+            for d in (-1, 1)]  # fmt: skip
+    return hold([near[0], None, near[1]], max(s.blur.hold_frames, 1))[1]
+
+
+def measure(
+    frames: Frames, labels: Labels, detectors: Detectors, tools: Tools, every: int,
+    s: PrivacySettings,
+) -> tuple[list[Outcome], dict[str, list[Rect]]]:  # fmt: skip
+    outcomes: list[Outcome] = []
+    areas: dict[str, list[Rect]] = {}
+    for frame in frames.frames:
+        clip = check_clip(frame)
+
+        def frame_at(t: float, c: Path = clip) -> np.ndarray[Any, Any]:
+            return grab_frame(c, max(0.0, t), tools)
+
+        found = areas_at(detectors, frame_at, frame.time, every, s)
+        areas[frame.id] = found
+        outcomes.extend(
+            Outcome(frame.id, label, counted(label, s), cover(label.box, found))
+            for label in labels.labels[frame.id]
+        )
+    return outcomes, areas
+
+
+# ------------------------------------------------------------------------------- the sheet
+
+
+def _zooms(
+    image: np.ndarray[Any, Any], items: Sequence[tuple[Label, bool]]
+) -> np.ndarray[Any, Any]:
+    strip = np.zeros((ZOOM_HEIGHT + 8, TILE[0], 3), np.uint8)
+    x = 4
+    for label, ok in items:
+        bx, by, bw, bh = label.box
+        pad = max(bw, bh) * 0.3
+        x0, y0 = max(0, int(bx - pad)), max(0, int(by - pad))
+        x1, y1 = min(image.shape[1], int(bx + bw + pad)), min(image.shape[0], int(by + bh + pad))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        crop = image[y0:y1, x0:x1]
+        w = max(1, round(crop.shape[1] * ZOOM_HEIGHT / crop.shape[0]))
+        if x + w > TILE[0] - 4:
+            break
+        strip[4 : 4 + ZOOM_HEIGHT, x : x + w] = cv2.resize(crop, (w, ZOOM_HEIGHT))
+        cv2.rectangle(strip, (x, 4), (x + w - 1, 3 + ZOOM_HEIGHT), GREEN if ok else MAGENTA, 2)
+        x += w + 6
+    return strip
+
+
+def tile(
+    frame: CheckFrame, image: np.ndarray[Any, Any], outcomes: Sequence[Outcome],
+    areas: Sequence[Rect], s: PrivacySettings,
+) -> np.ndarray[Any, Any]:  # fmt: skip
+    scale = TILE[0] / image.shape[1]
+    small = cv2.resize(image, TILE, interpolation=cv2.INTER_AREA)
+    for x0, y0, x1, y1 in areas:
+        cv2.rectangle(
+            small, (int(x0 * scale), int(y0 * scale)), (int(x1 * scale), int(y1 * scale)), CYAN, 1
+        )
+    for o in outcomes:
+        x, y, w, h = (v * scale for v in o.label.box)
+        colour = (GREEN if o.label.kind == "face" else RED) if o.counted else YELLOW
+        cv2.rectangle(small, (int(x), int(y)), (int(x + w) + 1, int(y + h) + 1), colour, 2)
+        if o.counted and not o.hidden(s.check.min_cover):
+            cv2.circle(small, (int(x + w / 2), int(y + h / 2)), int(max(w, h)) + 12, MAGENTA, 3)
+    text = f"{frame.id} {Path(frame.clip).stem} {frame.time:.2f}s {frame.shot or 'extra'}"
+    cv2.rectangle(small, (0, 0), (TILE[0], 26), (0, 0, 0), -1)
+    cv2.putText(
+        small, text, (6, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1, cv2.LINE_AA
+    )
+    zooms = _zooms(
+        image, [(o.label, o.hidden(s.check.min_cover) or not o.counted) for o in outcomes]
+    )
+    return np.vstack([small, zooms])
+
+
+def pages(tiles: Sequence[np.ndarray[Any, Any]]) -> list[np.ndarray[Any, Any]]:
+    out = []
+    for i in range(0, len(tiles), PER_PAGE):
+        chunk = list(tiles[i : i + PER_PAGE])
+        while len(chunk) % 2:
+            chunk.append(np.zeros_like(chunk[0]))
+        out.append(np.vstack([np.hstack(chunk[j : j + 2]) for j in range(0, len(chunk), 2)]))
+    return out
+
+
+# ---------------------------------------------------------------------------------- picking
+
+
+def pick_times(plan: ShotPlan) -> list[tuple[str, str, float]]:
+    """(shot id, clip, time): two frames per shot, at a quarter and three quarters."""
+    return [(shot.id, shot.clip, round(shot.start + (shot.end - shot.start) * q, 3))
+            for shot in plan.shots for q in (0.25, 0.75)]  # fmt: skip
+
+
+def busiest(
+    candidates: Sequence[tuple[str, float]], count: int, detectors: Detectors,
+    frame_at: Callable[[str, float], np.ndarray[Any, Any]],
+) -> list[tuple[str, float]]:  # fmt: skip
+    """The `count` candidates with the most people and vehicles (the hard cases)."""
+
+    def busy(item: tuple[str, float]) -> int:
+        boxes: list[Box] = detectors.objects(frame_at(*item))
+        return len(boxes)
+
+    return sorted(candidates, key=busy, reverse=True)[:count]
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m vienna_daily.render.checkset")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("pick", help="pick the check frames (labels.json is written by hand)")
+    p.add_argument("--date", required=True, help="the approved plan's date")
+    p.add_argument("--extra", type=int, default=22, help="busy frames from other clips")
+    p.add_argument("--seed", type=int, default=7)
+    m = sub.add_parser("measure", help="recall of faces and readable plates")
+    m.add_argument("--every", type=int, choices=(1, 2), default=1)
+    args = parser.parse_args(argv)
+    try:
+        config = load_config()
+        paths = build_paths(config, create=False)
+        folder = paths.work_dir / FOLDER
+        settings = load_privacy_settings()
+        tools = Tools.find()
+        detectors = Detectors(settings.detection)
+        if args.command == "pick":
+            return _pick(args, paths.store_dir, folder, detectors, tools)
+        return _measure(args.every, folder, settings, detectors, tools)
+    except (ConfigError, CheckSetError, DetectorError, AnalysisError, PlanError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+def _pick(
+    args: argparse.Namespace, store: Path, folder: Path, detectors: Detectors, tools: Tools
+) -> int:
+    if (folder / "frames.json").exists():
+        raise CheckSetError(f"{folder / 'frames.json'} exists: the check set is picked once")
+    approved = [p for p in stored_plans(store / "shot_plans")
+                if p.plan.date == args.date and p.approved]  # fmt: skip
+    if not approved:
+        raise CheckSetError(f"no APPROVED shot plan for {args.date}")
+    plan = approved[-1].plan
+    source = load_ingest_settings().source
+    used = {c.path for c in plan.clips}
+    others = sorted(str(p) for p in source.glob("*.MP4") if str(p) not in used)
+    rng = random.Random(args.seed)
+
+    def frame_at(clip: str, t: float) -> np.ndarray[Any, Any]:
+        return grab_frame(Path(clip), t, tools)
+
+    pool = [
+        (c, round(rng.uniform(5, 60), 3))
+        for c in rng.sample(others, min(len(others), args.extra * 3))
+    ]
+    extra = busiest(pool, args.extra, detectors, frame_at)
+    chosen = [*pick_times(plan), *(("", c, t) for c, t in extra)]
+    frames = []
+    for i, (shot, clip, t) in enumerate(chosen, 1):
+        path = Path(clip)
+        size = path.stat().st_size
+        print_ = fingerprint(path, size)
+        frames.append(
+            CheckFrame(id=f"f{i:03d}", clip=clip, size=size, fingerprint=print_, time=t, shot=shot)
+        )
+        image = frame_at(clip, t)
+        (folder / "frames").mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(folder / "frames" / f"f{i:03d}.jpg"), image, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    (folder / "frames.json").write_text(
+        Frames(frames=tuple(frames)).model_dump_json(indent=2), encoding="utf-8"
+    )
+    print(f"PICKED {len(frames)} frames in {folder} (now write labels.json)")
+    return 0
+
+
+def _measure(
+    every: int, folder: Path, s: PrivacySettings, detectors: Detectors, tools: Tools
+) -> int:
+    frames, labels = load(folder)
+    outcomes, areas = measure(frames, labels, detectors, tools, every, s)
+    tiles = []
+    for frame in frames.frames:
+        image = cv2.imread(str(folder / "frames" / f"{frame.id}.jpg"))
+        if image is None:
+            raise CheckSetError(f"{frame.id}.jpg is missing in {folder / 'frames'}")
+        tiles.append(
+            tile(frame, image, [o for o in outcomes if o.frame == frame.id], areas[frame.id], s)
+        )
+    for i, page in enumerate(pages(tiles), 1):
+        write_png(folder / f"overview-every{every}-{i:02d}.png", page)
+    result: dict[str, Any] = {
+        "every_nth_frame": every,
+        "versions": versions(),
+        "settings": s.model_dump(mode="json"),
+        "frames": len(frames.frames),
+    }
+    ok = True
+    for kind in ("face", "plate"):
+        hidden, total = recall(outcomes, kind, s.check.min_cover)
+        share = hidden / total if total else math.nan
+        passed = total > 0 and share >= s.check.min_recall
+        ok = ok and passed
+        result[kind] = {"hidden": hidden, "counted": total, "recall": share, "passed": passed}
+        print(f"{kind}: {hidden}/{total} hidden = {share:.1%} ({'PASS' if passed else 'FAIL'})")
+    result["misses"] = [
+        {"frame": o.frame, "kind": o.label.kind, "box": o.label.box, "share": o.share}
+        for o in outcomes
+        if o.counted and not o.hidden(s.check.min_cover)
+    ]
+    (folder / f"result-every{every}.json").write_text(
+        json.dumps(result, indent=2), encoding="utf-8"
+    )
+    print(f"{'PASS' if ok else 'FAIL'}: overview sheets in {folder}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

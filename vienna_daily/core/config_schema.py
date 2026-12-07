@@ -200,6 +200,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "render": Schema("render.yaml", 2, {0: _unchanged, 1: _render_1_to_2}),
     "flags": Schema("flags.yaml", 1, {0: _unchanged}),
     "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
+    "privacy": Schema("privacy.yaml", 1, {0: _unchanged}),
 }
 
 
