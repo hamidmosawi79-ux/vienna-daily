@@ -213,6 +213,8 @@ def contact_sheet(plan: ShotPlan, frame_at: FrameAt) -> np.ndarray:
     header_lines += [f"{name}: {len(p.shots)} shots, {p.seconds:.0f} s"
                      for name, p in plan.profiles.items()]  # fmt: skip
     header_lines += offset_report(plan)
+    header_lines += [f"{Path(c.path).name}: {note}" for c in plan.clips for note in c.notes
+                     if note.startswith("lead rejected")]  # fmt: skip
     header_lines += [f"WARNING: {w}" for w in plan.warnings]
     header_lines.append("yellow: usable area   green: 16:9   cyan: 9:16 (thick: used)")
     tile_h, gap = tiles[0].shape[0], 8

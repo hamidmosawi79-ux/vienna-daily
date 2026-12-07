@@ -36,6 +36,11 @@ exposure:                  # on the proxy's RAW luma (Y plane); no exposure is e
   exclude_blown: 0.02      # ... to 0 at these shares; a shot ABOVE either is not used
   exclude_crushed: 0.05
 
+similar:                   # near-duplicates (analysis.py look_hash), e.g. the car at a red light
+  min_look_distance: 0.15  # closer to a chosen shot than this: not picked (0: no check). The
+                           # 2026-12-07 dry-run: s003/s007 (same red light) 0.109; the closest
+                           # different scenes 0.195; median of all pairs 0.367.
+
 sun:                       # the sun / a strong light with a glare halo in frame (analysis.py)
   exclude_share: 0.25      # a shot with the sun in more than this share of samples: not used
 

@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "clip": {
+      "minLength": 1,
+      "title": "Clip",
+      "type": "string"
+    },
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "end": {
+      "exclusiveMinimum": 0,
+      "title": "End",
+      "type": "number"
+    },
+    "fingerprint": {
+      "minLength": 1,
+      "title": "Fingerprint",
+      "type": "string"
+    },
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "start": {
+      "minimum": 0,
+      "title": "Start",
+      "type": "number"
+    }
+  },
+  "required": [
+    "clip",
+    "fingerprint",
+    "start",
+    "end",
+    "reason",
+    "created_at"
+  ],
+  "title": "ShotReject",
+  "type": "object"
+}

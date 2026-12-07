@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import random
 from itertools import groupby, pairwise
 from pathlib import Path
 from typing import Any, Literal
@@ -23,11 +24,13 @@ from vienna_daily.scenes.plan import (
     Meta,
     Option,
     PlanError,
+    Rejected,
     arrange,
     build_plan,
     choose,
     conflicts,
     decision_path,
+    describe,
     feasible,
     file_sha256,
     next_plan_path,
@@ -39,7 +42,7 @@ from vienna_daily.scenes.plan import (
     write_create_only,
     write_plan,
 )
-from vienna_daily.scenes.settings import NO_RULE, load_scenes_settings
+from vienna_daily.scenes.settings import NO_RULE, Similar, load_scenes_settings
 
 SETTINGS = load_scenes_settings()
 PROFILES = load_render_profiles()
@@ -423,3 +426,33 @@ def test_shots_with_the_sun_in_frame_are_not_used_and_noted() -> None:
     assert any(
         n.startswith("sun: ") and n.endswith(" excluded") for n in notes["DJI_20261112_0010.MP4"]
     )
+
+
+def test_rejected_ranges_are_never_used_and_noted() -> None:
+    target = CLIPS[0]
+    rejected = {target.fingerprint: [Rejected(0.0, 150.0, "A-pillar")]}
+    plan = build_plan(DAY, CLIPS, fake_measures, SETTINGS, PROFILES, {}, META, rejected)
+    mine = [s for s in plan.shots if s.clip == target.path]
+    assert mine and all(s.start >= 150.0 for s in mine)
+    (notes,) = [c.notes for c in plan.clips if c.path == target.path]
+    assert any(n.startswith("lead rejected 0-150 s (A-pillar): ") for n in notes)
+    assert describe([Rejected(232, 260.5, "wiper")]) == ["232-260.5 s (wiper)"]
+
+
+def test_near_duplicates_are_skipped_and_counted() -> None:
+    def same_look(record: ClipRecord) -> ClipMeasures:
+        assert record.info is not None
+        count = int(record.info.duration * 2)
+        if record.name.endswith("0010.MP4"):  # 0010: one still view all the time
+            return fake_measures(record, looks=["0" * 64] * count)
+        rng = random.Random(record.name)  # the others: a new view every sample
+        return fake_measures(record, looks=[f"{rng.getrandbits(256):064x}" for _ in range(count)])
+
+    plan = make(CLIPS, measures_for=same_look)
+    # 0010 looks the same all the time (a car at a light): one shot of it at most
+    assert sum(s.clip.endswith("0010.MP4") for s in plan.shots) == 1
+    notes = {Path(c.path).name: c.notes for c in plan.clips}
+    assert any(n.startswith("near-duplicate: ") for n in notes["DJI_20261112_0010.MP4"])
+    off = SETTINGS.model_copy(update={"similar": Similar(min_look_distance=0)})
+    assert sum(s.clip.endswith("0010.MP4") for s in make(CLIPS, settings=off,
+               measures_for=same_look).shots) > 1  # fmt: skip

@@ -85,6 +85,13 @@ class Exposure(_Strict):
         return self
 
 
+class Similar(_Strict):
+    """Near-duplicates (scenes/analysis.py look_hash): a shot whose look is this close to a
+    shot already chosen is not picked (the car stood still: time gaps do not help)."""
+
+    min_look_distance: float = Field(default=0.15, ge=0, le=0.5)  # 0: no check
+
+
 class Sun(_Strict):
     """The sun (or a strong light) in frame (scenes/analysis.py sun_in_frame)."""
 
@@ -152,6 +159,7 @@ class ScenesSettings(_Strict):
     exposure: Exposure = Field(default_factory=Exposure)
     daylight: Daylight = Field(default_factory=Daylight)
     sun: Sun = Field(default_factory=Sun)
+    similar: Similar = Field(default_factory=Similar)
     faces: Faces
     variety: Variety
     crop: Crop

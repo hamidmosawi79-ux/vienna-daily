@@ -9,6 +9,10 @@
 --approve PLAN [--note TEXT] / --reject PLAN [--note TEXT]
     Writes the decision file. Approving re-checks every shot against all approved plans in
     the look-back (both directions) and refuses on overlap (scenes/plan.py `decide`).
+--reject-range CLIP START END --reason TEXT
+    The lead rejects seconds START-END of one clip (CLIP: its file name or a unique part of
+    it, e.g. 0001), e.g. for an A-pillar or a wiper: stored create-only in
+    <store_dir>/shot_rejects/ (scenes/rejects.py); no plan picks a shot overlapping it.
 --sheet PLAN
     Makes the contact sheet again and prints the crop-offset report.
 --test-crop PLAN --shot ID [--seconds 10]
@@ -58,6 +62,8 @@ from vienna_daily.scenes.plan import (
     write_plan,
 )
 from vienna_daily.scenes.preview import crop_preview
+from vienna_daily.scenes.rejects import FOLDER as REJECTS
+from vienna_daily.scenes.rejects import find_clip, load_rejects, write_reject
 from vienna_daily.scenes.settings import (
     DEFAULT_SCENES,
     ScenesConfigError,
@@ -170,10 +176,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     action.add_argument("--approve", metavar="PLAN", help="approve this plan file")
     action.add_argument("--reject", metavar="PLAN", help="reject this plan file")
     action.add_argument("--sheet", metavar="PLAN", help="make the contact sheet again")
+    action.add_argument("--reject-range", nargs=3, metavar=("CLIP", "START", "END"),
+                        help="reject seconds START-END of a clip (needs --reason)")  # fmt: skip
     action.add_argument("--test-crop", metavar="PLAN", help="a 9:16 test crop of one shot")
     parser.add_argument("--dry-run", action="store_true",
                         help="with --date: choose and show; write no plan")  # fmt: skip
     parser.add_argument("--note", default="", help="with --approve / --reject")
+    parser.add_argument("--reason", default="", help="with --reject-range, e.g. A-pillar")
     parser.add_argument("--shot", help="with --test-crop: the shot id, e.g. s003")
     parser.add_argument("--seconds", type=float, help="with --test-crop (default 10)")
     args = parser.parse_args(argv)
@@ -181,6 +190,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--dry-run is only used with --date")
     if args.note and not (args.approve or args.reject):
         parser.error("--note is only used with --approve or --reject")
+    if bool(args.reason.strip()) != bool(args.reject_range):
+        parser.error("--reject-range needs --reason, and --reason is only used with it")
+    if args.reject_range:
+        try:
+            start, end = float(args.reject_range[1]), float(args.reject_range[2])
+        except ValueError:
+            parser.error("--reject-range START and END are seconds, e.g. 230 262")
     if bool(args.shot) != bool(args.test_crop):
         parser.error("--test-crop needs --shot, and --shot is only used with --test-crop")
     if args.seconds is not None and not args.test_crop:
@@ -207,6 +223,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                                 _now(config), args.note)  # fmt: skip
             print(f"{Path(name).name}: {decision} ({target.name})")
             log.info("scenes: %s %s", decision, Path(name).name)
+            return 0
+        if args.reject_range:
+            with JobLock(lock, f"scenes --reject-range {' '.join(args.reject_range)}"):
+                with ClipIndex(db_path, config.backup_dir) as index:
+                    record = find_clip(index.all(), args.reject_range[0])
+                target = write_reject(paths.store_dir / REJECTS, record, start, end, args.reason,
+                                      _now(config))  # fmt: skip
+            print(f"{record.name}: rejected {start:g}-{end:g} s ({args.reason.strip()}): {target}")
+            log.info("scenes: rejected %s %g-%g s", record.name, start, end)
             return 0
         tools = Tools.find()
         if args.sheet:
@@ -279,7 +304,8 @@ def _make(date: dt.date, dry_run: bool, config: Config, settings: ScenesSettings
             config_sha256=config_sha256(DEFAULT_SCENES, DEFAULT_RENDER),
             versions={**versions(), "ffmpeg": tools.version},
         )
-        plan = build_plan(date, clips, measures_for, settings, profiles, used, meta)
+        rejected = load_rejects(paths.store_dir / REJECTS)
+        plan = build_plan(date, clips, measures_for, settings, profiles, used, meta, rejected)
         for line in [*summary(plan), *offset_report(plan)]:
             print(line)
         # the sheet first: if it fails, no plan was written (the error says so plainly)

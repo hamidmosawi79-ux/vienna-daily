@@ -37,6 +37,7 @@ import math
 import os
 import re
 import secrets
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,7 +56,7 @@ from vienna_daily.contracts.scenes import (
     ShotPlanDecision,
     ShotScores,
 )
-from vienna_daily.scenes.analysis import Candidate, ClipMeasures, candidates
+from vienna_daily.scenes.analysis import Candidate, ClipMeasures, candidates, look_distance
 from vienna_daily.scenes.daylight import TimeOfDay, time_of_day
 from vienna_daily.scenes.framing import Framing, frame, upright_size
 from vienna_daily.scenes.settings import NO_RULE, ScenesSettings
@@ -66,6 +67,8 @@ NO_SHOTS = "no usable shots"
 OTHER_TIME = "{tag} clip: not used in a {plan} plan"
 EXPOSURE_NOTE = "exposure: {n} of {of} excluded"
 SUN_NOTE = "sun: {n} of {of} excluded"
+REJECT_NOTE = "lead rejected {ranges}: {n} of {of} excluded"
+SIMILAR_NOTE = "near-duplicate: {n} skipped"
 
 Span = tuple[float, float]
 
@@ -93,6 +96,19 @@ class Option:
     @property
     def seconds(self) -> float:
         return self.candidate.end - self.candidate.start
+
+
+@dataclass(frozen=True)
+class Rejected:
+    """A time range of a clip the lead rejected (scenes/rejects.py)."""
+
+    start: float
+    end: float
+    reason: str
+
+
+def describe(rejected: Iterable[Rejected]) -> list[str]:
+    return [f"{r.start:g}-{r.end:g} s ({r.reason})" for r in rejected]
 
 
 @dataclass(frozen=True)
@@ -141,14 +157,25 @@ def clip_cap(min_seconds: float, max_seconds: float, settings: ScenesSettings) -
     return max(1, math.floor(settings.variety.max_clip_share * shots + 1e-9))
 
 
+def similar(a: Option, b: Option, min_distance: float) -> bool:
+    """Do the two look nearly the same (the closest pair of their look hashes)?"""
+    if min_distance <= 0 or not a.candidate.looks or not b.candidate.looks:
+        return False
+    closest = min(look_distance(x, y) for x in a.candidate.looks for y in b.candidate.looks)
+    return closest < min_distance
+
+
 def choose(
     options: Sequence[Option],
     min_seconds: float,
     max_seconds: float,
     settings: ScenesSettings,
     what: str,
+    skipped: list[Option] | None = None,
 ) -> list[Option]:
-    """Greedy by score (see the module docstring, step 2)."""
+    """Greedy by score (see the module docstring, step 2). An option that passes every
+    other rule but looks nearly the same as one already picked is left out (into
+    `skipped`, if given)."""
     target = (min_seconds + max_seconds) / 2
     picked: list[Option] = []
     counts: dict[str, int] = {}
@@ -166,6 +193,10 @@ def choose(
             continue
         after = {**counts, option.clip: counts.get(option.clip, 0) + 1}
         if not feasible(after, settings.variety.max_same_clip_in_a_row):
+            continue
+        if any(similar(option, p, settings.similar.min_look_distance) for p in picked):
+            if skipped is not None:
+                skipped.append(option)
             continue
         picked.append(option)
         counts = after
@@ -240,6 +271,7 @@ def build_plan(
     profiles: Mapping[str, RenderProfile],
     used: Mapping[str, Sequence[Span]],
     meta: Meta,
+    rejected: Mapping[str, Sequence[Rejected]] | None = None,
 ) -> ShotPlan:
     """The plan for `date` (see the module docstring). `used`: per clip FINGERPRINT (so a
     renamed or moved file keeps its history), the spans of approved plans in the look-back."""
@@ -292,6 +324,12 @@ def build_plan(
         elif all(o.framing.crop_9x16 is None for o in framed):
             notes[clip.path].append(ONLY_16X9.format(limit=limit))
         history = used.get(clip.fingerprint, ())
+        refused = (rejected or {}).get(clip.fingerprint, ())
+        if refused:
+            hit = [o for o in framed if any(overlaps(o.span, (r.start, r.end)) for r in refused)]
+            ranges = ", ".join(describe(refused))
+            notes[clip.path].append(REJECT_NOTE.format(ranges=ranges, n=len(hit), of=len(found)))
+            framed = [o for o in framed if o not in hit]
         options += [o for o in framed if not any(overlaps(o.span, h) for h in history)]
 
     if clips and wanted not in tags.values():
@@ -300,9 +338,12 @@ def build_plan(
         )
         raise PlanError(f"no {wanted} clips to plan from ({counted}; daylight.plan in scenes.yaml)")
     in_a_row = settings.variety.max_same_clip_in_a_row
+    alike: list[Option] = []
     long = arrange(
-        choose(options, wide.min_seconds, wide.max_seconds, settings, wide_name), in_a_row
+        choose(options, wide.min_seconds, wide.max_seconds, settings, wide_name, alike), in_a_row
     )
+    for path, n in sorted(Counter(o.clip for o in alike).items()):
+        notes[path].append(SIMILAR_NOTE.format(n=n))
     vertical_options = [o for o in long if o.framing.crop_9x16 is not None]
     short = arrange(
         choose(vertical_options, tall.min_seconds, tall.max_seconds, settings, tall_name),
