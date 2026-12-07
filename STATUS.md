@@ -312,8 +312,9 @@ their own git worktree and log the commit SHA.
   12 px wide, plates from 10 px tall), checkset.py (blind labelled check set: 100 frames,
   data/store/privacy_check/labels-01.json; recall per plan / extra / all frames),
   proof.py (the lead's proof sheet). Detection every 2nd output frame (same recall as every
-  frame). Check set at 0b860bc, every 2nd frame: plates 59/60 = 98.3 % on the plan frames,
-  74/76 = 97.4 % overall (gate 95 %); faces 39/45 = 86.7 % on both (known limit, below).
+  frame). Check set at 39b8baa, every 2nd frame: plates 60/60 = 100 % on the plan frames,
+  76/76 overall (gate 95 %); faces 39/45 = 86.7 % on both (known limit, below). Pixelated
+  share of the output on plan frames: 16:9 mean 15.4 % (max 46 %), 9:16 mean 12.7 % (max 38 %).
   Detection ~2.5 s per detected 4K frame (with decoding): ~1.9 h for a 180 s video.
 
 ## Releases

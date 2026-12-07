@@ -31,8 +31,8 @@ licence or the channel's use changes.
 
 On the blind labelled check set (100 frames, data/store/privacy_check/labels-01.json; a face
 counts from 12 px wide in the output where it appears) the blur hides 39 of 45 readable faces
-= 86.7 % (plan frames and all frames, every and every 2nd frame; commit 0b860bc). Plates: 98.3 %
-on the plan frames, 97.4 % overall. Tried without reaching 95 % on faces: full-resolution YuNet
+= 86.7 % (plan frames and all frames, every and every 2nd frame; commits 0b860bc, 39b8baa).
+Plates: 100 % (60/60 plan frames, 76/76 overall, 39b8baa). Tried without reaching 95 % on faces: full-resolution YuNet
 (53 % -> 71 %), person and vehicle fallbacks from 0.7x the readable size (81 %), output-pixel
 judging and YOLOX tiles (80 %), YuNet on 2x upscaled tiles (87 %). The remaining misses are
 faces 10-35 px wide with no person detected around them (f006, f008, f013/f014, f015).
