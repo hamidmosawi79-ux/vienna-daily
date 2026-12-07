@@ -173,3 +173,19 @@ def test_a_rendered_shot_needs_a_span() -> None:
 
     with pytest.raises(ValueError, match="must be after start"):
         RenderedShot(id="s001", clip="a", start=6, end=6)
+
+
+def test_a_superseded_plan_is_not_rendered(tmp_path: Path) -> None:
+    folder = tmp_path / "shot_plans"
+    plan = a_plan(tmp_path / "used")
+    first, second = folder / "shot-plan-2026-12-10-01.json", folder / "shot-plan-2026-12-10-02.json"
+    write_plan(first, plan)
+    plan_module.decide(first, "approved", 30, AT)
+    old = approved_plan(folder, first.name)
+    write_plan(second, plan)
+    plan_module.write_supersede(old, second, AT, "person penalty")
+    assert approved_plan(folder, first.name).path == first  # pending: still rendered
+    plan_module.decide(second, "approved", 30, AT)
+    with pytest.raises(RenderInputError, match=r"superseded by shot-plan-2026-12-10-02.json"):
+        approved_plan(folder, first.name)
+    assert approved_plan(folder, second.name).path == second

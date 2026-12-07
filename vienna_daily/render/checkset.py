@@ -254,7 +254,8 @@ def check_plan(store: Path, frames: Frames) -> ShotPlan:
     """The newest APPROVED plan that holds the shots of the check frames."""
     wanted = {(f.shot, f.clip) for f in frames.frames if f.shot}
     for item in reversed(stored_plans(store / "shot_plans")):
-        if item.approved and wanted <= {(shot.id, shot.clip) for shot in item.plan.shots}:
+        # superseded plans too: the labels were made on its frames and windows
+        if item.was_approved and wanted <= {(shot.id, shot.clip) for shot in item.plan.shots}:
             return item.plan
     raise CheckSetError("no APPROVED shot plan holds the shots of the check frames")
 

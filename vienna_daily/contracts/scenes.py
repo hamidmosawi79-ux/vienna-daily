@@ -3,7 +3,9 @@
 A ShotPlan is written once per publication date to data/store/shot_plans/ (create-only) and
 never changed. Hamid approves or rejects it with a separate ShotPlanDecision file that names
 the plan's SHA-256; only approved plans count for the no-reuse history, and render (Stage 7)
-refuses a plan without an approval for exactly that file.
+refuses a plan without an approval for exactly that file. An approved plan is replaced only
+through a ShotPlanSupersede record (create-only, next to it): it stops counting once the
+plan that replaces it is approved; it is never deleted or changed.
 
 Coordinates: every crop window is in pixels of the UPRIGHT source frame at full source
 resolution (the source's rotation already applied, as ffmpeg's autorotate shows it). Times are
@@ -255,6 +257,26 @@ class ShotPlanDecision(Contract):
     decision: Literal["approved", "rejected"]
     decided_at: str = Field(min_length=1)
     note: str = ""
+
+
+PLAN_NAME = r"^shot-plan-\d{4}-\d{2}-\d{2}-\d{2}\.json$"
+
+
+class ShotPlanSupersede(Contract):
+    """The lead's replacement of an approved plan (create-only, next to it, written with the
+    new plan): `plan` stops counting once `by` is APPROVED through the normal decision. Until
+    then, or if `by` is rejected, `plan` stays approved."""
+
+    CONTRACT: ClassVar[str] = "shot_plan_supersede"
+    VERSION: ClassVar[int] = 1
+
+    date: IsoDate
+    plan: str = Field(pattern=PLAN_NAME)  # the replaced plan's file name
+    plan_sha256: str = Field(pattern=SHA256)
+    by: str = Field(pattern=PLAN_NAME)  # the replacing plan's file name
+    by_sha256: str = Field(pattern=SHA256)
+    created_at: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
 
 
 class ShotReject(Contract):

@@ -48,6 +48,8 @@ def approved_plan(folder: Path, name: str) -> StoredPlan:
         raise RenderInputError(str(exc)) from None
     if found is None:
         raise RenderInputError(f"no shot plan {wanted} in {folder}")
+    if found.superseded_by is not None:
+        raise RenderInputError(f"{wanted} is superseded by {found.superseded_by}: render that")
     if not found.approved:
         state = found.decision.decision if found.decision else "not decided"
         raise RenderInputError(f"{wanted} is {state}: only an APPROVED shot plan is rendered")

@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "by": {
+      "pattern": "^shot-plan-\\d{4}-\\d{2}-\\d{2}-\\d{2}\\.json$",
+      "title": "By",
+      "type": "string"
+    },
+    "by_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "By Sha256",
+      "type": "string"
+    },
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "date": {
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+      "title": "Date",
+      "type": "string"
+    },
+    "plan": {
+      "pattern": "^shot-plan-\\d{4}-\\d{2}-\\d{2}-\\d{2}\\.json$",
+      "title": "Plan",
+      "type": "string"
+    },
+    "plan_sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Plan Sha256",
+      "type": "string"
+    },
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    }
+  },
+  "required": [
+    "date",
+    "plan",
+    "plan_sha256",
+    "by",
+    "by_sha256",
+    "created_at",
+    "reason"
+  ],
+  "title": "ShotPlanSupersede",
+  "type": "object"
+}

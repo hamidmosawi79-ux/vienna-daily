@@ -26,10 +26,19 @@ Storage (data/store/shot_plans, create-only, never changed): `shot-plan-<date>-<
 the decision (6e) is `shot-plan-<date>-<nn>.decision.json` and names the plan's SHA-256. A
 new plan for a date is refused while one for it is approved or still undecided; after a
 rejection the next one gets the next number.
+
+Supersede (the lead's decision, 2026-12-07): an approved plan is replaced only explicitly
+(`scenes --date D --supersede PLAN --reason ...`). The new plan is made as if PLAN had never
+been approved and written as an undecided draft, with a create-only record
+`<PLAN stem>.superseded-by-<nn>.json` (ShotPlanSupersede: both SHA-256s, date, reason). PLAN
+keeps counting until the new plan is approved through the normal `--approve`; from then on
+it is superseded (readable, never changed, no longer approved). A rejected replacement
+leaves PLAN approved.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import hashlib
 import json
@@ -54,6 +63,7 @@ from vienna_daily.contracts.scenes import (
     Shot,
     ShotPlan,
     ShotPlanDecision,
+    ShotPlanSupersede,
     ShotScores,
 )
 from vienna_daily.scenes.analysis import Candidate, ClipMeasures, candidates, look_distance
@@ -128,10 +138,24 @@ class StoredPlan:
     plan: ShotPlan
     sha256: str
     decision: ShotPlanDecision | None  # only a decision naming this file's SHA-256
+    # supersede records naming this plan (pending or in force)
+    supersedes: tuple[ShotPlanSupersede, ...] = ()
+    superseded_by: str | None = None  # the APPROVED plan that replaced this one
+
+    @property
+    def was_approved(self) -> bool:
+        """Approved by the lead, superseded or not (e.g. its windows for the check set)."""
+        return self.decision is not None and self.decision.decision == "approved"
 
     @property
     def approved(self) -> bool:
-        return self.decision is not None and self.decision.decision == "approved"
+        """Approved and not superseded: the plan counts (history, render)."""
+        return self.was_approved and self.superseded_by is None
+
+    @property
+    def replaced_by(self) -> set[str]:
+        """The plans that replace this one once approved (pending or in force)."""
+        return {s.by for s in self.supersedes}
 
 
 # ------------------------------------------------------------------------------- selection
@@ -482,7 +506,47 @@ def stored_plans(folder: Path) -> list[StoredPlan]:
             if decision.plan_sha256 != digest or decision.date != plan.date:
                 raise PlanError(f"{decided.name} does not belong to {path.name} as it is now")
         found.append(StoredPlan(path, plan, digest, decision))
-    return found
+    return _with_supersedes(folder, found)
+
+
+SUPERSEDE_FILE = re.compile(r"^(shot-plan-\d{4}-\d{2}-\d{2}-\d{2})\.superseded-by-(\d{2})\.json$")
+
+
+def supersede_path(plan_path: Path, by: Path) -> Path:
+    number = by.name.removesuffix(".json")[-2:]
+    return plan_path.with_name(
+        f"{plan_path.name.removesuffix('.json')}.superseded-by-{number}.json"
+    )
+
+
+def _with_supersedes(folder: Path, plans: list[StoredPlan]) -> list[StoredPlan]:
+    """`plans` with their supersede records; each record must name both files as they are."""
+    by_name = {p.path.name: p for p in plans}
+    records: dict[str, list[ShotPlanSupersede]] = {}
+    for path in sorted(folder.glob("shot-plan-*.superseded-by-*.json")):
+        if SUPERSEDE_FILE.match(path.name) is None:
+            continue
+        try:
+            record = validate(ShotPlanSupersede, json.loads(path.read_bytes()), path.name)
+        except (ContractError, ValueError) as exc:
+            raise PlanError(f"{path.name} is not a valid supersede record: {exc}") from None
+        old, new = by_name.get(record.plan), by_name.get(record.by)
+        if (
+            old is None
+            or new is None
+            or path != supersede_path(old.path, new.path)
+            or record.plan_sha256 != old.sha256
+            or record.by_sha256 != new.sha256
+            or not record.date == old.plan.date == new.plan.date
+        ):
+            raise PlanError(f"{path.name} does not belong to the plans as they are now")
+        records.setdefault(record.plan, []).append(record)
+    result = []
+    for item in plans:
+        mine = tuple(records.get(item.path.name, ()))
+        done = next((r.by for r in mine if by_name[r.by].was_approved), None)
+        result.append(dataclasses.replace(item, supersedes=mine, superseded_by=done))
+    return result
 
 
 def _plan(**fields: Any) -> ShotPlan:
@@ -558,6 +622,9 @@ def decide(
     if mine.decision is not None:
         raise PlanError(f"{path.name} is already {mine.decision.decision}")
     if decision == "approved":
+        # the plans this one supersedes stop counting with this approval
+        replaced = [s for s in stored if path.name in s.replaced_by]
+        stored = [s for s in stored if s not in replaced]
         same_day = [s for s in stored if s.approved and s.plan.date == mine.plan.date]
         if same_day:
             raise PlanError(f"{same_day[0].path.name} is already approved for {mine.plan.date}")
@@ -589,16 +656,50 @@ def decide(
     return target
 
 
-def next_plan_path(folder: Path, stored: Iterable[StoredPlan], date: dt.date) -> Path:
-    """The file for a new plan of `date`; refused while one is approved or undecided."""
+def next_plan_path(
+    folder: Path,
+    stored: Iterable[StoredPlan],
+    date: dt.date,
+    supersede: StoredPlan | None = None,
+) -> Path:
+    """The file for a new plan of `date`; refused while one is approved (unless it is the
+    plan being superseded, explicitly) or undecided."""
     same = [s for s in stored if s.plan.date == date.isoformat()]
+    current = {s.path: s for s in same}
+    replaced = None if supersede is None else current.get(supersede.path)
+    if supersede is not None and (replaced is None or not replaced.approved):
+        raise PlanError(
+            f"{supersede.path.name} is not the approved plan of {date.isoformat()}: "
+            "only an approved plan of the same date is superseded"
+        )
     for item in same:
         if item.decision is None:
             raise PlanError(f"{item.path.name} is not decided yet: approve or reject it first")
-        if item.approved:
+        if item.approved and item is not replaced:
             raise PlanError(f"{item.path.name} is already approved for {date.isoformat()}")
     numbers = [int(m.group(2)) for s in same if (m := PLAN_FILE.match(s.path.name))]
     return folder / f"shot-plan-{date.isoformat()}-{max(numbers, default=0) + 1:02d}.json"
+
+
+def write_supersede(old: StoredPlan, new_path: Path, created_at: str, reason: str) -> Path:
+    """The create-only record that the plan at `new_path` (just written) replaces `old` once
+    it is approved."""
+    if not reason.strip():
+        raise PlanError("a supersede needs a reason")
+    record = ShotPlanSupersede(
+        date=old.plan.date,
+        plan=old.path.name,
+        plan_sha256=old.sha256,
+        by=new_path.name,
+        by_sha256=hashlib.sha256(new_path.read_bytes()).hexdigest(),
+        created_at=created_at,
+        reason=reason.strip(),
+    )
+    target = supersede_path(old.path, new_path)
+    write_create_only(
+        target, json.dumps(record.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n"
+    )
+    return target
 
 
 def write_plan(path: Path, plan: ShotPlan) -> None:

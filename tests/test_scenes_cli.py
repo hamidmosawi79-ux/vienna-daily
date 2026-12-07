@@ -197,3 +197,29 @@ def test_no_plan_is_written_when_its_sheet_fails(
     assert cli.main(["--date", "2026-12-10"]) == 1
     assert "no frame at 3.0 s" in capsys.readouterr().err
     assert stored_plans(project.store_dir / "shot_plans") == []  # nothing half-done
+
+
+def test_supersede_writes_a_draft_and_a_record(
+    project: Config, capsys: pytest.CaptureFixture[str]
+) -> None:
+    index(project, CLIPS)
+    folder = project.store_dir / "shot_plans"
+    assert cli.main(["--date", "2026-12-10"]) == 0
+    assert cli.main(["--approve", PLAN]) == 0
+    assert cli.main(["--date", "2026-12-10"]) == 1  # the guard, without --supersede
+    assert "already approved" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        cli.main(["--date", "2026-12-10", "--supersede", PLAN])  # no reason
+    with pytest.raises(SystemExit):
+        cli.main(["--approve", PLAN, "--supersede", PLAN, "--reason", "x"])
+    args = ["--date", "2026-12-10", "--supersede", PLAN, "--reason", "person penalty"]
+    assert cli.main([*args, "--dry-run"]) == 0
+    assert len(stored_plans(folder)) == 1
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert "superseded-by-02.json (in force once shot-plan-2026-12-10-02.json is approved)" in out
+    assert cli.main(["--approve", "shot-plan-2026-12-10-02.json"]) == 0
+    first, second = stored_plans(folder)
+    assert first.superseded_by == second.path.name and second.approved
+    assert cli.main([*args, "--dry-run"]) == 1  # -01 is no longer the approved plan
+    assert "is not the approved plan of 2026-12-10" in capsys.readouterr().err

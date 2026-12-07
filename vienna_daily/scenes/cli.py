@@ -1,11 +1,14 @@
 """python -m vienna_daily.scenes ACTION
 
---date YYYY-MM-DD [--dry-run]
+--date YYYY-MM-DD [--dry-run] [--supersede PLAN --reason TEXT]
     Makes the shot plan of one publication date (see scenes/plan.py) from the clips in
     <work_dir>/clips.db and their proxies, writes it as a DRAFT to <store_dir>/shot_plans/
     (create-only) and its contact sheet to <output_dir>/shot_plans/<plan>.png. --dry-run
     analyses and chooses, prints the summary and writes only the sheet
     (dry-run-<date>.png); the analysis cache in <work_dir>/scenes is rebuildable.
+    --supersede: replace the APPROVED plan PLAN of that date. The new plan is made as if PLAN
+    had never been approved, written as a draft, with a create-only supersede record (the
+    reason); PLAN stops counting only once the new plan is approved (scenes/plan.py).
 --approve PLAN [--note TEXT] / --reject PLAN [--note TEXT]
     Writes the decision file. Approving re-checks every shot against all approved plans in
     the look-back (both directions) and refuses on overlap (scenes/plan.py `decide`).
@@ -60,6 +63,7 @@ from vienna_daily.scenes.plan import (
     stored_plans,
     used_spans,
     write_plan,
+    write_supersede,
 )
 from vienna_daily.scenes.preview import crop_preview
 from vienna_daily.scenes.rejects import FOLDER as REJECTS
@@ -182,7 +186,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true",
                         help="with --date: choose and show; write no plan")  # fmt: skip
     parser.add_argument("--note", default="", help="with --approve / --reject")
-    parser.add_argument("--reason", default="", help="with --reject-range, e.g. A-pillar")
+    parser.add_argument(
+        "--supersede",
+        metavar="PLAN",
+        help="with --date: replace this APPROVED plan (needs --reason)",
+    )
+    parser.add_argument("--reason", default="",
+                        help="with --reject-range (e.g. A-pillar) or --supersede")  # fmt: skip
     parser.add_argument("--shot", help="with --test-crop: the shot id, e.g. s003")
     parser.add_argument("--seconds", type=float, help="with --test-crop (default 10)")
     args = parser.parse_args(argv)
@@ -190,8 +200,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--dry-run is only used with --date")
     if args.note and not (args.approve or args.reject):
         parser.error("--note is only used with --approve or --reject")
-    if bool(args.reason.strip()) != bool(args.reject_range):
-        parser.error("--reject-range needs --reason, and --reason is only used with it")
+    if args.supersede and args.date is None:
+        parser.error("--supersede is only used with --date")
+    reason = bool(args.reason.strip())
+    if not reason and (args.reject_range or args.supersede):
+        flag = "--reject-range" if args.reject_range else "--supersede"
+        parser.error(f"{flag} needs --reason")
+    if reason and not (args.reject_range or args.supersede):
+        parser.error("--reason is only used with --reject-range or --supersede")
     if args.reject_range:
         try:
             start, end = float(args.reject_range[1]), float(args.reject_range[2])
@@ -253,7 +269,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Test crop: {clip}")
             return 0
         return _make(args.date, args.dry_run, config, settings, paths, db_path, folder,
-                     sheets, lock, tools)  # fmt: skip
+                     sheets, lock, tools, args.supersede, args.reason)  # fmt: skip
     except (
         PlanError,
         AnalysisError,
@@ -271,18 +287,26 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _make(date: dt.date, dry_run: bool, config: Config, settings: ScenesSettings, paths: Paths,
-          db_path: Path, folder: Path, sheets: Path, lock: Path, tools: Tools) -> int:  # fmt: skip
+          db_path: Path, folder: Path, sheets: Path, lock: Path, tools: Tools,
+          supersede: str | None = None, reason: str = "") -> int:  # fmt: skip
     """--date: make (or with dry_run only show) the plan of `date`, and its contact sheet."""
     profiles = load_render_profiles()
     code = code_version(config.project_root)
     print(f"Code: {code}")
     job = f"scenes --date {date.isoformat()}" + (" --dry-run" if dry_run else "")
+    job += f" --supersede {Path(supersede).name}" if supersede else ""
     log.info("%s started, code %s", job, code)
     with JobLock(lock, job):
         stored = stored_plans(folder)
-        # refuse before the long analysis (a dry run writes no plan: never refused)
-        target = None if dry_run else next_plan_path(folder, stored, date)
-        used = used_spans(stored, date, settings.look_back_days)
+        old = None if supersede is None else _stored(folder, supersede)
+        # refuse before the long analysis (a dry run writes no plan: never refused, but a
+        # supersede is checked)
+        target = None if dry_run else next_plan_path(folder, stored, date, old)
+        if dry_run and old is not None and not (old.approved and old.plan.date == str(date)):
+            raise PlanError(f"{old.path.name} is not the approved plan of {date}")
+        # the superseded plan's shots are free for its replacement
+        free = [s for s in stored if old is None or s.path != old.path]
+        used = used_spans(free, date, settings.look_back_days)
         with ClipIndex(db_path, config.backup_dir) as index:
             clips, skipped = usable_clips(index.all())
         for line in skipped:
@@ -324,6 +348,9 @@ def _make(date: dt.date, dry_run: bool, config: Config, settings: ScenesSettings
             print("Dry run: no plan written.")
             return 0
         write_plan(target, plan)
+        if old is not None:
+            record = write_supersede(old, target, _now(config), reason)
+            print(f"Supersede record: {record} (in force once {target.name} is approved)")
     print(f"Plan written (draft, to approve or reject): {target}")
     log.info("%s: wrote %s", job, target)
     return 0

@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 6: supersede an approved shot plan (`scenes --date D --supersede PLAN --reason ...`):
+  the new plan is a draft with a create-only ShotPlanSupersede record; the old plan stops
+  counting only when the new one is approved, and stays readable and unchanged. Render
+  refuses a superseded plan.
 - Stage 6: people close to the camera (YOLOX-s on the proxies, height in the output) lower a
   shot's score from `people.close_px` and exclude it from `people.exclude_px`
   (config/scenes.yaml); clip notes count both. Analysis cache version 7 (re-analysis).

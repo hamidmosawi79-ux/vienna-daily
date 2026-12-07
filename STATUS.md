@@ -345,6 +345,10 @@ their own git worktree and log the commit SHA.
   Stage 6 penalty for people close to the camera (config/scenes.yaml `people`: the tallest
   person in the output from 360 px penalised, from 720 px excluded). See docs/MODELS.md.
 
+- Shot plans can be superseded (lead's decision 2026-12-07): `scenes --date D --supersede
+  PLAN --reason TEXT` writes the replacement as a draft plus a create-only record; the
+  old plan counts until the new one is approved through `--approve`.
+
 ## Next
 - Stage 7c-7f: video chain, overlay, QA/CLI/manifest, first render (v0.4.0).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
