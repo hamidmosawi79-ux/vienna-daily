@@ -50,6 +50,7 @@ faces:                     # YuNet (assets/models), on the usable area of sample
 variety:
   max_same_clip_in_a_row: 2   # at most this many consecutive shots from one clip
   min_gap_seconds: 20         # between two picks from the same clip
+  max_clip_share: 0.25        # at most 25 % of a plan's shots from one clip (hard cap)
 
 crop:
   # 16:9 never upscales (a hard rule, not a setting). 9:16 may, up to this factor; every shot

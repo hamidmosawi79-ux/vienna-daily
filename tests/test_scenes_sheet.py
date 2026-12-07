@@ -189,6 +189,7 @@ def test_a_real_test_crop_at_the_real_upscale(tmp_path: Path) -> None:
                     "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(source)],
                    check=True)  # fmt: skip
     dashboard = make([clip("DJI_20261112_0010.MP4"), clip("DJI_20261112_0011.MP4"),
+                      clip("DJI_20261112_0013.MP4"), clip("DJI_20261112_0014.MP4"),
                       clip("DJI_20250101_0012.MP4")])  # fmt: skip
     plan, sid = with_source(dashboard, source, transfer="arib-std-b67")
     out, notes = crop_preview(plan, sid, tmp_path / "crops", "plan", Tools.find(), seconds=1)

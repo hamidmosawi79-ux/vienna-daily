@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 6 fixes (2026-12-07, #35-#38): exposure on the proxies' raw luma (crushed / blown
+  shares in the colour range; penalty from 0.5 %, a shot above 2 % blown or 5 % crushed is
+  not used; no correction); day / night per clip from the capture time and Vienna's
+  sunrise / sunset (+-30 min), one time of day per plan (default day), ShotPlan v2 records
+  it; calibrated score spread (`scoring.calibration`); `crop.center_bias` 1.0; at most 25 %
+  of a plan's shots from one clip (`variety.max_clip_share`), shots per clip in the summary.
+
 - Footage source: one standalone folder, `E:\used` (`config/ingest.yaml`); the old
   project's folder is no longer used. README "Adding footage": copy (never move) into a new
   date subfolder, then scan and proxies. Test: footage copied into a date subfolder gets new

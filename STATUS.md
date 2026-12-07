@@ -302,5 +302,11 @@ their own git worktree and log the commit SHA.
   24 % (s003)); contact sheet data/output/shot_plans/shot-plan-2026-12-07-01.png; test crop
   data/output/test_crops/shot-plan-2026-12-07-01-s003-9x16.mp4 (0010, 10 s, 862x1534 ->
   1080x1920 lanczos, keeps the source's 119.88 fps). STOPPED for the lead's review.
-  Follow-ups: store_files backs up runs/ and content/ only, not shot_plans/; the
-  "9:16 upscaled" summary line counts every shot with a 9:16 window, not only the 8 used.
+  Follow-ups done in #34: store_files backs up and restores shot_plans/ (plans and
+  decisions, drill-tested); the "9:16 upscaled" line counts only the vertical shots used.
+  Stage 6 fixes after the review (2026-12-07): #35 exposure on the raw luma (all proxies
+  are TV range; penalty + exclude, no correction), #36 day/night per clip + ShotPlan v2,
+  #37 score spread (day footage 10th/50th/90th pct 0.30/0.60/0.90) + center_bias 1.0, #38
+  per-clip cap 25 % + per-clip counts. No real plan until the lead approves the new dry-run
+  sheet. Wiper/occlusion check: skipped for now (no car footage in E:\used); add it when
+  dashcam footage comes back.

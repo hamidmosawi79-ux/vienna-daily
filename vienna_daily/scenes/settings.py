@@ -117,6 +117,9 @@ class Faces(_Strict):
 class Variety(_Strict):
     max_same_clip_in_a_row: int = Field(ge=1, le=100)
     min_gap_seconds: float = Field(ge=0, le=3600)
+    # at most this share of a plan's shots from one clip (plan.clip_cap: of a plan of
+    # full-length windows; shorter shots only make the share smaller)
+    max_clip_share: float = Field(default=1.0, gt=0, le=1)
 
 
 class Crop(_Strict):
