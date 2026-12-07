@@ -96,6 +96,15 @@ class PrivacySettings(_Strict):
     check: Check
     proof: Proof
 
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.blur.hold_frames < self.detection.every_nth_frame - 1:
+            raise ValueError(
+                "blur.hold_frames must cover the frames between detections "
+                "(at least detection.every_nth_frame - 1)"
+            )
+        return self
+
 
 def parse_privacy_settings(data: object, where: str = "config/privacy.yaml") -> PrivacySettings:
     if not isinstance(data, dict):

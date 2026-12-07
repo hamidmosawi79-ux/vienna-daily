@@ -55,6 +55,7 @@ def test_the_shipped_settings_load() -> None:
         ({"blur__blocks_across": 20}, "blocks_across"),
         ({"detection__every_nth_frame": 3}, "every_nth_frame"),
         ({"check__min_cover": 0.9}, "min_cover"),
+        ({"blur__hold_frames": 0}, "hold_frames must cover"),  # every 2nd frame needs a hold
     ],
 )
 def test_invalid_settings_are_refused(changes: dict[str, Any], problem: str) -> None:
@@ -183,7 +184,7 @@ def test_objects_also_run_on_overlapping_tiles(
     found = detectors.objects(np.zeros((2160, 3840, 3), np.uint8))
     assert seen[0] == (3840, 2160) and len(seen) == 1 + 6  # the whole frame, then 3 x 2 tiles
     assert all(size == (1477, 1200) for size in seen[1:])  # 3840 / 2.6, 2160 / 1.8
-    assert len(found) == 6  # ... offset into each tile: six people, duplicates merged by NMS
+    assert len(found) == 1 + 6  # passes are united, never merged: a cut box replaces nothing
     assert sorted({round(b.x) for b in found}) == [10, 1192, 2373]  # 10 + round(1477 x 0.8)
 
 

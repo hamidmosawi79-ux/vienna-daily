@@ -136,7 +136,8 @@ def prove_shot(
     first: Kept | None = None
     middle: Kept | None = None
     last: Kept | None = None
-    middle_index = int((shot.end - shot.start) * fps) // 2
+    expected = int((shot.end - shot.start) * fps)
+    middle_index = expected // 2
     name = Path(shot.clip).name
     for t, image in frames(shot, box, fps):
         found = [Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score)
@@ -155,6 +156,9 @@ def prove_shot(
             middle = last
     if first is None or last is None:
         raise ProofError(f"shot {shot.id}: no frame could be read from {shot.clip}")
+    if proof.detected < 0.9 * expected - 1:  # a shot only partly read is no proof
+        raise ProofError(f"shot {shot.id}: only {proof.detected} of about {expected} "
+                         f"frames were read from {shot.clip}")  # fmt: skip
     reject = f"reject: {shot.id} {name} {shot.start:.0f} {shot.end:.0f}"
     for i, (label, pick) in enumerate((("start", first), ("middle", middle or last),
                                        ("end", last))):  # fmt: skip
@@ -181,7 +185,13 @@ def stream(tools: Tools) -> Frames:
                  "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
                 stdout=subprocess.PIPE, stderr=errors,
             )  # fmt: skip
-            timer = threading.Timer(TIMEOUT, process.kill)  # a hung ffmpeg is stopped
+            timed_out = threading.Event()
+
+            def stop() -> None:  # a hung ffmpeg is stopped after TIMEOUT
+                timed_out.set()
+                process.kill()
+
+            timer = threading.Timer(TIMEOUT, stop)
             timer.daemon = True
             timer.start()
             try:
@@ -189,10 +199,19 @@ def stream(tools: Tools) -> Frames:
                 while len(data := process.stdout.read(size)) == size:
                     yield i / fps, np.frombuffer(data, np.uint8).reshape(h, w, 3)
                     i += 1
+                code = process.wait()
+                if code != 0 or timed_out.is_set():
+                    errors.seek(0)
+                    tail = errors.read()[-300:].decode("utf-8", "replace").strip()
+                    raise ProofError(
+                        f"shot {shot.id}: ffmpeg stopped (exit {code}) after {i} frames of "
+                        f"{shot.clip}: {tail or 'killed after the timeout'}"
+                    )
             finally:
                 timer.cancel()
-                process.kill()
-                process.wait()
+                if process.poll() is None:  # stopped early: by an error or the consumer
+                    process.kill()
+                    process.wait()
 
     return frames
 

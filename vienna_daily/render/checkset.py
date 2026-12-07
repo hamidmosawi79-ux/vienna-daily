@@ -247,7 +247,7 @@ def areas_at(
     if every == 1:
         return areas(image)
     near = [areas(frame_at(time + d * OUTPUT_FRAME)) for d in (-1, 1)]
-    return hold([near[0], None, near[1]], max(s.blur.hold_frames, 1))[1]
+    return hold([near[0], None, near[1]], s.blur.hold_frames)[1]  # >= 1 (settings check)
 
 
 def check_plan(store: Path, frames: Frames) -> ShotPlan:

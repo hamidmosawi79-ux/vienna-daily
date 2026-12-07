@@ -56,6 +56,18 @@ def test_extra_frames_use_the_centred_windows_the_planner_would_make(tmp_path: P
         frame_windows(plan, "", "elsewhere.MP4", 1.26)
 
 
+def test_the_largest_output_of_an_orientation_sets_its_scale(tmp_path: Path) -> None:
+    plan = a_plan(tmp_path)
+    name, pick = next((n, p) for n, p in plan.profiles.items() if not p.vertical)
+    uhd = pick.model_copy(update={"width": 3840, "height": 2160})
+    more = plan.model_copy(update={"profiles": {**plan.profiles, "uhd": uhd}})
+    assert output_sizes(more)["16:9"] == (3840, 2160)
+    assert output_sizes(more.model_copy(update={"profiles": {"uhd": uhd, name: pick}}))["16:9"] == (
+        3840,
+        2160,
+    )
+
+
 def test_the_region_holds_every_window() -> None:
     assert region([]) is None
     windows = [Window("16:9", 400, 0, 3000, 1684, 0.64), Window("9:16", 1400, 0, 946, 1684, 1.1)]

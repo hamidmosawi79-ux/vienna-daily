@@ -46,10 +46,13 @@ class Window:
 
 
 def output_sizes(plan: ShotPlan) -> dict[Profile, tuple[int, int]]:
-    """(width, height) of the horizontal and the vertical output (one size each)."""
+    """(width, height) of the horizontal and the vertical output: the largest of each, so
+    readable sizes are never underestimated (a plan has one size per orientation)."""
     sizes: dict[Profile, tuple[int, int]] = {}
     for pick in plan.profiles.values():
-        sizes.setdefault("9:16" if pick.vertical else "16:9", (pick.width, pick.height))
+        key: Profile = "9:16" if pick.vertical else "16:9"
+        if key not in sizes or pick.height > sizes[key][1]:
+            sizes[key] = (pick.width, pick.height)
     return sizes
 
 

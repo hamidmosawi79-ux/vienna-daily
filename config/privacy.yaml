@@ -1,6 +1,7 @@
 # Privacy blur (Stage 7b): faces and number plates are found on every rendered frame and
 # pixelated before anything else happens to the frame. Loaded by
-# vienna_daily/render/privacy_settings.py. Sizes are in SOURCE pixels (4K, 3840x2160).
+# vienna_daily/render/privacy_settings.py. Detection, fallback and blur sizes are SOURCE
+# pixels (4K, 3840x2160); need and proof are OUTPUT pixels (render/windows.py).
 config_version: 1   # see vienna_daily/core/config_schema.py
 
 detection:

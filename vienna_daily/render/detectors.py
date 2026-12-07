@@ -42,7 +42,7 @@ OBJECT_SHA256 = (
     "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"  # pragma: allowlist secret
 )
 # Bump when detection changes in a way the settings do not show (part of the cache key).
-DETECTOR_VERSION = "4"  # 2: YOLOX on tiles; 3: upscaled small tiles; 4: faces only
+DETECTOR_VERSION = "5"  # 2: YOLOX tiles; 3: small tiles; 4: faces only; 5: union of passes
 
 Kind = Literal["face", "plate", "person", "vehicle"]
 PERSON = 0
@@ -193,7 +193,6 @@ class Detectors:
                 big = (round(tw * up), round(th * up))
                 tile = cv2.resize(part, big, interpolation=cv2.INTER_CUBIC)
                 boxes += self._yunet(tile, up, x0, y0)
-            boxes = _nms(boxes, self.settings.face_min_confidence)
         return boxes
 
     def _yunet(self, image: np.ndarray[Any, Any], scale: float, x0: int, y0: int) -> list[Box]:
@@ -210,17 +209,24 @@ class Detectors:
 
     def objects(self, frame: np.ndarray[Any, Any]) -> list[Box]:
         """People and vehicles: YOLOX on the whole frame and on overlapping tiles (one 640 px
-        pass over a 4K frame loses people under ~150 px), merged per kind by NMS."""
-        found = self._yolox(frame)
+        pass over a 4K frame loses people under ~150 px). NMS runs within each pass only: the
+        passes are united, never merged, so a box cut by a tile edge can never replace the
+        whole box (its head area or plate zone would land in the wrong place)."""
+        threshold = self.settings.object_min_confidence
+
+        def one_pass(image: np.ndarray[Any, Any]) -> list[Box]:
+            raw = self._yolox(image)
+            return [*_nms([b for b in raw if b.kind == "person"], threshold),
+                    *_nms([b for b in raw if b.kind == "vehicle"], threshold)]  # fmt: skip
+
+        found = one_pass(frame)
         h, w = frame.shape[:2]
         cols, rows = self.settings.object_tiles
         tiles = grid(w, h, cols, rows, self.settings.object_tile_overlap) if cols * rows > 1 else []
         for x0, y0, tw, th in tiles:
-            for b in self._yolox(frame[y0 : y0 + th, x0 : x0 + tw]):
+            for b in one_pass(frame[y0 : y0 + th, x0 : x0 + tw]):
                 found.append(Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score))
-        threshold = self.settings.object_min_confidence
-        return [*_nms([b for b in found if b.kind == "person"], threshold),
-                *_nms([b for b in found if b.kind == "vehicle"], threshold)]  # fmt: skip
+        return found
 
     def _yolox(self, frame: np.ndarray[Any, Any]) -> list[Box]:
         h, w = frame.shape[:2]
@@ -275,8 +281,10 @@ class Detectors:
         ]
 
     def plates(self, frame: np.ndarray[Any, Any], vehicles: list[Box]) -> list[Box]:
-        """Plates on the whole frame, and inside every vehicle (where small plates show)."""
-        found = self._lpd(frame, self.settings.plate_input_width)
+        """Plates on the whole frame, and inside every vehicle (where small plates show); NMS
+        within each pass, the passes united (see objects)."""
+        threshold = self.settings.plate_min_confidence
+        found = _nms(self._lpd(frame, self.settings.plate_input_width), threshold)
         fh, fw = frame.shape[:2]
         for v in vehicles:
             mx, my = v.w * 0.1, v.h * 0.1
@@ -284,7 +292,7 @@ class Detectors:
             x1, y1 = min(fw, int(v.x1 + mx)), min(fh, int(v.y1 + my))
             if x1 - x0 < 32 or y1 - y0 < 32:
                 continue
-            for b in self._lpd(frame[y0:y1, x0:x1], VEHICLE_CROP):
+            for b in _nms(self._lpd(frame[y0:y1, x0:x1], VEHICLE_CROP), threshold):
                 if b.w < 0.9 * (x1 - x0):  # a "plate" as wide as the vehicle is the vehicle
                     found.append(Box("plate", b.x + x0, b.y + y0, b.w, b.h, b.score))
-        return _nms(found, self.settings.plate_min_confidence)
+        return found
