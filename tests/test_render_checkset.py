@@ -222,7 +222,8 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     assert "labels-01.json" in capsys.readouterr().out
     assert checkset.main(["measure"]) == 1  # faces pass, but no plate labels at all
     out = capsys.readouterr().out
-    assert "face: " in out and "100.0%" in out and "plate: 0/0" in out
+    assert "all face: " in out and "100.0%" in out and "all plate: 0/0 hidden = n/a (FAIL)" in out
+    assert "extra face: 0/0 hidden = n/a (report only)" in out  # no extra frames: not gated
     assert "labelled NOT blind, min_cover 0.95" in out
     labels = {f.id: (face, plate) for f in frames.frames}
     draft.write_text(Labels(blind=True, labels=labels).model_dump_json(), "utf-8")
@@ -233,9 +234,14 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     assert checkset.main(["measure", "--every", "2"]) == 1
     assert "MISS f001 plate" in capsys.readouterr().out
     cli.fake.boxes = [FACE, Box("plate", 2000, 1500, 80, 20, 0.9)]
-    assert checkset.main(["measure", "--every", "2"]) == 0
+    assert checkset.main(["measure", "--every", "2", "--also-without", "f001"]) == 0
+    assert "plan_without plate: " in capsys.readouterr().out
     result = json.loads((cli.folder / "result-every2.json").read_text("utf-8"))
-    assert result["plate"]["recall"] == 1.0 and result["misses"] == []
+    assert result["all"]["plate"]["recall"] == 1.0 and result["misses"] == []
+    assert result["plan"]["gated"] and not result["plan_without"]["gated"]
+    assert result["plan_without"]["without"] == ["f001"]
+    assert checkset.main(["measure", "--also-without", "f999"]) == 1
+    assert "not in the check set: ['f999']" in capsys.readouterr().err
     assert result["labelled"] == "blind" and result["min_cover"] == 0.95
     assert list(cli.folder.glob("overview-every2-*.png"))
     (cli.folder / "frames" / "f001.jpg").unlink()
@@ -259,3 +265,14 @@ def test_extra_frames_need_clips_and_avoid_plan_shots(
     monkeypatch.setattr(checkset, "stored_plans", lambda folder: [stored])
     assert checkset.main(["pick", "--date", cli.plan.date, "--extra", "3"]) == 1
     assert "no clips in the plan" in capsys.readouterr().err
+
+
+def test_groups_split_plan_and_extra_frames() -> None:
+    def frame(i: int, shot: str) -> CheckFrame:
+        return CheckFrame(id=f"f{i:03d}", clip="c.MP4", size=1, fingerprint="x", time=1, shot=shot)
+
+    frames = Frames(frames=(frame(1, "s001"), frame(2, "s002"), frame(3, "")))
+    found = checkset.groups(frames)
+    assert found == {"all": {"f001", "f002", "f003"}, "plan": {"f001", "f002"}, "extra": {"f003"}}
+    assert checkset.groups(frames, ["f002"])["plan_without"] == {"f001"}
+    assert checkset.GATED == ("all", "plan")

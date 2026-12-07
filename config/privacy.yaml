@@ -5,10 +5,10 @@ config_version: 1   # see vienna_daily/core/config_schema.py
 
 detection:
   every_nth_frame: 1          # 1 = every output frame (lead decision); 2 only if recall is equal
-  face_scale: 0.5             # YuNet runs on the frame scaled by this (0.5 = 1920x1080)
-  face_min_confidence: 0.5
+  face_scale: 1.0             # YuNet on the full frame: at 0.5 most 14-35 px faces were missed
+  face_min_confidence: 0.35   # tuned on data/work/privacy_tune (not the check set)
   object_min_confidence: 0.3  # YOLOX-s: people and vehicles
-  plate_min_confidence: 0.5   # LPD-YuNet
+  plate_min_confidence: 0.3   # LPD-YuNet; tuned on data/work/privacy_tune
   plate_input_width: 1920     # LPD on the whole frame at this width (and inside every vehicle)
   plate_min_aspect: 1.5       # a plate box is wider than tall: width / height in this range
   plate_max_aspect: 7.0

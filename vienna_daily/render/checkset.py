@@ -139,6 +139,23 @@ def recall(outcomes: Sequence[Outcome], kind: str, min_cover: float) -> tuple[in
     return sum(o.hidden(min_cover) for o in mine), len(mine)
 
 
+GATED = ("all", "plan")  # the recall gate must pass on every frame AND on the plan's own frames
+
+
+def groups(frames: Frames, without: Sequence[str] = ()) -> dict[str, set[str]]:
+    """Frame ids per report group: all, plan (frames of the plan's shots), extra (the rest) and,
+    when `without` names frames, plan_without (the plan frames minus those; report only)."""
+    every = {f.id for f in frames.frames}
+    unknown = sorted(set(without) - every)
+    if unknown:
+        raise CheckSetError(f"--also-without names frames not in the check set: {unknown}")
+    plan = {f.id for f in frames.frames if f.shot}
+    found = {"all": every, "plan": plan, "extra": every - plan}
+    if without:
+        found["plan_without"] = plan - set(without)
+    return found
+
+
 def _read(path: Path, model: type[BaseModel], what: str) -> Any:
     if not path.is_file():
         raise CheckSetError(f"{what} {path} is missing")
@@ -309,6 +326,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     lab.add_argument("--file", type=Path, required=True)
     m = sub.add_parser("measure", help="recall of faces and readable plates")
     m.add_argument("--every", type=int, choices=(1, 2), default=1)
+    m.add_argument("--also-without", default="", help="frame ids (f013,f014): also report the "
+                   "plan recall without them (report only, not gated)")  # fmt: skip
     args = parser.parse_args(argv)
     try:
         config = load_config()
@@ -323,7 +342,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         detectors = Detectors(settings.detection)
         if args.command == "pick":
             return _pick(args, paths.store_dir, folder, detectors, tools)
-        return _measure(args.every, folder, paths.store_dir, settings, detectors, tools)
+        without = [f for f in args.also_without.split(",") if f]
+        return _measure(args.every, folder, paths.store_dir, settings, detectors, tools, without)
     except (ConfigError, CheckSetError, DetectorError, AnalysisError, PlanError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -376,9 +396,16 @@ def _pick(
 
 
 def _measure(
-    every: int, folder: Path, store: Path, s: PrivacySettings, detectors: Detectors, tools: Tools
+    every: int,
+    folder: Path,
+    store: Path,
+    s: PrivacySettings,
+    detectors: Detectors,
+    tools: Tools,
+    without: Sequence[str] = (),
 ) -> int:
     frames, labels = load(folder, store)
+    report_groups = groups(frames, without)
     outcomes, areas = measure(frames, labels, detectors, tools, every, s)
     tiles = []
     for frame in frames.frames:
@@ -401,13 +428,23 @@ def _measure(
         "min_cover": s.check.min_cover,
     }
     ok = True
-    for kind in ("face", "plate"):
-        hidden, total = recall(outcomes, kind, s.check.min_cover)
-        share = hidden / total if total else math.nan
-        passed = total > 0 and share >= s.check.min_recall
-        ok = ok and passed
-        result[kind] = {"hidden": hidden, "counted": total, "recall": share, "passed": passed}
-        print(f"{kind}: {hidden}/{total} hidden = {share:.1%} ({'PASS' if passed else 'FAIL'})")
+    for name, ids in report_groups.items():
+        gated = name in GATED
+        part: dict[str, Any] = {"frames": len(ids), "gated": gated}
+        if name == "plan_without":
+            part["without"] = sorted(without)
+        for kind in ("face", "plate"):
+            mine = [o for o in outcomes if o.frame in ids]
+            hidden, total = recall(mine, kind, s.check.min_cover)
+            share = hidden / total if total else math.nan
+            passed = total > 0 and share >= s.check.min_recall
+            if gated:
+                ok = ok and passed
+            part[kind] = {"hidden": hidden, "counted": total, "recall": share, "passed": passed}
+            verdict = ("PASS" if passed else "FAIL") if gated else "report only"
+            shown = f"{share:.1%}" if total else "n/a"
+            print(f"{name} {kind}: {hidden}/{total} hidden = {shown} ({verdict})")
+        result[name] = part
     result["misses"] = [
         {"frame": o.frame, "kind": o.label.kind, "box": o.label.box, "share": o.share}
         for o in outcomes

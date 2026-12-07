@@ -202,6 +202,8 @@ def test_faces_are_scaled_back_to_source_pixels(
 
     monkeypatch.setattr(detectors, "_face", Face())
     monkeypatch.setattr(detectors, "_face_size", None)
+    half = detectors.settings.model_copy(update={"face_scale": 0.5})  # not the config's value
+    monkeypatch.setattr(detectors, "settings", half)
     (face,) = detectors.faces(np.zeros((2160, 3840, 3), np.uint8))
     assert (face.x, face.y, face.w, face.h) == (20, 40, 60, 80)
 
