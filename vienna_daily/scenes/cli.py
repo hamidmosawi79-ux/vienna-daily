@@ -123,6 +123,11 @@ def summary(plan: ShotPlan) -> list[str]:
             f"  {Path(clip.path).name}: {clip.unused_seconds / 60:.1f} min unused left{note}"
         )
     lines += [f"WARNING: {w}" for w in plan.warnings]
+    lines.append("Shots (id clip in-out total):")
+    lines += [
+        f"  {s.id} {Path(s.clip).name} {s.start:.1f}-{s.end:.1f} {s.scores.total:.2f}"
+        for s in plan.shots
+    ]
     return lines
 
 
