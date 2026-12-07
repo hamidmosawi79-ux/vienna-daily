@@ -60,6 +60,7 @@ from vienna_daily.scenes.settings import NO_RULE, ScenesSettings
 PLAN_FILE = re.compile(r"^shot-plan-(\d{4}-\d{2}-\d{2})-(\d{2})\.json$")
 ONLY_16X9 = "16:9 only: 9:16 would need more than {limit}x upscaling"
 NO_SHOTS = "no usable shots"
+EXPOSURE_NOTE = "exposure: {n} of {of} candidates excluded (crushed or blown)"
 
 Span = tuple[float, float]
 
@@ -238,7 +239,13 @@ def build_plan(
         usable = settings.usable_area_for(clip.path)
         notes[clip.path] = [NO_RULE] if usable.rule is None else []
         framed = []
-        for candidate in candidates(measures_for(clip), settings.analysis):
+        found = candidates(measures_for(clip), settings.analysis, settings.exposure)
+        exposed = sum(c.overexposed for c in found)
+        if exposed:
+            notes[clip.path].append(EXPOSURE_NOTE.format(n=exposed, of=len(found)))
+        for candidate in found:
+            if candidate.overexposed:
+                continue
             framing = frame(
                 candidate,
                 clip.info,

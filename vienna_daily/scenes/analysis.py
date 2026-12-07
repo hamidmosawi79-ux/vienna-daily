@@ -6,9 +6,11 @@ taken as 0, also when the file starts later). Per clip, three ffmpeg passes over
 proxy (each limited to the clip's usable area, e.g.
 without the dashboard):
 - scene cuts: `select=gt(scene,T)` at the proxy's full frame rate;
-- frames sampled at `analysis.sample_fps`, gray: sharpness (variance of the Laplacian),
-  brightness (mean luma), clipped share (pixels crushed black or blown white) and motion (mean
-  absolute difference to the previous sample);
+- frames sampled at `analysis.sample_fps`, gray: sharpness (variance of the Laplacian) and
+  motion (mean absolute difference to the previous sample);
+- the same frames' RAW luma (the Y plane, before any conversion to RGB, which would expand
+  limited range and clip the super-whites): brightness (mean luma, 0 = black, 1 = white of
+  the proxy's colour range), crushed share and blown share (see settings.Exposure);
 - the audio's momentary loudness (EBU R128, 400 ms) every 100 ms, if the clip has audio.
 
 These RAW measures are cached per clip in <work_dir>/scenes/ (rebuildable), keyed by
@@ -23,7 +25,10 @@ shorter than `min_shot_seconds` are dropped. No candidate crosses a cut.
 
 Scores, each 0..1 (higher is better), from the medians over the candidate's samples:
 - sharpness: log scale, SHARP_FULL (at 540p) and above is 1;
-- brightness: 1 at mean luma BRIGHT_BEST, falling to 0 at 0 and 1, times (1 - clipped share);
+- brightness: 1 at mean luma BRIGHT_BEST, falling to 0 at 0 and 1;
+- exposure: from the MEAN crushed and blown shares over the samples (a short glare counts):
+  1 up to exposure.penalty_from, linear to 0 at the exclude share; above it the candidate
+  is `overexposed` and never used;
 - motion: 0 when parked (below MOTION_PARKED) or shaking (above MOTION_SHAKE), 1 inside
   MOTION_GOOD, linear in between.
 """
@@ -55,16 +60,17 @@ from vienna_daily.contracts.clip import ClipRecord
 from vienna_daily.contracts.scenes import UsableArea
 from vienna_daily.core.media_tools import Runner, find_tool, tool_version
 from vienna_daily.scenes.faces import create_detector, face_boxes, versions
-from vienna_daily.scenes.settings import Analysis, Faces, Scoring
+from vienna_daily.scenes.settings import Analysis, Exposure, Faces, Scoring
 
-CACHE_VERSION = 3  # the layout of the cache file (3: edge and fast-motion profiles)
+CACHE_VERSION = 4  # the layout of the cache file (4: raw-luma exposure, colour range)
 PROFILE_BINS = 64  # columns of the horizontal profiles (where the crop goes)
 # A pixel that changes by at least this much (of 255) between two samples counts as fast
 # motion (roadside objects rushing past, usually blurred); it counts AGAINST a crop position.
 FAST_DIFF = 40
 SHARP_FULL = 400.0  # Laplacian variance at 540p that counts as fully sharp
 BRIGHT_BEST = 0.45  # mean luma (0..1) that scores 1
-CLIP_LOW, CLIP_HIGH = 8, 247  # 8-bit luma at or beyond these counts as crushed / blown
+LIMITED_CODES = 219.0  # 8-bit limited range: black 16, white 235
+DEFAULT_EXPOSURE = Exposure()
 MOTION_PARKED, MOTION_GOOD, MOTION_SHAKE = 0.004, (0.015, 0.08), 0.25  # mean abs diff, 0..1
 SILENCE_LUFS = -70.0  # the absolute gate of EBU R128: quieter blocks are not counted
 TIMEOUT = 3600.0  # seconds for one ffmpeg pass over a proxy
@@ -94,8 +100,12 @@ class ClipMeasures(BaseModel):
     duration: float
     sample_fps: float
     box: tuple[int, int, int, int]  # the usable area in proxy pixels (x, y, w, h)
-    # (time, sharpness, brightness, clipped share, motion); motion of the first sample is 0
+    # (time, sharpness, brightness, crushed + blown share, motion); motion of the first
+    # sample is 0
     samples: list[tuple[float, float, float, float, float]]
+    # per sample (crushed share, blown share) of the raw luma; None: not measured (tests)
+    exposure: list[tuple[float, float]] | None = None
+    color_range: str = "tv"  # the proxy's colour range as ffprobe reports it
     # per sample, across the usable width in PROFILE_BINS columns: where the edges are
     # (shares summing to 1), and how much of each column moves fast (0..1; the first sample
     # has no motion: all 0); and the faces found (x, y, w, h as fractions of the usable area)
@@ -108,6 +118,8 @@ class ClipMeasures(BaseModel):
     def _one_entry_per_sample(self) -> ClipMeasures:
         if not len(self.samples) == len(self.edges) == len(self.fast) == len(self.faces):
             raise ValueError("samples, edges, fast and faces must have one entry per sample")
+        if self.exposure is not None and len(self.exposure) != len(self.samples):
+            raise ValueError("exposure must have one entry per sample")
         return self
 
     cuts: list[float]
@@ -137,6 +149,7 @@ def cache_key(
     usable: UsableArea,
     tools: Tools,
     faces: Faces | None = None,
+    exposure: Exposure = DEFAULT_EXPOSURE,
 ) -> str:
     """Everything the raw measures depend on."""
     stat = proxy.stat()
@@ -147,7 +160,7 @@ def cache_key(
         "fingerprint": clip.fingerprint,
         "proxy": [proxy.name, stat.st_size, stat.st_mtime_ns],
         "ffmpeg": tools.version,  # scene scores and loudness may change between versions
-        "clipped": [CLIP_LOW, CLIP_HIGH],
+        "exposure_margins": [exposure.shadow_margin, exposure.highlight_margin],
         "profiles": [PROFILE_BINS, FAST_DIFF],
         "face_confidence": None if faces is None else faces.min_confidence,
         "sample_fps": analysis.sample_fps,
@@ -206,6 +219,45 @@ def proxy_size(proxy: Path, tools: Tools) -> tuple[int, int]:
     return int(match[1]), int(match[2])
 
 
+def color_range(proxy: Path, tools: Tools) -> str:
+    """The video stream's colour range ("tv", "pc", or "unknown"/"" when not tagged)."""
+    result = tools.run(
+        [tools.ffprobe, "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "stream=color_range", "-of", "csv=p=0", str(proxy)],
+        capture_output=True, check=False, timeout=60,
+    )  # fmt: skip
+    if result.returncode != 0:
+        raise AnalysisError(f"ffprobe cannot read the colour range of {proxy}")
+    return result.stdout.decode("utf-8", "replace").strip().lower()
+
+
+@dataclass(frozen=True)
+class Levels:
+    """8-bit luma codes of black and white in a colour range."""
+
+    black: float
+    white: float
+
+    @classmethod
+    def of(cls, color_range: str) -> Levels:
+        """Full range only when tagged so; untagged YUV video is limited range."""
+        return cls(0.0, 255.0) if color_range in ("pc", "jpeg") else cls(16.0, 235.0)
+
+
+def exposure_of(luma: np.ndarray, levels: Levels, exposure: Exposure) -> tuple[float, float, float]:
+    """(brightness 0..1, crushed share, blown share) of one raw 8-bit luma plane."""
+    span = levels.white - levels.black
+    scale = span / LIMITED_CODES  # the margins are limited-range codes
+    values = luma.astype(np.float32)
+    brightness = float(np.clip((values - levels.black) / span, 0.0, 1.0).mean())
+    crushed = np.count_nonzero(values <= levels.black + exposure.shadow_margin * scale)
+    blown = np.count_nonzero(values >= levels.white - exposure.highlight_margin * scale)
+    return brightness, float(crushed) / luma.size, float(blown) / luma.size
+
+
+FULL_RANGE = Levels(0.0, 255.0)
+
+
 def _crop(box: tuple[int, int, int, int]) -> str:
     x, y, w, h = box
     return f"crop={w}:{h}:{x}:{y}"
@@ -244,20 +296,24 @@ def loudness(proxy: Path, tools: Tools) -> list[tuple[float, float]]:
 
 
 def sampled_frames(
-    proxy: Path, fps: float, box: tuple[int, int, int, int], tools: Tools
+    proxy: Path, fps: float, box: tuple[int, int, int, int], tools: Tools, luma: bool = False
 ) -> Generator[np.ndarray, None, None]:
     """BGR frames of the usable area, `fps` per second, streamed (never all in memory).
     The frames become BGR BEFORE the crop: cropping yuv420 to an odd size silently rounds it
-    to an even one (found in testing: a 383-row crop gave 382 rows)."""
+    to an even one (found in testing: a 383-row crop gave 382 rows). With `luma`: the raw Y
+    plane instead (extractplanes keeps the stored codes; also before the crop)."""
     _, _, w, h = box
-    size = w * h * 3
+    channels = 1 if luma else 3
+    size = w * h * channels
+    convert = "extractplanes=y" if luma else "format=bgr24"
+    pix_fmt = "gray" if luma else "bgr24"
     # ffmpeg's messages go to a temp file, not a pipe: a pipe nobody reads while the frames
     # are read fills up on a damaged proxy and blocks ffmpeg (and so this loop) for ever.
     with tempfile.TemporaryFile() as errors:
         process = tools.popen(
             [tools.ffmpeg, "-v", "error", "-nostdin", "-i", str(proxy), "-map", "0:v:0", "-an",
-             "-vf", f"setpts=PTS-STARTPTS,fps={fps},format=bgr24,{_crop(box)}",
-             "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+             "-vf", f"setpts=PTS-STARTPTS,fps={fps},{convert},{_crop(box)}",
+             "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"],
             stdout=subprocess.PIPE, stderr=errors,
         )  # fmt: skip
         timed_out = threading.Event()
@@ -277,7 +333,8 @@ def sampled_frames(
                 if len(data) < size:
                     left_over = len(data)
                     break
-                yield np.frombuffer(data, np.uint8).reshape(h, w, 3)
+                frame = np.frombuffer(data, np.uint8)
+                yield frame.reshape(h, w) if luma else frame.reshape(h, w, 3)
             finished = True
         finally:
             timer.cancel()
@@ -312,6 +369,7 @@ class Measured:
     edges: list[list[float]]
     fast: list[list[float]]
     faces: list[list[tuple[float, float, float, float]]]
+    exposure: list[tuple[float, float]]
 
 
 def _columns(values: np.ndarray) -> np.ndarray:
@@ -353,26 +411,43 @@ def _inside(
     )
 
 
-def measure(frames: Iterable[np.ndarray], fps: float, detect: Detect | None = None) -> Measured:
-    """Per sampled frame (BGR, or gray in tests): (time, sharpness, brightness, clipped
-    share, motion), the edge and fast-motion profiles and the faces (fractions of the frame)."""
-    samples, edges, fast, faces = [], [], [], []
+def measure(
+    frames: Iterable[np.ndarray],
+    fps: float,
+    detect: Detect | None = None,
+    luma: Iterable[np.ndarray] | None = None,
+    levels: Levels | None = None,
+    exposure: Exposure = DEFAULT_EXPOSURE,
+) -> Measured:
+    """Per sampled frame (BGR, or gray in tests): (time, sharpness, brightness, crushed +
+    blown share, motion), the edge and fast-motion profiles, the faces (fractions of the
+    frame) and (crushed, blown). Brightness and exposure come from `luma` (the raw Y planes of
+    the same frames, in `levels`); without it from the gray frame, as full range."""
+    samples, edges, fast, faces, shares = [], [], [], [], []
     previous: np.ndarray | None = None
+    planes = iter(luma) if luma is not None else None
+    levels = levels or FULL_RANGE
     for index, frame in enumerate(frames):
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
         sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        brightness = float(gray.mean()) / 255.0
-        clipped = float(np.count_nonzero((gray <= CLIP_LOW) | (gray >= CLIP_HIGH))) / gray.size
+        plane = gray if planes is None else next(planes, None)
+        if plane is None or plane.shape != gray.shape:
+            raise AnalysisError("the luma planes do not match the sampled frames")
+        brightness, crushed, blown = exposure_of(plane, levels, exposure)
+        clipped = crushed + blown
         diff = None if previous is None else cv2.absdiff(gray, previous)
         motion = 0.0 if diff is None else float(diff.mean()) / 255.0
         samples.append((round(index / fps, 3), sharpness, brightness, clipped, motion))
+        shares.append((round(crushed, 6), round(blown, 6)))
         edges.append(edge_profile(gray))
         fast.append(fast_profile(diff))
         height, width = gray.shape
         found = detect(frame) if detect is not None and frame.ndim == 3 else []
         faces.append([_inside(box, width, height) for box in found])
         previous = gray
-    return Measured(samples, edges, fast, faces)
+    if planes is not None and next(planes, None) is not None:
+        raise AnalysisError("the luma planes do not match the sampled frames")
+    return Measured(samples, edges, fast, faces, shares)
 
 
 def analyse(
@@ -382,6 +457,7 @@ def analyse(
     cache_dir: Path,
     tools: Tools,
     faces: Faces | None = None,
+    exposure: Exposure = DEFAULT_EXPOSURE,
 ) -> ClipMeasures:
     """The clip's raw measures, from the cache when it is still valid. With `faces`, YuNet
     looks for faces in every sampled frame (the planner always passes it)."""
@@ -392,7 +468,7 @@ def analyse(
     proxy = Path(clip.proxy_path)
     if not proxy.is_file():
         raise AnalysisError(f"the proxy of {clip.name} is missing: {proxy}")
-    key = cache_key(clip, proxy, analysis, usable, tools, faces)
+    key = cache_key(clip, proxy, analysis, usable, tools, faces, exposure)
     cached = load_cached(cache_dir, clip, key)
     if cached is not None:
         return cached
@@ -407,8 +483,14 @@ def analyse(
         def detect(frame: np.ndarray) -> list[tuple[float, float, float, float]]:
             return face_boxes(detector, frame)
 
+    tagged = color_range(proxy, tools)
     measured = measure(
-        sampled_frames(proxy, analysis.sample_fps, box, tools), analysis.sample_fps, detect
+        sampled_frames(proxy, analysis.sample_fps, box, tools),
+        analysis.sample_fps,
+        detect,
+        luma=sampled_frames(proxy, analysis.sample_fps, box, tools, luma=True),
+        levels=Levels.of(tagged),
+        exposure=exposure,
     )
     measures = ClipMeasures(
         key=key,
@@ -422,6 +504,8 @@ def analyse(
         edges=measured.edges,
         fast=measured.fast,
         faces=measured.faces,
+        exposure=measured.exposure,
+        color_range=tagged,
         face_confidence=None if faces is None else faces.min_confidence,
         cuts=scene_cuts(proxy, analysis.scene_threshold, box, tools),
         loudness=loudness(proxy, tools) if clip.info.has_audio else None,
@@ -457,9 +541,28 @@ def sharpness_score(value: float) -> float:
     return min(1.0, math.log1p(max(value, 0.0)) / math.log1p(SHARP_FULL))
 
 
-def brightness_score(mean: float, clipped: float) -> float:
+def brightness_score(mean: float) -> float:
     spread = BRIGHT_BEST if mean <= BRIGHT_BEST else 1.0 - BRIGHT_BEST
-    return max(0.0, 1.0 - abs(mean - BRIGHT_BEST) / spread) * (1.0 - min(1.0, clipped))
+    return max(0.0, 1.0 - abs(mean - BRIGHT_BEST) / spread)
+
+
+def _falling(share: float, start: float, stop: float) -> float:
+    if share <= start:
+        return 1.0
+    return max(0.0, 1.0 - (share - start) / (stop - start))
+
+
+def exposure_score(crushed: float, blown: float, exposure: Exposure) -> float:
+    """1 while both shares are small, falling to 0 at the exclude share (the worse one)."""
+    return min(
+        _falling(crushed, exposure.penalty_from, exposure.exclude_crushed),
+        _falling(blown, exposure.penalty_from, exposure.exclude_blown),
+    )
+
+
+def overexposed(crushed: float, blown: float, exposure: Exposure) -> bool:
+    """Too many crushed or blown pixels: the shot is not used."""
+    return crushed > exposure.exclude_crushed or blown > exposure.exclude_blown
 
 
 def motion_score(value: float) -> float:
@@ -502,23 +605,30 @@ class Candidate:
     motion_score: float
     audio_lufs: float | None
     face_share: float = 0.0  # the largest face seen, as a share of the usable area
+    crushed: float = 0.0  # MEAN shares over the candidate's samples
+    blown: float = 0.0
+    exposure_score: float = 1.0
+    overexposed: bool = False
     edges: tuple[float, ...] = ()  # the mean edge profile over the candidate's samples
     fast: tuple[float, ...] = ()  # the mean fast-motion profile (motion samples only)
 
     def total(self, scoring: Scoring, face_penalty: float = 0.0) -> float:
         """Weighted mean of the part scores minus the weighted face penalty."""
-        weights = scoring.sharpness + scoring.brightness + scoring.motion
+        weights = scoring.sharpness + scoring.brightness + scoring.motion + scoring.exposure
         if weights <= 0:
             return 0.0
         good = (
             scoring.sharpness * self.sharpness_score
             + scoring.brightness * self.brightness_score
             + scoring.motion * self.motion_score
+            + scoring.exposure * self.exposure_score
         )
         return round((good - scoring.face_penalty * face_penalty) / weights, 4)
 
 
-def candidates(measures: ClipMeasures, analysis: Analysis) -> list[Candidate]:
+def candidates(
+    measures: ClipMeasures, analysis: Analysis, exposure: Exposure = DEFAULT_EXPOSURE
+) -> list[Candidate]:
     """Every candidate of one clip, in time order."""
     found = []
     for start, end in windows(measures.duration, measures.cuts, analysis):
@@ -543,6 +653,9 @@ def candidates(measures: ClipMeasures, analysis: Analysis) -> list[Candidate]:
         bright = median(s[2] for s in inside)
         clipped = median(s[3] for s in inside)
         motion = median(s[4] for s in inside[1:])
+        shares = [measures.exposure[i] for i in rows] if measures.exposure else [(0.0, 0.0)]
+        crushed = sum(c for c, _ in shares) / len(shares)
+        blown = sum(b for _, b in shares) / len(shares)
         found.append(
             Candidate(
                 clip=measures.clip,
@@ -553,10 +666,14 @@ def candidates(measures: ClipMeasures, analysis: Analysis) -> list[Candidate]:
                 clipped=round(clipped, 4),
                 motion=round(motion, 5),
                 sharpness_score=round(sharpness_score(sharp), 4),
-                brightness_score=round(brightness_score(bright, clipped), 4),
+                brightness_score=round(brightness_score(bright), 4),
                 motion_score=round(motion_score(motion), 4),
                 audio_lufs=shot_loudness(measures.loudness, start, end),
                 face_share=round(face_share, 4),
+                crushed=round(crushed, 5),
+                blown=round(blown, 5),
+                exposure_score=round(exposure_score(crushed, blown, exposure), 4),
+                overexposed=overexposed(crushed, blown, exposure),
                 edges=tuple(round(float(v), 5) for v in edges),
                 fast=tuple(round(float(v), 5) for v in fast) if moving else (),
             )

@@ -254,7 +254,9 @@ def _make(date: dt.date, dry_run: bool, config: Config, settings: ScenesSettings
             done += 1
             print(f"Analysing {clip.name} ({done}/{len(clips)})", flush=True)
             usable = settings.usable_area_for(clip.path)
-            return analyse(clip, settings.analysis, usable, cache, tools, settings.faces)
+            return analyse(
+                clip, settings.analysis, usable, cache, tools, settings.faces, settings.exposure
+            )
 
         meta = Meta(
             created_at=_now(config),

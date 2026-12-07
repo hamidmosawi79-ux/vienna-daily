@@ -346,3 +346,18 @@ def test_a_plan_that_breaks_its_contract_is_a_plan_error(
     with pytest.raises(PlanError, match="would not read back: too new"):
         write_plan(tmp_path / "shot-plan-2026-12-10-01.json", plan)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_overexposed_candidates_are_never_used_and_noted() -> None:
+    def glaring(record: ClipRecord) -> ClipMeasures:
+        assert record.info is not None
+        count = int(record.info.duration * 2)
+        blown = 0.5 if record.name.endswith("0010.MP4") else 0.0  # 0010: all blown
+        return fake_measures(record, exposure=[(0.0, blown)] * count)
+
+    plan = make([*CLIPS, clip("DJI_20250101_0013.MP4")], measures_for=glaring)
+    assert all(not shot.clip.endswith("0010.MP4") for shot in plan.shots)
+    notes = {c.path: c.notes for c in plan.clips}
+    glare = next(n for p, n in notes.items() if p.endswith("0010.MP4"))
+    assert any(n.startswith("exposure: ") and "candidates excluded" in n for n in glare)
+    assert plan_module.NO_SHOTS in glare

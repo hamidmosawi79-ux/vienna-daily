@@ -35,6 +35,14 @@ def test_the_committed_file_loads_with_the_agreed_values() -> None:
     assert settings.crop.max_upscale_9x16 == 1.26
     assert (settings.crop.center_bias, settings.crop.fast_motion_penalty) == (0.5, 1.0)
     assert settings.variety.max_same_clip_in_a_row >= 1
+    exposure = settings.exposure
+    assert (exposure.shadow_margin, exposure.highlight_margin) == (4.0, 4.0)
+    assert (exposure.penalty_from, exposure.exclude_blown, exposure.exclude_crushed) == (
+        0.005,
+        0.02,
+        0.05,
+    )
+    assert settings.scoring.exposure == 2.0
     dashboard = settings.usable_area_for(Path("D:/raw/DJI_20261112081549_0010_D.MP4"))
     assert dashboard.bottom == 0.29 and dashboard.rule == "DJI_20261112*"
     assert settings.usable_area_for("DJI_20261112084127_0011_D.MP4").bottom == 0.29
@@ -69,6 +77,8 @@ def test_the_first_matching_rule_wins_case_insensitive() -> None:
         ("crop.fast_motion_penalty", 11, "fast_motion_penalty"),
         ("analysis.min_shot_seconds", 30, "min_shot_seconds must not be longer"),
         ("faces.exclude_area", 0.01, "exclude_area must not be smaller"),
+        ("exposure.penalty_from", 0.03, "penalty_from must be below"),
+        ("exposure.exclude_blown", 0, "exclude_blown"),
         ("analysis.sample_fps", 0, "sample_fps"),
         ("variety.max_same_clip_in_a_row", 0, "max_same_clip_in_a_row"),
         ("usable_area", [{"pattern": "x*", "bottom": 0.5}], "usable_area"),

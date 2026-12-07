@@ -44,6 +44,30 @@ class Scoring(_Strict):
     brightness: float = Field(ge=0, le=10)
     motion: float = Field(ge=0, le=10)
     face_penalty: float = Field(ge=0, le=10)
+    exposure: float = Field(default=0.0, ge=0, le=10)  # weight of the exposure part score
+
+
+class Exposure(_Strict):
+    """Crushed shadows and blown highlights, measured on the proxy's raw luma (Y plane).
+
+    The margins are in 8-bit codes of LIMITED (TV) range, where black is 16 and white 235: a
+    pixel at or below 16 + shadow_margin counts as crushed, at or above 235 - highlight_margin
+    as blown. A full-range proxy uses the same margins scaled to 0..255 (x 255/219).
+    Score: 1 while both shares are at most penalty_from, falling linearly to 0 at the share
+    that excludes the shot (exclude_blown / exclude_crushed); a shot ABOVE either is not used.
+    No exposure is corrected anywhere."""
+
+    shadow_margin: float = Field(default=4.0, ge=0, le=50)
+    highlight_margin: float = Field(default=4.0, ge=0, le=50)
+    penalty_from: float = Field(default=0.005, ge=0, lt=1)
+    exclude_blown: float = Field(default=0.02, gt=0, le=1)
+    exclude_crushed: float = Field(default=0.05, gt=0, le=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.penalty_from >= min(self.exclude_blown, self.exclude_crushed):
+            raise ValueError("penalty_from must be below exclude_blown and exclude_crushed")
+        return self
 
 
 class Faces(_Strict):
@@ -83,6 +107,7 @@ class ScenesSettings(_Strict):
     warn_below_plans: int = Field(ge=0, le=365)
     analysis: Analysis
     scoring: Scoring
+    exposure: Exposure = Field(default_factory=Exposure)
     faces: Faces
     variety: Variety
     crop: Crop

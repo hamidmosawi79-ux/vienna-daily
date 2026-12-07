@@ -22,13 +22,15 @@ from vienna_daily.scenes.analysis import (
     analyse,
     brightness_score,
     candidates,
+    exposure_score,
     measure,
     motion_score,
+    overexposed,
     sharpness_score,
     shot_loudness,
     windows,
 )
-from vienna_daily.scenes.settings import Analysis, Scoring, load_scenes_settings
+from vienna_daily.scenes.settings import Analysis, Exposure, Scoring, load_scenes_settings
 
 ANALYSIS = load_scenes_settings().analysis  # the committed config/scenes.yaml values
 WHOLE = UsableArea(top=0, bottom=0, left=0, right=0, rule=None)
@@ -85,9 +87,8 @@ def test_part_scores() -> None:
     assert sharpness_score(0) == 0 and sharpness_score(analysis.SHARP_FULL) == 1
     assert sharpness_score(10 * analysis.SHARP_FULL) == 1
     assert 0 < sharpness_score(20) < sharpness_score(100) < 1
-    assert brightness_score(analysis.BRIGHT_BEST, 0) == 1
-    assert brightness_score(0, 0) == 0 and brightness_score(1, 0) == 0
-    assert brightness_score(0.45, 0.5) == 0.5  # half the pixels crushed or blown
+    assert brightness_score(analysis.BRIGHT_BEST) == 1
+    assert brightness_score(0) == 0 and brightness_score(1) == 0
     assert motion_score(0) == 0 and motion_score(0.5) == 0  # parked, shaking
     assert motion_score(0.03) == 1
     assert 0 < motion_score(0.01) < 1 and 0 < motion_score(0.15) < 1
@@ -315,6 +316,10 @@ def test_real_analysis_and_its_cache(proxy_with_a_cut: Path, tmp_path: Path) -> 
     assert found.cuts == [4.0]
     assert len(found.samples) == 16 and found.samples[-1][0] == 7.5
     assert found.samples[8][4] > 0.05  # the cut shows as motion
+    assert found.color_range == "tv" and found.exposure is not None
+    assert len(found.exposure) == len(found.samples)
+    assert all(0 <= c <= 1 and 0 <= b <= 1 for c, b in found.exposure)
+    assert 0.2 < found.samples[0][2] < 0.8  # testsrc: mid brightness on the raw luma
     assert found.loudness is not None and -25 < found.loudness[5][1] < -18
     shots = candidates(found, ANALYSIS)
     assert [(c.start, c.end) for c in shots] == [(0, 4), (4, 8)]
@@ -456,3 +461,96 @@ def test_face_boxes_are_cut_to_the_frame() -> None:
 def test_the_cache_needs_one_entry_per_sample() -> None:
     with pytest.raises(ValueError, match="one entry per sample"):
         measures([(0.0, 1.0, 0.5, 0.0, 0.0)], edges=[])
+
+
+# ------------------------------------------------------------------------------- exposure
+
+EXPOSURE = Exposure()  # margins 4 / 4, penalty from 0.5 %, exclude above 2 % blown, 5 % crushed
+
+
+def test_levels_follow_the_colour_range() -> None:
+    assert analysis.Levels.of("tv") == analysis.Levels(16.0, 235.0)
+    assert analysis.Levels.of("") == analysis.Levels(16.0, 235.0)  # untagged: limited
+    assert analysis.Levels.of("pc") == analysis.FULL_RANGE
+
+
+def test_exposure_on_limited_and_full_range_luma() -> None:
+    limited = analysis.Levels.of("tv")
+    # one row each: 20 (crushed: 16 + 4), 21, 128, 230, 231 (blown: 235 - 4), 253 (super-white)
+    plane = np.array([[20, 21, 128, 230, 231, 253]], np.uint8)
+    bright, crushed, blown = analysis.exposure_of(plane, limited, EXPOSURE)
+    assert crushed == pytest.approx(1 / 6) and blown == pytest.approx(2 / 6)
+    assert 0 < bright < 1
+    # full range: the same margins scaled by 255/219 (4 -> 4.66): <= 4 crushed, >= 251 blown
+    full = np.array([[4, 5, 250, 251]], np.uint8)
+    _, crushed, blown = analysis.exposure_of(full, analysis.FULL_RANGE, EXPOSURE)
+    assert crushed == 0.25 and blown == 0.25
+    black, white = np.full((2, 2), 16, np.uint8), np.full((2, 2), 235, np.uint8)
+    assert analysis.exposure_of(black, limited, EXPOSURE)[0] == 0
+    assert analysis.exposure_of(white, limited, EXPOSURE)[0] == 1
+
+
+def test_exposure_score_and_exclusion() -> None:
+    assert exposure_score(0.005, 0.005, EXPOSURE) == 1
+    assert exposure_score(0.0, 0.0125, EXPOSURE) == pytest.approx(0.5)  # half-way to 2 %
+    assert exposure_score(0.0275, 0.0, EXPOSURE) == pytest.approx(0.5)  # half-way to 5 %
+    assert exposure_score(0.06, 0.0, EXPOSURE) == 0
+    assert not overexposed(0.05, 0.02, EXPOSURE)  # at the limit: still used
+    assert overexposed(0.0501, 0, EXPOSURE) and overexposed(0, 0.0201, EXPOSURE)
+
+
+def test_candidates_use_the_mean_exposure_shares() -> None:
+    samples = [(t / 2, 400.0, 0.45, 0.0, 0.03) for t in range(12)]
+    glare = [(0.0, 0.3 if i == 4 else 0.0) for i in range(12)]  # one sample: 30 % blown
+    (only,) = candidates(measures(samples, duration=6.0, exposure=glare), ANALYSIS, EXPOSURE)
+    assert only.blown == 0.025 and only.overexposed and only.exposure_score == 0
+    (clean,) = candidates(measures(samples, duration=6.0), ANALYSIS, EXPOSURE)
+    assert clean.exposure_score == 1 and not clean.overexposed and clean.crushed == 0
+
+
+def test_total_counts_the_exposure_weight() -> None:
+    candidate = Candidate("c", 0, 6, 1, 1, 0, 0, sharpness_score=1.0, brightness_score=1.0,
+                          motion_score=1.0, audio_lufs=None, exposure_score=0.0)  # fmt: skip
+    weighted = Scoring(sharpness=1, brightness=1, motion=1, face_penalty=2, exposure=1)
+    assert candidate.total(weighted) == 0.75
+
+
+def test_measure_refuses_luma_that_does_not_match_the_frames() -> None:
+    frame = np.full((4, 6), 100, np.uint8)
+    with pytest.raises(AnalysisError, match="luma planes do not match"):
+        measure([frame, frame], fps=2, luma=[frame])
+    with pytest.raises(AnalysisError, match="luma planes do not match"):
+        measure([frame], fps=2, luma=[frame, frame])
+    with pytest.raises(AnalysisError, match="luma planes do not match"):
+        measure([frame], fps=2, luma=[np.zeros((2, 2), np.uint8)])
+    found = measure([frame], fps=2, luma=[np.full((4, 6), 16, np.uint8)],
+                    levels=analysis.Levels.of("tv"))  # fmt: skip
+    assert found.exposure == [(1.0, 0.0)] and found.samples[0][2] == 0  # all crushed black
+
+
+def test_measures_need_one_exposure_entry_per_sample() -> None:
+    with pytest.raises(ValueError, match="exposure must have one entry per sample"):
+        measures([(0.0, 1, 0.5, 0, 0)], exposure=[])
+
+
+def test_the_cache_key_follows_the_exposure_margins(tmp_path: Path) -> None:
+    proxy = tmp_path / "p.mp4"
+    proxy.write_bytes(b"x")
+    clip = clip_record(proxy)
+    base = analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS)
+    wider = Exposure(shadow_margin=8.0)
+    assert analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS, None, wider) != base
+    looser = Exposure(exclude_blown=0.05)  # scoring only: the raw measures stay valid
+    assert analysis.cache_key(clip, proxy, ANALYSIS, WHOLE, TOOLS, None, looser) == base
+
+
+def test_an_unreadable_colour_range_is_reported(tmp_path: Path) -> None:
+    with pytest.raises(AnalysisError, match="cannot read the colour range"):
+        analysis.color_range(tmp_path / "p.mp4", fake_tools())
+
+
+def test_luma_frames_are_gray_planes() -> None:
+    script = "import sys; sys.stdout.buffer.write(bytes(range(8)) * 2)"
+    frames = list(analysis.sampled_frames(Path("p.mp4"), 2, (0, 0, 4, 2), scripted(script),
+                                          luma=True))  # fmt: skip
+    assert len(frames) == 2 and frames[0].shape == (2, 4) and frames[0][1, 3] == 7
