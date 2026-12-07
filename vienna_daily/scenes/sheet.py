@@ -33,7 +33,8 @@ from vienna_daily.scenes.analysis import AnalysisError, Tools
 TILE_W = 480
 IMAGE_H = 270  # 16:9 at TILE_W; other shapes are fitted inside
 LINE_H = 18
-LABEL_LINES = 4
+LABEL_LINES = 5
+NOTE_LINES = 2  # the clip's notes, wrapped; longer notes end in '...'
 COLUMNS = 4
 CENTRED = 0.02
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -116,6 +117,30 @@ def _rect(image: np.ndarray, box: tuple[int, int, int, int], scale: float, dx: i
     cv2.rectangle(image, top_left, bottom_right, colour, thickness)
 
 
+def wrap(text: str, width: int, lines: int = NOTE_LINES) -> list[str]:
+    """`text` in at most `lines` lines no wider than `width` pixels (word wrap); what does
+    not fit ends the last line with '...'."""
+
+    def fits(line: str) -> bool:
+        return cv2.getTextSize(line, FONT, 0.42, 1)[0][0] <= width
+
+    out: list[str] = []
+    cut = False
+    for word in text.split():
+        if out and fits(f"{out[-1]} {word}"):
+            out[-1] = f"{out[-1]} {word}"
+        elif len(out) < lines:
+            out.append(word)
+        else:
+            cut = True
+            break
+    if out and (cut or not fits(out[-1])):
+        while out[-1] and not fits(out[-1] + "..."):
+            out[-1] = out[-1][:-1]
+        out[-1] += "..."
+    return out
+
+
 def _text(image: np.ndarray, row: int, parts: Sequence[tuple[str, tuple[int, int, int]]]) -> None:
     x = 6
     for text, colour in parts:
@@ -164,8 +189,8 @@ def tile(shot: Shot, clip: PlanClip, frame: np.ndarray, profiles: Sequence[str],
         flags.append((clip.time_of_day.upper(), WHITE))
     flags.append(("+".join(profiles), GREY))
     _text(canvas, row + 2 * LINE_H, flags)
-    if clip.notes:
-        _text(canvas, row + 3 * LINE_H, [("; ".join(clip.notes)[:70], YELLOW)])
+    for n, line in enumerate(wrap("; ".join(clip.notes), TILE_W - 12)):
+        _text(canvas, row + (3 + n) * LINE_H, [(line, YELLOW)])
     return canvas
 
 

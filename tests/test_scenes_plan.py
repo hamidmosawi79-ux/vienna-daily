@@ -362,7 +362,7 @@ def test_overexposed_candidates_are_never_used_and_noted() -> None:
     assert all(not shot.clip.endswith("0010.MP4") for shot in plan.shots)
     notes = {c.path: c.notes for c in plan.clips}
     glare = next(n for p, n in notes.items() if p.endswith("0010.MP4"))
-    assert any(n.startswith("exposure: ") and "candidates excluded" in n for n in glare)
+    assert any(n.startswith("exposure: ") and n.endswith(" excluded") for n in glare)
     assert plan_module.NO_SHOTS in glare
 
 

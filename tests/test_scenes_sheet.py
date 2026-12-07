@@ -237,3 +237,14 @@ def test_plans_without_a_profile_are_errors_not_tracebacks() -> None:
     )
     with pytest.raises(AnalysisError, match="no horizontal shots to show"):
         contact_sheet(no_wide, grey)
+
+
+def test_notes_wrap_and_end_in_dots_when_too_long() -> None:
+    from vienna_daily.scenes.sheet import wrap
+
+    short = wrap("no usable-area rule; exposure: 198 of 550 excluded", 468)
+    assert short == ["no usable-area rule; exposure: 198 of 550 excluded"]
+    lines = wrap(" ".join(["word"] * 40), 120)
+    assert len(lines) == 2 and lines[-1].endswith("...")
+    assert wrap("", 100) == []
+    assert wrap("x" * 80, 60, lines=1)[0].endswith("...")  # one long word
