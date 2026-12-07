@@ -17,6 +17,16 @@ scoring:                   # weights of the parts of a shot's total score
   brightness: 1.0
   motion: 1.0
   face_penalty: 2.0
+  exposure: 2.0            # strong: crushed shadows / blown highlights (see exposure)
+
+exposure:                  # on the proxy's RAW luma (Y plane); no exposure is ever corrected
+  # crushed: at or below black + shadow_margin; blown: at or above white - highlight_margin.
+  # Margins in 8-bit LIMITED-range codes (black 16, white 235; scaled for a full-range proxy).
+  shadow_margin: 4.0
+  highlight_margin: 4.0
+  penalty_from: 0.005      # the score falls once either share passes 0.5 % ...
+  exclude_blown: 0.02      # ... to 0 at these shares; a shot ABOVE either is not used
+  exclude_crushed: 0.05
 
 faces:                     # YuNet (assets/models), on the usable area of sampled frames
   min_confidence: 0.6
