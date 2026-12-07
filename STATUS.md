@@ -308,5 +308,7 @@ their own git worktree and log the commit SHA.
   are TV range; penalty + exclude, no correction), #36 day/night per clip + ShotPlan v2,
   #37 score spread (day footage 10th/50th/90th pct 0.30/0.60/0.90) + center_bias 1.0, #38
   per-clip cap 25 % + per-clip counts. No real plan until the lead approves the new dry-run
-  sheet. Wiper/occlusion check: skipped for now (no car footage in E:\used); add it when
-  dashcam footage comes back.
+  sheet. Occlusion check: none for now (decided 2026-12-07); the lead's review of the
+  sheet is the check. Known: the car's right A-pillar shows on the 20261130 clips (e.g. s016,
+  0001 ~253-261 s), and wipers will show on rainy days. Usable area: largest measured band per
+  session, rounded up (20261130 0.22, 20261201 0.28).

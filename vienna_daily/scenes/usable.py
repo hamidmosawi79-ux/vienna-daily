@@ -9,8 +9,10 @@ horizontal edge in the lower half is taken; the dashboard's highest point is the
 percentile of those rows (a few columns may catch something else). Band = the rows below it,
 as a share of the height, plus MARGIN.
 
-A clip that stood still keeps sharp scene edges in its mean, and those can only make the band
-look TALLER: per session (several clips of one mount) take the SMALLEST band (`session`).
+A clip that stood still keeps sharp scene edges in its mean (a parked clip read 0.458 for a
+dashboard of about 0.27), so measure only clips that were driving. Per session (several clips
+of one mount) take the LARGEST band, rounded up to the next 0.01 (`session`): no sliver of
+dashboard may show.
 The result is the `bottom` of a usable_area rule in config/scenes.yaml. A measuring tool only:
 it prints, it never changes the config.
 """
@@ -18,6 +20,7 @@ it prints, it never changes the config.
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -61,10 +64,10 @@ def bottom_band(mean: np.ndarray) -> float:
 
 
 def session(bands: Sequence[float]) -> float:
-    """One mount, several clips: the smallest band (see the module docstring)."""
+    """One mount, several clips: the largest band, rounded up to 0.01 (module docstring)."""
     if not bands:
         raise ValueError("no bands")
-    return float(min(bands))
+    return math.ceil(round(max(bands) * 100, 6)) / 100
 
 
 def measure_proxy(proxy: Path, fps: float, tools: Tools) -> float:
@@ -76,7 +79,9 @@ def measure_proxy(proxy: Path, fps: float, tools: Tools) -> float:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m vienna_daily.scenes.usable")
-    parser.add_argument("proxies", nargs="+", type=Path, help="proxies of ONE session")
+    parser.add_argument(
+        "proxies", nargs="+", type=Path, help="proxies of ONE session, driving clips only"
+    )
     parser.add_argument("--fps", type=float, default=0.2, help="frames per second sampled")
     args = parser.parse_args(argv)
     tools = Tools.find()
@@ -92,7 +97,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not bands:
         print("AnalysisError: no proxy could be measured", file=sys.stderr)
         return 1
-    print(f"session: bottom {session(bands):.3f} (the smallest)")
+    print(f"session: bottom {session(bands):.2f} (the largest, rounded up)")
     return 0
 
 

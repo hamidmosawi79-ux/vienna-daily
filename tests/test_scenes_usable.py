@@ -31,7 +31,7 @@ def test_the_band_is_found_with_its_margin() -> None:
     assert band == pytest.approx(0.22 + usable.MARGIN, abs=0.011)  # rows 78..99 of 100
 
 
-def test_a_still_scene_can_only_make_the_band_taller_and_the_session_takes_the_smallest() -> None:
+def test_a_still_scene_reads_taller_and_the_session_takes_the_largest_rounded_up() -> None:
     still = drive(78)
     for frame in still:
         frame[40:42] = 250  # a sharp static scene edge higher up (a parked car's view)
@@ -39,7 +39,8 @@ def test_a_still_scene_can_only_make_the_band_taller_and_the_session_takes_the_s
     parked = usable.bottom_band(usable.mean_frame(still))
     moving = usable.bottom_band(usable.mean_frame(drive(78)))
     assert parked >= moving
-    assert usable.session([parked, moving]) == moving
+    assert usable.session([0.21, 0.214, 0.216]) == 0.22
+    assert usable.session([0.27]) == 0.27
     with pytest.raises(ValueError, match="no bands"):
         usable.session([])
 
