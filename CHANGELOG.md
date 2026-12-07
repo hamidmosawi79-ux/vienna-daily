@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 7c video chain (`render/chain.py`): per shot the source is read once at 29.97 fps in
+  its output windows, pixelated first (detection every 2nd frame, areas held between), then
+  cut, scaled and encoded per profile (h264_qsv, else libx264) and joined by stream copy;
+  sections of 6 shots with a 0.5 s dip to black between them (`video:` in render.yaml).
+  HDR sources are refused (no tone mapping yet).
 - Stage 6: supersede an approved shot plan (`scenes --date D --supersede PLAN --reason ...`):
   the new plan is a draft with a create-only ShotPlanSupersede record; the old plan stops
   counting only when the new one is approved, and stays readable and unchanged. Render

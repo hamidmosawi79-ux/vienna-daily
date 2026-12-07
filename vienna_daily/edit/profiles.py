@@ -51,7 +51,8 @@ def parse_render_profiles(
     data: Mapping[str, Any], where: str = "render.yaml"
 ) -> Mapping[str, RenderProfile]:
     data = upgrade("render", data, RenderProfileError, where)
-    check_keys(data, ("profiles",), "", RenderProfileError, "render.yaml")
+    # video: the chain's settings (render/chain.py VideoSettings, read there)
+    check_keys(data, ("profiles", "video"), "", RenderProfileError, "render.yaml")
     raw = data.get("profiles")
     if not isinstance(raw, Mapping) or not raw:
         raise RenderProfileError(f"{where}: 'profiles' must map profile names to settings")

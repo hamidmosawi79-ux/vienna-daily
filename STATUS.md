@@ -349,6 +349,13 @@ their own git worktree and log the commit SHA.
   PLAN --reason TEXT` writes the replacement as a draft plus a create-only record; the
   old plan counts until the new one is approved through `--approve`.
 
+- Stage 7c video chain (`render/chain.py`): source -> privacy (pixelate first) -> window ->
+  scale -> per-profile H.264 segment -> join; sections and fades from `video:` in
+  config/render.yaml. Tested end to end on synthetic frames (libx264 in CI; h264_qsv checked
+  locally). HDR sources are refused.
+
 ## Next
-- Stage 7c-7f: video chain, overlay, QA/CLI/manifest, first render (v0.4.0).
+- Stage 7d-7f: overlay, audio/QA/CLI/manifest, first render (v0.4.0). 7e: the output gate
+  (edit/profiles.py check_file) reads x264's rate-control settings, which an h264_qsv file
+  does not carry: QA must check QSV output another way (or render with libx264).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
