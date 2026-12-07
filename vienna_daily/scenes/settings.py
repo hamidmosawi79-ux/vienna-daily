@@ -47,6 +47,7 @@ class Scoring(_Strict):
     motion: float = Field(ge=0, le=10)
     face_penalty: float = Field(ge=0, le=10)
     exposure: float = Field(default=0.0, ge=0, le=10)  # weight of the exposure part score
+    sun_penalty: float = Field(default=0.0, ge=0, le=10)  # x the share of samples with the sun
     # (raw weighted mean, total) anchors of a monotone piecewise-linear map (analysis.py);
     # empty: the total is the raw weighted mean
     calibration: list[list[float]] = Field(default_factory=list, max_length=10)
@@ -82,6 +83,12 @@ class Exposure(_Strict):
         if self.penalty_from >= min(self.exclude_blown, self.exclude_crushed):
             raise ValueError("penalty_from must be below exclude_blown and exclude_crushed")
         return self
+
+
+class Sun(_Strict):
+    """The sun (or a strong light) in frame (scenes/analysis.py sun_in_frame)."""
+
+    exclude_share: float = Field(default=0.25, ge=0, le=1)  # above: the shot is not used
 
 
 class Daylight(_Strict):
@@ -144,6 +151,7 @@ class ScenesSettings(_Strict):
     scoring: Scoring
     exposure: Exposure = Field(default_factory=Exposure)
     daylight: Daylight = Field(default_factory=Daylight)
+    sun: Sun = Field(default_factory=Sun)
     faces: Faces
     variety: Variety
     crop: Crop

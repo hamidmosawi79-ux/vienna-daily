@@ -108,6 +108,9 @@ def test_the_summary_without_flags() -> None:
     assert "  face close-ups (penalised): 1" in lines
     assert not any(line.startswith("  9:16 upscaled") for line in lines)  # 4K, no dashboard
     assert "  time of day: day only (clips: 5 day)" in lines
+    assert "Shots (id clip in-out total):" in lines
+    first = plain.shots[0]
+    assert any(line.startswith(f"  {first.id} {Path(first.clip).name} ") for line in lines)
     per_clip = next(line for line in lines if line.startswith("  long_16x9 per clip: "))
     assert per_clip.count(".MP4 ") == 5  # 30 shots, at most 7 (25 %) from each clip
     old = plain.model_copy(update={"time_of_day": None})

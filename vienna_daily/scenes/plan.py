@@ -65,6 +65,7 @@ ONLY_16X9 = "16:9 only: 9:16 would need more than {limit}x upscaling"
 NO_SHOTS = "no usable shots"
 OTHER_TIME = "{tag} clip: not used in a {plan} plan"
 EXPOSURE_NOTE = "exposure: {n} of {of} excluded"
+SUN_NOTE = "sun: {n} of {of} excluded"
 
 Span = tuple[float, float]
 
@@ -264,8 +265,11 @@ def build_plan(
         exposed = sum(c.overexposed for c in found)
         if exposed:
             notes[clip.path].append(EXPOSURE_NOTE.format(n=exposed, of=len(found)))
+        sunny = sum(c.sun_share > settings.sun.exclude_share for c in found if not c.overexposed)
+        if sunny:
+            notes[clip.path].append(SUN_NOTE.format(n=sunny, of=len(found)))
         for candidate in found:
-            if candidate.overexposed:
+            if candidate.overexposed or candidate.sun_share > settings.sun.exclude_share:
                 continue
             framing = frame(
                 candidate,

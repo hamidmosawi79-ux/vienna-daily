@@ -571,3 +571,51 @@ def test_calibration_spreads_the_total_without_reordering() -> None:
                           motion_score=0.0, audio_lufs=None)  # fmt: skip
     scoring = Scoring(sharpness=1, brightness=1, motion=1, face_penalty=2, calibration=anchors)
     assert candidate.total(scoring) == round(analysis.calibrated(0.5, anchors), 4)
+
+
+# ------------------------------------------------------------------------------------ sun
+
+
+def sky(sun_at: tuple[int, int] | None = None, level: int = 180) -> np.ndarray:
+    """A 960x420 limited-range frame: sky at `level`, a dark street below, and optionally a
+    saturated sun disk (r 12) with a halo fading over about 100 px."""
+    frame = np.full((420, 960), level, np.float32)
+    frame[260:] = 60
+    if sun_at is not None:
+        yy, xx = np.mgrid[0:420, 0:960]
+        d = np.hypot(yy - sun_at[0], xx - sun_at[1])
+        halo = 235 - (235 - level) * np.clip((d - 12) / 100, 0, 1)
+        frame = np.maximum(frame, np.where(d < 12, 235, halo))
+    return frame.astype(np.uint8)
+
+
+def test_the_sun_with_a_halo_is_found_and_bright_sky_is_not() -> None:
+    tv = analysis.Levels.of("tv")
+    assert analysis.sun_in_frame(sky((120, 500)), tv)
+    assert not analysis.sun_in_frame(sky(), tv)  # no peak above 0.9
+    assert not analysis.sun_in_frame(sky(level=230), tv)  # bright flat sky: no fall-off
+    edge = sky()
+    edge[:, 600:] = 235  # a white facade: bright, but its ring is dark on one side
+    assert not analysis.sun_in_frame(edge, tv)
+    assert not analysis.sun_in_frame(sky((5, 500)), tv)  # at the very edge: not counted
+    tiny = np.full((20, 30), 235, np.uint8)  # a tiny frame: rings fall outside, no warning
+    assert not analysis.sun_in_frame(tiny, tv)
+
+
+def test_measure_flags_the_sun_per_sample() -> None:
+    planes = [sky((120, 500)), sky()]
+    frames = [p.copy() for p in planes]
+    found = measure(frames, fps=2, luma=planes, levels=analysis.Levels.of("tv"))
+    assert found.sun == [1, 0]
+
+
+def test_candidates_carry_the_sun_share_and_it_counts_against_the_total() -> None:
+    samples = [(t / 2, 400.0, 0.45, 0.0, 0.03) for t in range(12)]
+    suns = [1 if i < 6 else 0 for i in range(12)]
+    (only,) = candidates(measures(samples, duration=6.0, sun=suns), ANALYSIS)
+    assert only.sun_share == 0.5
+    weights = Scoring(sharpness=1, brightness=1, motion=1, face_penalty=2, sun_penalty=2)
+    clean = only.__class__(**{**only.__dict__, "sun_share": 0.0})
+    assert only.total(weights) == pytest.approx(clean.total(weights) - 2 * 0.5 / 3, abs=1e-4)
+    with pytest.raises(ValueError, match="sun must have one entry per sample"):
+        measures([(0.0, 1, 0.5, 0, 0)], sun=[])
