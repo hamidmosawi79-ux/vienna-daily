@@ -538,6 +538,8 @@ def _with_supersedes(folder: Path, plans: list[StoredPlan]) -> list[StoredPlan]:
             or record.plan_sha256 != old.sha256
             or record.by_sha256 != new.sha256
             or not record.date == old.plan.date == new.plan.date
+            or not old.was_approved
+            or new.path.name <= old.path.name  # the replacement is a later number
         ):
             raise PlanError(f"{path.name} does not belong to the plans as they are now")
         records.setdefault(record.plan, []).append(record)
@@ -674,7 +676,16 @@ def next_plan_path(
         )
     for item in same:
         if item.decision is None:
-            raise PlanError(f"{item.path.name} is not decided yet: approve or reject it first")
+            hint = (
+                " (a replacement without its supersede record: reject it, then run"
+                " --supersede again)"
+                if any(s.approved for s in same)
+                and not any(item.path.name in s.replaced_by for s in same)
+                else ""
+            )
+            raise PlanError(
+                f"{item.path.name} is not decided yet: approve or reject it first{hint}"
+            )
         if item.approved and item is not replaced:
             raise PlanError(f"{item.path.name} is already approved for {date.isoformat()}")
     numbers = [int(m.group(2)) for s in same if (m := PLAN_FILE.match(s.path.name))]

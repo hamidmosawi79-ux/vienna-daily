@@ -323,3 +323,18 @@ def test_measure_needs_an_approved_plan_with_the_frames(tmp_path: Path) -> None:
     frames = Frames(frames=(frame.model_copy(update={"shot": "s999"}),))
     with pytest.raises(CheckSetError, match="no APPROVED shot plan holds"):
         checkset.check_plan(tmp_path, frames)
+
+
+def test_the_check_plan_is_the_one_whose_shot_holds_the_frame_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, frame = a_clip(tmp_path)
+    frames = Frames(frames=(frame.model_copy(update={"shot": "s001", "time": 5.0}),))
+
+    def plan_with(start: float) -> Any:
+        shot = SimpleNamespace(id="s001", clip=frame.clip, start=start, end=start + 6)
+        return SimpleNamespace(plan=SimpleNamespace(shots=[shot]), was_approved=True)
+
+    old, newer = plan_with(2.0), plan_with(100.0)  # the replacement reuses the id s001
+    monkeypatch.setattr(checkset, "stored_plans", lambda folder: [old, newer])
+    assert checkset.check_plan(tmp_path, frames) is old.plan
