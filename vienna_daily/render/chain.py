@@ -1,0 +1,387 @@
+"""Stage 7c: the video chain of an approved shot plan, one video-only MP4 per output profile.
+
+Per shot, in plan order:
+
+1. The SOURCE is read once, at the output rate (29.97 fps), only in the region around the
+   shot's output windows (render/windows.py; the rest of the frame reaches no video).
+2. Privacy first, before anything else touches a frame: detection on every
+   `detection.every_nth_frame` output frame, the areas carried to the frames in between
+   (`blur.hold_frames`, the same rule as masks.hold), then irreversible pixelation
+   (render/masks.py; docs/MODELS.md for the known face limit).
+3. For each profile that uses the shot: its window is cut out and scaled to the profile size
+   (16:9 never upscales; 9:16 at most `crop.max_upscale_9x16`, as planned), the section fade
+   is applied, and the frames are encoded to one segment (the profile's first working encoder:
+   h264_qsv, then libx264).
+
+Each profile's segments are joined by stream copy in the profile's shot order. Sections: every
+`video.shots_per_section` shots (config/render.yaml); hard cuts inside a section, a dip to
+black of `video.fade_seconds` between sections (half out, half in; the length stays the same).
+Audio, text overlay, QA and the manifest follow in Stages 7d/7e.
+
+HDR sources (HLG / PQ) are refused: there is no tone mapping yet (STATUS.md, known items).
+"""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+from collections import deque
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import IO, Any
+
+import cv2
+import numpy as np
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from vienna_daily.contracts import ShotPlan
+from vienna_daily.contracts.render import Encoder, RenderProfile
+from vienna_daily.contracts.scenes import Shot
+from vienna_daily.core.config_schema import read_yaml
+from vienna_daily.edit.profiles import DEFAULT_RENDER
+from vienna_daily.render.detectors import Box, Detectors
+from vienna_daily.render.masks import Rect, output_areas, pixelate
+from vienna_daily.render.privacy_settings import PrivacySettings
+from vienna_daily.render.proof import OUTPUT_FPS, Frames, ProofError
+from vienna_daily.render.windows import Window, region, shot_windows
+from vienna_daily.scenes.analysis import Tools
+
+HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})  # HLG, PQ
+ENCODE_TIMEOUT = 600.0  # seconds for an encoder to finish after its last frame
+
+
+class ChainError(Exception):
+    """The video chain cannot go on (the message says why)."""
+
+
+class VideoSettings(BaseModel):
+    """`video:` in config/render.yaml (optional; these defaults are the lead's decisions)."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    shots_per_section: int = Field(default=6, ge=1, le=100)
+    fade_seconds: float = Field(default=0.5, ge=0, le=2)
+
+
+def load_video_settings(path: Path | str | None = None) -> VideoSettings:
+    path = Path(path) if path else DEFAULT_RENDER
+    data = read_yaml(path, "Render", ChainError)
+    try:
+        return VideoSettings.model_validate(data.get("video") or {})
+    except ValidationError as exc:
+        raise ChainError(f"{path.name}: video: {exc}") from None
+
+
+# ---------------------------------------------------------------------------------- fades
+
+
+def section_fades(count: int, v: VideoSettings) -> list[tuple[bool, bool]]:
+    """(fade in, fade out) of each of `count` shots in a profile's order: only at the borders
+    between sections, never at the very start or end."""
+    n = v.shots_per_section
+    return [(i > 0 and i % n == 0, i < count - 1 and (i + 1) % n == 0) for i in range(count)]
+
+
+def gain(i: int, total: int, fade: tuple[bool, bool], ramp: int) -> float:
+    """The brightness of frame `i` of `total` (0..1): a ramp of `ramp` frames at a faded end."""
+    if ramp <= 0:
+        return 1.0
+    value = 1.0
+    if fade[0]:
+        value = min(value, (i + 1) / (ramp + 1))
+    if fade[1]:
+        value = min(value, (total - i) / (ramp + 1))
+    return value
+
+
+# -------------------------------------------------------------------------------- privacy
+
+
+def held(
+    frames: Iterator[np.ndarray[Any, Any]],
+    detect: Callable[[np.ndarray[Any, Any]], list[Rect]],
+    every: int,
+    reach: int,
+) -> Iterator[tuple[np.ndarray[Any, Any], list[Rect]]]:
+    """Each frame with the areas of every detected frame within `reach` of it (frames 0,
+    every, 2 * every ... are detected), streamed: at most `reach` frames are held back."""
+    waiting: deque[tuple[int, np.ndarray[Any, Any]]] = deque()
+    found: dict[int, list[Rect]] = {}
+
+    def ready(j: int) -> tuple[np.ndarray[Any, Any], list[Rect]]:
+        near = [found[k] for k in range(j - reach, j + reach + 1) if k in found]
+        if not near:
+            raise ChainError(f"frame {j} has no detected frame within {reach} frames")
+        for k in [k for k in found if k < j - reach]:
+            del found[k]
+        return waiting.popleft()[1], [r for areas in near for r in areas]
+
+    for i, image in enumerate(frames):
+        if i % every == 0:
+            found[i] = detect(image)
+        waiting.append((i, image))
+        while waiting and waiting[0][0] + reach <= i:
+            yield ready(waiting[0][0])
+    while waiting:
+        yield ready(waiting[0][0])
+
+
+@dataclass
+class ShotStats:
+    shot: str
+    frames: int = 0
+    detected: int = 0
+    found: dict[str, int] = field(default_factory=dict)  # boxes per kind, detected frames
+
+
+def privacy_frames(
+    shot: Shot,
+    windows: Sequence[Window],
+    frames: Frames,
+    detectors: Detectors,
+    s: PrivacySettings,
+    size: tuple[int, int],
+    stats: ShotStats,
+) -> Iterator[np.ndarray[Any, Any]]:
+    """The shot's region frames, pixelated, at the output rate."""
+    box = region(windows)
+    if box is None:
+        raise ChainError(f"shot {shot.id} has no output window")
+    x0, y0 = box[0], box[1]
+
+    def detect(image: np.ndarray[Any, Any]) -> list[Rect]:
+        boxes = [Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score)
+                 for b in detectors.detect(image)]  # fmt: skip
+        stats.detected += 1
+        for b in boxes:
+            stats.found[b.kind] = stats.found.get(b.kind, 0) + 1
+        return output_areas(boxes, s, size, windows)
+
+    def images() -> Iterator[np.ndarray[Any, Any]]:
+        try:
+            for _, image in frames(shot, box, OUTPUT_FPS):
+                yield image
+        except ProofError as exc:
+            raise ChainError(str(exc)) from None
+
+    every, reach = s.detection.every_nth_frame, s.blur.hold_frames
+    for image, areas in held(images(), detect, every, reach):
+        own = np.array(image)  # the stream's buffer is read-only
+        pixelate(own, [(a - x0, b - y0, c - x0, d - y0) for a, b, c, d in areas], s)
+        stats.frames += 1
+        yield own
+
+
+def to_output(
+    image: np.ndarray[Any, Any], box: tuple[int, int, int, int], window: Window,
+    size: tuple[int, int],
+) -> np.ndarray[Any, Any]:  # fmt: skip
+    """The window's part of a region frame, scaled to the profile's `size` (w, h)."""
+    x, y = window.x - box[0], window.y - box[1]
+    part = image[y : y + window.h, x : x + window.w]
+    smaller = size[0] <= window.w and size[1] <= window.h
+    return cv2.resize(part, size, interpolation=cv2.INTER_AREA if smaller else cv2.INTER_CUBIC)
+
+
+# -------------------------------------------------------------------------------- encoding
+
+
+def encoder_args(encoder: Encoder, profile: RenderProfile) -> list[str]:
+    """Video-only output options (rate control as the profile says; no audio)."""
+    codec = (
+        ["-c:v", "libx264", "-preset", "medium", "-pix_fmt", profile.pix_fmt]
+        if encoder == "libx264"
+        else ["-c:v", "h264_qsv", "-preset", "medium", "-pix_fmt", "nv12"]
+    )
+    return [
+        *codec,
+        *("-profile:v", profile.video_profile, "-r", profile.fps, "-fps_mode", "cfr"),
+        *("-b:v", profile.video_bitrate, "-maxrate", profile.maxrate, "-bufsize", profile.bufsize),
+        "-an",
+    ]
+
+
+def pick_encoder(tools: Tools, profile: RenderProfile) -> Encoder:
+    """The profile's first encoder that works on this machine (a 2-frame trial encode)."""
+    tried = []
+    for encoder in profile.encoders:
+        command = [tools.ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                   f"color=black:s={profile.width}x{profile.height}:r={profile.fps}",
+                   "-frames:v", "2", *encoder_args(encoder, profile),
+                   "-f", "null", "-"]  # fmt: skip
+        try:
+            done = tools.run(command, capture_output=True, timeout=120, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            tried.append(f"{encoder}: {exc}")
+            continue
+        if done.returncode == 0:
+            return encoder
+        tail = (done.stderr or b"")[-200:].decode("utf-8", "replace").strip()
+        tried.append(f"{encoder}: {tail}")
+    raise ChainError(f"no encoder of {profile.name} works here: " + "; ".join(tried))
+
+
+class Segment:
+    """One shot of one profile: raw BGR frames in, an H.264 MP4 out."""
+
+    def __init__(self, tools: Tools, profile: RenderProfile, encoder: Encoder, path: Path):
+        self.path = path
+        self.size = (profile.width, profile.height)
+        # lives as long as the encoder (closed in finish / abort): no context manager fits
+        self._errors: IO[bytes] = tempfile.TemporaryFile()  # noqa: SIM115
+        self._process = tools.popen(
+            [tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "rawvideo",
+             "-pix_fmt", "bgr24", "-s", f"{profile.width}x{profile.height}",
+             "-r", profile.fps, "-i", "-", *encoder_args(encoder, profile), str(path)],
+            stdin=subprocess.PIPE, stderr=self._errors,
+        )  # fmt: skip
+
+    def write(self, frame: np.ndarray[Any, Any]) -> None:
+        try:
+            self._process.stdin.write(frame.tobytes())
+        except OSError:
+            self.finish()  # reports ffmpeg's own error
+            raise ChainError(f"the encoder of {self.path.name} stopped") from None
+
+    def finish(self) -> None:
+        try:
+            if not self._process.stdin.closed:
+                self._process.stdin.close()
+            code = self._process.wait(timeout=ENCODE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self._process.kill()
+            self._process.wait()
+            code = -1
+        self._errors.seek(0)
+        tail = self._errors.read()[-300:].decode("utf-8", "replace").strip()
+        self._errors.close()
+        if code != 0:
+            raise ChainError(f"encoding {self.path.name} failed (exit {code}): {tail}")
+
+    def abort(self) -> None:
+        if self._process.poll() is None:
+            self._process.kill()
+            self._process.wait()
+        self._errors.close()
+
+
+def join(tools: Tools, segments: Sequence[Path], target: Path) -> None:
+    """The segments one after the other by stream copy (same encoder and settings)."""
+    listing = target.with_suffix(".txt")
+    listing.write_text(
+        "".join(f"file '{p.resolve().as_posix()}'\n" for p in segments), encoding="utf-8"
+    )
+    done = tools.run(
+        [tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0",
+         "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(target)],
+        capture_output=True, timeout=ENCODE_TIMEOUT, check=False,
+    )  # fmt: skip
+    if done.returncode != 0:
+        tail = (done.stderr or b"")[-300:].decode("utf-8", "replace").strip()
+        raise ChainError(f"joining the segments into {target.name} failed: {tail}")
+
+
+# ----------------------------------------------------------------------------------- chain
+
+
+def check_sdr(plan: ShotPlan) -> None:
+    used = {s.clip for s in plan.shots}
+    for clip in plan.clips:
+        if clip.path in used and clip.info.color_transfer in HDR_TRANSFERS:
+            raise ChainError(
+                f"{Path(clip.path).name} is HDR ({clip.info.color_transfer}): no tone mapping "
+                "yet, the source cannot be rendered"
+            )
+
+
+@dataclass(frozen=True)
+class ProfileVideo:
+    profile: str
+    encoder: Encoder
+    path: Path  # video only
+    frames: int
+
+
+@dataclass(frozen=True)
+class ChainResult:
+    videos: dict[str, ProfileVideo]
+    shots: list[ShotStats]
+
+
+def render_videos(
+    plan: ShotPlan,
+    profiles: Mapping[str, RenderProfile],
+    frames: Frames,
+    detectors: Detectors,
+    s: PrivacySettings,
+    v: VideoSettings,
+    tools: Tools,
+    work: Path,
+    encoders: Mapping[str, Encoder] | None = None,
+) -> ChainResult:
+    """Every profile of `plan` as one video-only MP4 in `work` (see the module docstring)."""
+    check_sdr(plan)
+    missing = sorted(set(plan.profiles) - set(profiles))
+    if missing:
+        raise ChainError(f"the plan uses profiles not in render.yaml: {', '.join(missing)}")
+    chosen = dict(encoders or {})
+    for name in plan.profiles:
+        chosen.setdefault(name, pick_encoder(tools, profiles[name]))
+    work.mkdir(parents=True, exist_ok=True)
+    sizes = {c.path: (c.upright_width, c.upright_height) for c in plan.clips}
+    place: dict[str, dict[str, tuple[int, tuple[bool, bool]]]] = {}  # shot -> profile -> ...
+    for name, pick in plan.profiles.items():
+        for i, (sid, fade) in enumerate(zip(pick.shots, section_fades(len(pick.shots), v),
+                                            strict=True)):  # fmt: skip
+            place.setdefault(sid, {})[name] = (i, fade)
+    ramp = round(v.fade_seconds / 2 * OUTPUT_FPS)
+    segments: dict[str, list[Path | None]] = {n: [None] * len(p.shots)
+                                              for n, p in plan.profiles.items()}  # fmt: skip
+    counted = dict.fromkeys(plan.profiles, 0)
+    stats: list[ShotStats] = []
+    for shot in plan.shots:
+        uses = place.get(shot.id, {})
+        if not uses:
+            continue
+        windows = shot_windows(plan, shot.id)
+        kind = {name: "9:16" if plan.profiles[name].vertical else "16:9" for name in uses}
+        window = {name: next(w for w in windows if w.profile == kind[name]) for name in uses}
+        box = region(windows)
+        assert box is not None  # shot_windows gives a window for every profile in use
+        total = round((shot.end - shot.start) * OUTPUT_FPS)
+        stat = ShotStats(shot.id)
+        writers = {name: Segment(tools, profiles[name], chosen[name],
+                                 work / f"{name}-{shot.id}.mp4") for name in uses}  # fmt: skip
+        try:
+            for i, image in enumerate(privacy_frames(shot, windows, frames, detectors, s,
+                                                     sizes[shot.clip], stat)):  # fmt: skip
+                for name, writer in writers.items():
+                    out = to_output(image, box, window[name], writer.size)
+                    g = gain(i, total, uses[name][1], ramp)
+                    if g < 1.0:
+                        out = cv2.convertScaleAbs(out, alpha=g)
+                    writer.write(out)
+            if stat.frames < 0.9 * total - 1:  # a shot only partly read is never rendered
+                raise ChainError(f"shot {shot.id}: only {stat.frames} of about {total} frames "
+                                 f"were read from {shot.clip}")  # fmt: skip
+            for name, writer in writers.items():
+                writer.finish()
+                segments[name][uses[name][0]] = writer.path
+                counted[name] += stat.frames
+        except BaseException:
+            for writer in writers.values():
+                writer.abort()
+            raise
+        stats.append(stat)
+        print(f"{shot.id}: {stat.frames} frames, {stat.detected} detected, "
+              f"{', '.join(sorted(uses))}", flush=True)  # fmt: skip
+    videos = {}
+    for name, parts in segments.items():
+        done = [p for p in parts if p is not None]
+        if len(done) != len(parts):
+            raise ChainError(f"{name}: a shot of its order is not in the plan's shots")
+        target = work / f"{name}-video.mp4"
+        join(tools, done, target)
+        videos[name] = ProfileVideo(name, chosen[name], target, counted[name])
+    return ChainResult(videos, stats)
