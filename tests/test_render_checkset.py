@@ -240,6 +240,7 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     assert result["all"]["plate"]["recall"] == 1.0 and result["misses"] == []
     assert result["plan"]["gated"] and not result["plan_without"]["gated"]
     assert result["plan_without"]["without"] == ["f001"]
+    assert 0 < result["plan"]["pixelated"]["mean"] <= result["plan"]["pixelated"]["max"] < 1
     assert checkset.main(["measure", "--also-without", "f999"]) == 1
     assert "not in the check set: ['f999']" in capsys.readouterr().err
     assert result["labelled"] == "blind" and result["min_cover"] == 0.95
@@ -276,3 +277,8 @@ def test_groups_split_plan_and_extra_frames() -> None:
     assert found == {"all": {"f001", "f002", "f003"}, "plan": {"f001", "f002"}, "extra": {"f003"}}
     assert checkset.groups(frames, ["f002"])["plan_without"] == {"f001"}
     assert checkset.GATED == ("all", "plan")
+
+
+def test_pixelated_share_counts_overlaps_once() -> None:
+    assert checkset.pixelated_share([(0, 0, 5, 10), (0, 0, 5, 10), (5, 0, 10, 5)], (10, 10)) == 0.75
+    assert checkset.pixelated_share([], (10, 10)) == 0.0

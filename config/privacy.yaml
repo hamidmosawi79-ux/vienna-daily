@@ -18,15 +18,19 @@ need:                         # smaller than this cannot be recognised in either
   min_plate_height_px: 12     # plate height (~10 px in the 9:16 output, the larger scale)
 
 fallback:
-  person_min_height_px: 120   # people this tall or taller get their head area pixelated too
+  margin: 0.7                 # the fallbacks below trigger at this share of the readable size
+                              # (need), so borderline faces/plates are covered when missed
+  person_face_ratio: 0.085    # expected face width / person box height: a person's head area
+                              # is pixelated when ratio * height >= margin * min_face_px
   head_share: 0.22            # top share of a person box treated as the head area
-  vehicle_plate_ratio: 0.07   # expected plate height / vehicle box height
+  vehicle_plate_ratio: 0.07   # expected plate height / vehicle box height: the plate zone is
+                              # pixelated when ratio * height >= margin * min_plate_height_px
   plate_zone: [0.05, 0.35, 0.95, 1.0]  # x0 y0 x1 y1 (shares of a vehicle box) that may hold a
                                        # plate: pixelated when no plate was found on the vehicle
 
 blur:
-  dilate: 0.25                # each box grows by this share of its size on every side ...
-  min_pad_px: 8               # ... and by at least this many pixels
+  dilate: 0.4                 # each box grows by this share of its size on every side ...
+  min_pad_px: 12              # ... and by at least this many pixels
   hold_frames: 3              # a box also covers this many frames before and after (0.1 s)
   blocks_across: 4            # pixelation: at most this many blocks across the short side
   min_block_px: 16

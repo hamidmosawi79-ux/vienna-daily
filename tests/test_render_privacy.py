@@ -215,7 +215,8 @@ def test_faces_and_plates_are_grown_and_clipped() -> None:
     face = Box("face", 100, 100, 40, 40, 0.9)
     edge = Box("plate", 3830, 2150, 20, 10, 0.9)
     a, b = frame_areas([face, edge], S, SIZE)
-    assert a == (90, 90, 150, 150)  # 0.25 x 40 = 10 px each side
+    pad = S.blur.dilate * 40  # the margin on every side
+    assert a == (int(100 - pad), int(100 - pad), int(140 + pad), int(140 + pad))
     assert b[2:] == SIZE  # clipped to the frame
 
 
@@ -223,7 +224,19 @@ def test_people_get_their_head_area_only_when_tall_enough() -> None:
     tall = Box("person", 0, 0, 100, 400, 0.9)
     short = Box("person", 500, 0, 30, 60, 0.9)
     (head,) = frame_areas([tall, short], S, SIZE)
-    assert head[3] == pytest.approx(400 * S.fallback.head_share + 0.25 * 88, abs=2)
+    top = 400 * S.fallback.head_share
+    assert head[3] == pytest.approx(top + S.blur.dilate * top, abs=2)
+
+
+def test_fallbacks_trigger_below_the_readable_size() -> None:
+    f, need = S.fallback, S.need
+    person = need.min_face_px * f.margin / f.person_face_ratio  # the smallest that triggers
+    vehicle = need.min_plate_height_px * f.margin / f.vehicle_plate_ratio
+    assert f.margin < 1  # a safety margin: below the readable size, never above
+    assert len(frame_areas([Box("person", 0, 0, 50, person + 1, 0.9)], S, SIZE)) == 1
+    assert frame_areas([Box("person", 0, 0, 50, person - 1, 0.9)], S, SIZE) == []
+    assert len(frame_areas([Box("vehicle", 0, 0, 200, vehicle + 1, 0.9)], S, SIZE)) == 1
+    assert frame_areas([Box("vehicle", 0, 0, 200, vehicle - 1, 0.9)], S, SIZE) == []
 
 
 def test_a_vehicle_gets_its_plate_zone_unless_a_plate_was_found_there() -> None:

@@ -1,7 +1,8 @@
 """From detections to the areas that are pixelated (Stage 7b), and the pixelation itself.
 
 Per frame: every face and every plate found; the head area of every person tall enough for a
-face to be recognisable (a face seen from the side or behind is not found by YuNet); and the
+face to be nearly recognisable (`fallback.margin` of the readable size; a face seen from
+the side or behind is not found by YuNet); and the
 plate zone of every vehicle whose plate could be readable, unless a plate was found inside that
 zone (LPD-YuNet misses many Austrian plates, so the vehicle is the fallback). Every area grows
 by a margin and is held for a few frames before and after (movement between detections).
@@ -56,15 +57,16 @@ def _inside(box: Box, area: tuple[float, float, float, float]) -> bool:
 def frame_areas(boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int]) -> list[Rect]:
     """The areas to pixelate in one frame (width, height = size), grown by the margin."""
     plates = [b for b in boxes if b.kind == "plate"]
+    f, need = s.fallback, s.need
     raw: list[tuple[float, float, float, float]] = []
     for b in boxes:
         if b.kind in ("face", "plate"):
             raw.append((b.x, b.y, b.w, b.h))
-        elif b.kind == "person" and b.h >= s.fallback.person_min_height_px:
-            raw.append((b.x, b.y, b.w, b.h * s.fallback.head_share))
+        elif b.kind == "person" and b.h * f.person_face_ratio >= f.margin * need.min_face_px:
+            raw.append((b.x, b.y, b.w, b.h * f.head_share))
         elif (
             b.kind == "vehicle"
-            and b.h * s.fallback.vehicle_plate_ratio >= s.need.min_plate_height_px
+            and b.h * f.vehicle_plate_ratio >= f.margin * need.min_plate_height_px
         ):
             zone = plate_zone(b, s)
             if not any(_inside(p, zone) for p in plates):

@@ -45,7 +45,8 @@ class Need(_Strict):
 
 
 class Fallback(_Strict):
-    person_min_height_px: float = Field(gt=0)
+    margin: float = Field(gt=0, le=1)
+    person_face_ratio: float = Field(gt=0, le=1)
     head_share: float = Field(gt=0, le=1)
     vehicle_plate_ratio: float = Field(gt=0, le=1)
     plate_zone: tuple[float, float, float, float]

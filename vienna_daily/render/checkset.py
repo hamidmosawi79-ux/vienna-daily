@@ -139,6 +139,15 @@ def recall(outcomes: Sequence[Outcome], kind: str, min_cover: float) -> tuple[in
     return sum(o.hidden(min_cover) for o in mine), len(mine)
 
 
+def pixelated_share(areas: Sequence[Rect], size: tuple[int, int]) -> float:
+    """Share of a frame (width, height = size) inside at least one pixelated area."""
+    width, height = size
+    mask = np.zeros((height, width), bool)
+    for x0, y0, x1, y1 in areas:
+        mask[y0:y1, x0:x1] = True
+    return float(mask.mean())
+
+
 GATED = ("all", "plan")  # the recall gate must pass on every frame AND on the plan's own frames
 
 
@@ -408,10 +417,12 @@ def _measure(
     report_groups = groups(frames, without)
     outcomes, areas = measure(frames, labels, detectors, tools, every, s)
     tiles = []
+    shares: dict[str, float] = {}
     for frame in frames.frames:
         image = cv2.imread(str(folder / "frames" / f"{frame.id}.jpg"))
         if image is None:
             raise CheckSetError(f"{frame.id}.jpg is missing in {folder / 'frames'}")
+        shares[frame.id] = pixelated_share(areas[frame.id], (image.shape[1], image.shape[0]))
         tiles.append(
             tile(frame, image, [o for o in outcomes if o.frame == frame.id], areas[frame.id], s)
         )
@@ -430,7 +441,11 @@ def _measure(
     ok = True
     for name, ids in report_groups.items():
         gated = name in GATED
-        part: dict[str, Any] = {"frames": len(ids), "gated": gated}
+        cost = [shares[i] for i in ids]
+        part: dict[str, Any] = {"frames": len(ids), "gated": gated, "pixelated": {
+            "mean": sum(cost) / len(cost) if cost else math.nan,
+            "max": max(cost, default=math.nan),
+        }}  # fmt: skip
         if name == "plan_without":
             part["without"] = sorted(without)
         for kind in ("face", "plate"):
@@ -445,6 +460,8 @@ def _measure(
             shown = f"{share:.1%}" if total else "n/a"
             print(f"{name} {kind}: {hidden}/{total} hidden = {shown} ({verdict})")
         result[name] = part
+        print(f"{name} pixelated: mean {part['pixelated']['mean']:.1%}, "
+              f"max {part['pixelated']['max']:.1%} of the frame")  # fmt: skip
     result["misses"] = [
         {"frame": o.frame, "kind": o.label.kind, "box": o.label.box, "share": o.share}
         for o in outcomes
