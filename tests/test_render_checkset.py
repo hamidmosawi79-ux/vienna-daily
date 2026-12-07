@@ -241,3 +241,14 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     (cli.folder / "frames" / "f001.jpg").unlink()
     assert checkset.main(["measure"]) == 1
     assert "f001.jpg is missing" in capsys.readouterr().err
+
+
+def test_extra_frames_need_other_clips(cli: SimpleNamespace, capsys: Any) -> None:
+    plan_module.decide(cli.path, "approved", 30, AT)
+    used = {c.path for c in cli.plan.clips}
+    for path in Path(cli.plan.clips[0].path).parent.glob("*.MP4"):
+        if str(path) not in used:
+            path.unlink()
+    assert checkset.main(["pick", "--date", cli.plan.date, "--extra", "3"]) == 1
+    assert "no other clips" in capsys.readouterr().err
+    assert checkset.main(["pick", "--date", cli.plan.date, "--extra", "0"]) == 0

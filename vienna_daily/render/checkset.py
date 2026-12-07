@@ -343,10 +343,12 @@ def _pick(
     def frame_at(clip: str, t: float) -> np.ndarray[Any, Any]:
         return grab_frame(Path(clip), t, tools)
 
-    pool = [
-        (c, round(rng.uniform(5, 60), 3))
-        for c in rng.sample(others, min(len(others), args.extra * 3))
-    ]
+    if args.extra and not others:
+        raise CheckSetError(f"no other clips in {source} for the extra frames")
+    # clips may be drawn more than once (there are fewer clips than extra frames); a set so
+    # the same moment is never picked twice
+    draws = {(rng.choice(others), round(rng.uniform(5, 60), 1)) for _ in range(args.extra * 3)}
+    pool = sorted(draws)
     extra = busiest(pool, args.extra, detectors, frame_at)
     chosen = [*pick_times(plan), *(("", c, t) for c, t in extra)]
     frames = []
@@ -363,7 +365,7 @@ def _pick(
     (folder / "frames.json").write_text(
         Frames(frames=tuple(frames)).model_dump_json(indent=2), encoding="utf-8"
     )
-    print(f"PICKED {len(frames)} frames in {folder} (now write labels.json)")
+    print(f"PICKED {len(frames)} frames in {folder} (label them blind, then store: 'labels')")
     return 0
 
 
