@@ -15,7 +15,6 @@ from vienna_daily.render.detectors import (
     DetectorError,
     Detectors,
     check_model,
-    grid_of,
     lpd_priors,
 )
 from vienna_daily.render.masks import cover, frame_areas, hold, pixelate, plate_zone
@@ -185,28 +184,6 @@ def test_objects_also_run_on_overlapping_tiles(
     assert all(size == (1477, 1200) for size in seen[1:])  # 3840 / 2.6, 2160 / 1.8
     assert len(found) == 6  # ... offset into each tile: six people, duplicates merged by NMS
     assert sorted({round(b.x) for b in found}) == [10, 1192, 2373]  # 10 + round(1477 x 0.8)
-
-
-def test_small_people_are_looked_for_on_upscaled_tiles(
-    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    seen: list[tuple[int, int]] = []
-
-    def yolox(image: Any) -> list[Box]:
-        seen.append((image.shape[1], image.shape[0]))
-        return [Box("person", 1, 1, 5, 15, 0.9), Box("vehicle", 1, 1, 5, 5, 0.9)]
-
-    monkeypatch.setattr(detectors, "_yolox", yolox)
-    small = detectors.settings.model_copy(
-        update={"object_tiles": (1, 1), "small_tile_up": 2.0, "small_tile_overlap": 0.2}
-    )
-    monkeypatch.setattr(detectors, "settings", small)
-    found = detectors.objects(np.zeros((600, 800, 3), np.uint8))
-    assert seen[0] == (800, 600) and len(seen) == 1 + 3 * 3  # tiles of <= 320 px: 3 x 3
-    assert max(seen[1:]) <= (320, 320)  # YOLOX sees each at 640: upscaled 2x
-    assert sum(b.kind == "vehicle" for b in found) == 1  # only people come from the small tiles
-    assert sum(b.kind == "person" for b in found) == 9  # one per tile (different places)
-    assert grid_of(100, 100, 320, 0.2) == [(0, 0, 100, 100)]
 
 
 def test_plates_decode_filter_and_vehicle_crops(

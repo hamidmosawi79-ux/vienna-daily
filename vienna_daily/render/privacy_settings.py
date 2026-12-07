@@ -31,7 +31,7 @@ class Detection(_Strict):
     object_tile_overlap: float = Field(ge=0, le=0.5)  # share of a tile shared with the next
     small_tiles: tuple[int, int]  # columns, rows of upscaled YuNet tiles
     small_tile_overlap: float = Field(ge=0, le=0.5)
-    small_tile_up: float = Field(ge=1, le=4)  # 1: no small-face / small-person pass
+    small_tile_up: float = Field(ge=1, le=4)  # 1: no small-face pass
     plate_min_confidence: float = Field(gt=0, lt=1)
     plate_input_width: int = Field(ge=320, le=3840, multiple_of=32)
     plate_min_aspect: float = Field(gt=0)

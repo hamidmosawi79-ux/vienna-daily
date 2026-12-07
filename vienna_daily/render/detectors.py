@@ -42,7 +42,7 @@ OBJECT_SHA256 = (
     "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"  # pragma: allowlist secret
 )
 # Bump when detection changes in a way the settings do not show (part of the cache key).
-DETECTOR_VERSION = "3"  # 2: YOLOX on tiles; 3: upscaled small tiles
+DETECTOR_VERSION = "4"  # 2: YOLOX on tiles; 3: upscaled small tiles; 4: faces only
 
 Kind = Literal["face", "plate", "person", "vehicle"]
 PERSON = 0
@@ -68,14 +68,6 @@ def grid(
          tw, th)
         for r in range(rows) for c in range(cols)
     ]  # fmt: skip
-
-
-def grid_of(width: int, height: int, side: float, over: float) -> list[tuple[int, int, int, int]]:
-    """Tiles of at most about `side` px covering width x height (overlap `over`)."""
-    step = side * (1 - over)
-    cols = 1 if width <= side else math.ceil((width - side) / step) + 1
-    rows = 1 if height <= side else math.ceil((height - side) / step) + 1
-    return grid(width, height, cols, rows, over)
 
 
 class DetectorError(Exception):
@@ -226,13 +218,6 @@ class Detectors:
         for x0, y0, tw, th in tiles:
             for b in self._yolox(frame[y0 : y0 + th, x0 : x0 + tw]):
                 found.append(Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score))
-        up = self.settings.small_tile_up
-        if up > 1:  # small people: tiles YOLOX sees upscaled `up` times (input fixed at 640)
-            side = YOLOX_SIZE / up
-            for x0, y0, tw, th in grid_of(w, h, side, self.settings.small_tile_overlap):
-                for b in self._yolox(frame[y0 : y0 + th, x0 : x0 + tw]):
-                    if b.kind == "person":
-                        found.append(Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score))
         threshold = self.settings.object_min_confidence
         return [*_nms([b for b in found if b.kind == "person"], threshold),
                 *_nms([b for b in found if b.kind == "vehicle"], threshold)]  # fmt: skip

@@ -12,8 +12,7 @@ detection:
   object_tile_overlap: 0.2    # small people and vehicles (one 640 px pass loses them)
   small_tiles: [4, 3]         # YuNet also on 4x3 overlapping tiles of the output region ...
   small_tile_overlap: 0.2
-  small_tile_up: 2.0          # ... each upscaled 2x (small faces); YOLOX looks for people on
-                              # tiles of 640 / up source px (its input is fixed at 640 px)
+  small_tile_up: 2.0          # ... each upscaled 2x (small faces)
   plate_min_confidence: 0.3   # LPD-YuNet; tuned on data/work/privacy_tune
   plate_input_width: 1920     # LPD on the whole frame at this width (and inside every vehicle)
   plate_min_aspect: 1.5       # a plate box is wider than tall: width / height in this range
