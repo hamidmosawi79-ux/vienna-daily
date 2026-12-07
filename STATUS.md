@@ -258,8 +258,8 @@ their own git worktree and log the commit SHA.
   usable (rule DJI_20261112*), 0009 none. Decision: full-bleed 9:16, upscale up to 1.26x
   (flagged per shot); 16:9 never upscales; 1080p is 16:9 only. docs/FOOTAGE.md: mount the
   camera so the dashboard is out of frame.
-
-- Stage 6 (DONE 2026-12-07, v0.3.0; plan approved 2026-12-06): 6a done (PR #23); launcher menu (#24-#26); 6b done
+- Stage 6 (DONE 2026-12-07, v0.3.0; plan approved 2026-12-06): 6a done (PR #23); launcher
+  menu (#24-#26); 6b done
   (#27: scenes/analysis.py, candidates + raw measures from the proxies, cache in
   <work_dir>/scenes keyed by versions); 6c done (#28: scenes/framing.py, YuNet faces, face
   penalty 0.02 -> 0.08 = excluded, 16:9 window never upscaled, 9:16 window up to 1.26x and
@@ -304,7 +304,6 @@ their own git worktree and log the commit SHA.
   lead reviewed sheet f301fa4"; backup after: store-files-20261207-113905 (11 files).
   Rejections stored: 0001 232-260 s (A-pillar), 0005 64-72 s (wipers). Plan -01
   (2026-12-06, old footage source) stays rejected.
-
 
 ## Releases
 - v0.3.0 (2026-12-07): Stage 6 (scenes) complete; first approved shot plan
