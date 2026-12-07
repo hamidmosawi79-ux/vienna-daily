@@ -43,3 +43,6 @@ node_modules/
 # Video files anywhere (data/ is already ignored above; this covers the rest of the tree)
 *.mp4
 *.mov
+
+# graphify knowledge-graph output (generated locally, never committed)
+graphify-out/
