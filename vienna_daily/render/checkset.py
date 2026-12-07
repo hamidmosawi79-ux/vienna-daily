@@ -5,7 +5,7 @@ data/work/privacy_check and never go into git.
 
   python -m vienna_daily.render.checkset pick --date 2026-12-07 [--extra 22]
       picks frames: two from every shot of the approved plan of that date, plus the busiest of
-      random frames from other clips; writes frames.json and a JPG per frame.
+      random frames outside those shots (any clip); writes frames.json and a JPG per frame.
   python -m vienna_daily.render.checkset labels --file DRAFT.json
       stores hand-made labels (blind: written from the raw frames before any detection is
       seen) as data/store/privacy_check/labels-NN.json, create-only and backed up with the
@@ -281,6 +281,11 @@ def pick_times(plan: ShotPlan) -> list[tuple[str, str, float]]:
             for shot in plan.shots for q in (0.25, 0.75)]  # fmt: skip
 
 
+def in_shot(plan: ShotPlan, clip: str, time: float, margin: float = 2.0) -> bool:
+    """True when `time` of `clip` is within `margin` s of a plan shot (already a check frame)."""
+    return any(s.clip == clip and s.start - margin <= time <= s.end + margin for s in plan.shots)
+
+
 def busiest(
     candidates: Sequence[tuple[str, float]], count: int, detectors: Detectors,
     frame_at: Callable[[str, float], np.ndarray[Any, Any]],
@@ -336,19 +341,18 @@ def _pick(
         raise CheckSetError(f"no APPROVED shot plan for {args.date}")
     plan = approved[-1].plan
     source = load_ingest_settings().source
-    used = {c.path for c in plan.clips}
-    others = sorted(str(p) for p in source.glob("*.MP4") if str(p) not in used)
+    clips = sorted(str(p) for p in source.glob("*.MP4"))
     rng = random.Random(args.seed)
 
     def frame_at(clip: str, t: float) -> np.ndarray[Any, Any]:
         return grab_frame(Path(clip), t, tools)
 
-    if args.extra and not others:
-        raise CheckSetError(f"no other clips in {source} for the extra frames")
+    if args.extra and not clips:
+        raise CheckSetError(f"no clips in {source} for the extra frames")
     # clips may be drawn more than once (there are fewer clips than extra frames); a set so
     # the same moment is never picked twice
-    draws = {(rng.choice(others), round(rng.uniform(5, 60), 1)) for _ in range(args.extra * 3)}
-    pool = sorted(draws)
+    draws = {(rng.choice(clips), round(rng.uniform(5, 60), 1)) for _ in range(args.extra * 3)}
+    pool = sorted(d for d in draws if not in_shot(plan, *d))
     extra = busiest(pool, args.extra, detectors, frame_at)
     chosen = [*pick_times(plan), *(("", c, t) for c, t in extra)]
     frames = []

@@ -203,7 +203,8 @@ def test_pick_needs_an_approved_plan_then_picks_once(cli: SimpleNamespace, capsy
     assert checkset.main(["pick", "--date", date, "--extra", "1"]) == 0
     frames = Frames.model_validate_json((cli.folder / "frames.json").read_text("utf-8"))
     assert len(frames.frames) == 2 * len(cli.plan.shots) + 1
-    assert frames.frames[-1].shot == "" and "other" in frames.frames[-1].clip
+    last = frames.frames[-1]
+    assert last.shot == "" and not checkset.in_shot(cli.plan, last.clip, last.time)
     assert len(list((cli.folder / "frames").glob("*.jpg"))) == len(frames.frames)
     assert checkset.main(["pick", "--date", date]) == 1
     assert "is picked once" in capsys.readouterr().err
@@ -243,12 +244,13 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     assert "f001.jpg is missing" in capsys.readouterr().err
 
 
-def test_extra_frames_need_other_clips(cli: SimpleNamespace, capsys: Any) -> None:
+def test_extra_frames_need_clips_and_avoid_plan_shots(cli: SimpleNamespace, capsys: Any) -> None:
     plan_module.decide(cli.path, "approved", 30, AT)
-    used = {c.path for c in cli.plan.clips}
-    for path in Path(cli.plan.clips[0].path).parent.glob("*.MP4"):
-        if str(path) not in used:
-            path.unlink()
+    shot = cli.plan.shots[0]
+    assert checkset.in_shot(cli.plan, shot.clip, shot.start + 0.5)
+    assert checkset.in_shot(cli.plan, shot.clip, shot.end + 1.0)  # within the margin
+    assert not checkset.in_shot(cli.plan, "elsewhere.MP4", shot.start)
+    for path in Path(shot.clip).parent.glob("*.MP4"):
+        path.unlink()
     assert checkset.main(["pick", "--date", cli.plan.date, "--extra", "3"]) == 1
-    assert "no other clips" in capsys.readouterr().err
-    assert checkset.main(["pick", "--date", cli.plan.date, "--extra", "0"]) == 0
+    assert "no clips in" in capsys.readouterr().err
