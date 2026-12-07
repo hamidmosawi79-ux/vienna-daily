@@ -78,10 +78,10 @@ crop:
 usable_area:
   - pattern: "DJI_20261112*"   # 0010, 0011: dashboard + tissue box, measured 2026-12-06
     bottom: 0.29
-  # Measured 2026-12-07 with python -m vienna_daily.scenes.usable (smallest band per session,
-  # rounded up): 20261130 0001-0003: 0.210 / 0.214 / 0.216; 20261201 0004: 0.271 (0005 was
-  # parked: 0.458, a still scene reads taller).
+  # Measured 2026-12-07 with python -m vienna_daily.scenes.usable (largest band per session,
+  # rounded up): 20261130 0001-0003: 0.210 / 0.214 / 0.216; 20261201 0004: 0.271. 0005 was
+  # parked (its 0.458 is the static hedge, not the dashboard; frames show the same dashboard).
   - pattern: "DJI_20261130*"
-    bottom: 0.21
+    bottom: 0.22
   - pattern: "DJI_20261201*"
     bottom: 0.28

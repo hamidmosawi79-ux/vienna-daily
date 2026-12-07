@@ -44,7 +44,7 @@ def test_the_committed_file_loads_with_the_agreed_values() -> None:
     )
     assert settings.scoring.exposure == 2.0
     assert settings.scoring.sun_penalty == 2.0 and settings.sun.exclude_share == 0.25
-    assert settings.usable_area_for("DJI_20261130105642_0002_D.MP4").bottom == 0.21
+    assert settings.usable_area_for("DJI_20261130105642_0002_D.MP4").bottom == 0.22
     assert settings.usable_area_for("DJI_20261201121459_0005_D.MP4").bottom == 0.28
     dashboard = settings.usable_area_for(Path("D:/raw/DJI_20261112081549_0010_D.MP4"))
     assert dashboard.bottom == 0.29 and dashboard.rule == "DJI_20261112*"
