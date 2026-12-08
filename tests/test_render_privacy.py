@@ -58,6 +58,8 @@ def test_the_shipped_settings_load() -> None:
         ({"detection__every_nth_frame": 3}, "every_nth_frame"),
         ({"check__min_cover": 0.9}, "min_cover"),
         ({"blur__hold_frames": 0}, "hold_frames must cover"),  # every 2nd frame needs a hold
+        ({"detection__face_flag_min": 0.5}, "face_flag_min must not be above"),
+        ({"detection__person_flag_min": 0.4}, "person_flag_min must not be above"),
     ],
 )
 def test_invalid_settings_are_refused(changes: dict[str, Any], problem: str) -> None:
@@ -425,3 +427,34 @@ def test_padding_keeps_coordinates_when_x_and_y_scale_differ(
     assert plate.w == pytest.approx(32 / sx, rel=1e-4) and plate.h == pytest.approx(
         8 / sy, rel=1e-4
     )
+
+
+def test_near_misses_are_found_below_the_thresholds_and_never_pixelated(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = np.zeros((8400, 85), np.float32)
+    rows[0, :5] = (2, 2, np.log(4), np.log(8), 0.9)  # a person, sure
+    rows[0, 5 + 0] = 1.0
+    rows[100, :5] = (2, 2, np.log(4), np.log(8), 0.25)  # a person, near miss
+    rows[100, 5 + 0] = 1.0
+    rows[200, :5] = (0, 0, 0, 0, 0.25)  # a car below its threshold: dropped
+    rows[200, 5 + 2] = 1.0
+    monkeypatch.setattr(detectors, "_objects", FakeNet(rows[None]))
+    whole = detectors.settings.model_copy(update={"object_tiles": (1, 1), "small_tile_up": 1.0})
+    monkeypatch.setattr(detectors, "settings", whole)
+    found = detectors.objects(np.zeros((2160, 3840, 3), np.uint8))
+    assert sorted(b.kind for b in found) == ["near_person", "person"]
+
+    class Face:
+        def setInputSize(self, size: Any) -> None:  # noqa: N802
+            pass
+
+        def detect(self, image: Any) -> Any:
+            return 1, np.array([[10, 20, 30, 40] + [0] * 10 + [0.9],
+                                [90, 20, 30, 40] + [0] * 10 + [0.3]], np.float32)  # fmt: skip
+
+    monkeypatch.setattr(detectors, "_face", Face())
+    assert [b.kind for b in detectors._yunet(np.zeros((8, 8, 3), np.uint8), 1.0, 0, 0)] == [
+        "face", "near_face"]  # fmt: skip
+    near = [Box("near_face", 0, 0, 50, 50, 0.3), Box("near_person", 0, 0, 100, 400, 0.25)]
+    assert frame_areas(near, S, SIZE) == []  # flagged by the proof, not pixelated

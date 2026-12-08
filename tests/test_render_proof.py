@@ -63,14 +63,17 @@ def frames_of(count: int | None = None) -> proof.Frames:
 REGION = (0, 0, 3840, 2160)
 
 
-def test_people_are_flagged_when_their_head_area_is_not_pixelated() -> None:
-    tall = Box("person", 100, 100, 40, 200, 0.9)  # head area 22 px in the output (scale 0.5)
-    small = Box("person", 500, 100, 10, 120, 0.9)  # 13 px: below proof.min_head_px
-    assert proof.flagged([tall, small], [], S, 0.5, REGION) == [tall]
+def test_near_misses_are_flagged_when_uncovered_and_readable() -> None:
+    tall = Box("near_person", 100, 100, 40, 200, 0.25)  # face ~8.5 px out (scale 0.5)
+    small = Box("near_person", 500, 100, 10, 120, 0.25)  # face ~5 px: never readable
+    face = Box("near_face", 900, 100, 20, 20, 0.3)  # 10 px wide in the output
+    sure = Box("person", 1500, 100, 40, 200, 0.9)  # found: the fallbacks, not a flag
+    assert proof.flagged([tall, small, face, sure], [], S, 0.5, REGION) == [tall, face]
     head = (100, 100, 140, 100 + int(200 * S.fallback.head_share) + 1)
     assert proof.flagged([tall], [head], S, 0.5, REGION) == []
-    assert proof.flagged([tall], [], S, 0.5, (0, 0, 3840, 120)) == []  # 20 of 44 px visible
-    assert proof.flagged([tall], [], S, 0.5, (2000, 0, 3840, 2160)) == []  # head outside
+    assert proof.flagged([face], [(880, 80, 930, 130)], S, 0.5, REGION) == []
+    assert proof.flagged([tall], [], S, 0.5, (2000, 0, 3840, 2160)) == []  # outside
+    assert proof.flagged([face], [], S, 0.5, (0, 0, 3840, 105)) == [face]  # partly visible
 
 
 def test_the_same_person_is_one_track() -> None:
@@ -96,12 +99,12 @@ def test_the_summary_page_ranks_shots_by_flagged_people() -> None:
     assert len(proof.summary_pages(shots[75:])) == 1  # nothing flagged: still one page
 
 
-def test_a_shot_gives_three_frames_and_one_tile_per_flagged_person(
+def test_a_shot_gives_three_frames_and_one_tile_per_near_miss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     long = a_plan(tmp_path).shots[0]
     shot = long.model_copy(update={"end": long.start + 0.3})  # 9 output frames: 5 detected
-    person = Box("person", 100, 100, 40, 200, 0.9)  # head area 22 px out: checked
+    person = Box("person", 100, 100, 40, 200, 0.9)  # found: pixelated, never flagged
     plain = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
     assert plain.detected == 5 and plain.flagged_frames == []
     assert (
@@ -110,11 +113,11 @@ def test_a_shot_gives_three_frames_and_one_tile_per_flagged_person(
     assert all(t.shape == (proof.TILE[1], proof.TILE[0], 3) for t in plain.tiles)
     covered = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([person]), S, SIZE)  # type: ignore[arg-type]
     assert covered.flagged_frames == [] and len(covered.tiles) == 3  # the fallbacks cover it
-    monkeypatch.setattr(proof, "output_areas", lambda *args: [])  # as if nothing pixelated
-    other = Box("person", 2000, 100, 40, 200, 0.9)
-    busy = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([person, other]), S, SIZE)  # type: ignore[arg-type]
+    near = Box("near_person", 2000, 100, 40, 200, 0.25)
+    face = Box("near_face", 3000, 100, 40, 40, 0.3)
+    busy = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([person, near, face]), S, SIZE)  # type: ignore[arg-type]
     assert len(busy.flagged_frames) == 5 and len(busy.people) == 2
-    assert len(busy.tiles) == 3 + 2  # one tile per flagged person, not per frame
+    assert len(busy.tiles) == 3 + 2  # one tile per near miss, not per frame
     assert busy.flagged_frames[0] == pytest.approx(shot.start)
     short = shot.model_copy(update={"end": shot.start + 0.05})  # less than one frame expected
     one = proof.prove_shot(short, [WIDE], frames_of(1), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
@@ -241,8 +244,8 @@ def test_the_cli_proves_an_approved_plan_only(
         s.id for s in plan.shots
     )
     assert summary["every_nth_frame"] == S.detection.every_nth_frame
-    assert summary["flagged_people"] == 0  # the head fallback covers every person
-    assert all(s["flagged_people"] == [] for s in summary["shots"])
+    assert summary["near_misses"] == 0  # a found person is pixelated, not flagged
+    assert all(s["near_misses"] == [] for s in summary["shots"])
     assert not (folder / "proof-old.png").exists() and (folder / "proof-01.png").exists()
     assert [w.profile for w in shot_windows(plan, plan.shots[0].id)]  # the plan has windows
 

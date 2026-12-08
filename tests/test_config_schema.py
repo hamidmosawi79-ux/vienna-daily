@@ -141,3 +141,14 @@ def test_privacy_version_1_gets_the_head_fallback_and_head_size_flags() -> None:
                             "min_head_cover": 0.5}  # fmt: skip
     broken: dict[str, Any] = {"config_version": 1, "fallback": None, "proof": {}}
     assert upgrade("privacy", broken, ValueError) == {"fallback": None, "proof": {}}
+
+
+def test_privacy_version_2_flags_near_misses() -> None:
+    old = {"config_version": 2, "detection": {"face_min_confidence": 0.35},
+           "proof": {"min_head_px": 18, "min_head_cover": 0.5}}  # fmt: skip
+    new = upgrade("privacy", old, ValueError)
+    assert new["detection"] == {"face_flag_min": 0.2, "person_flag_min": 0.2,
+                                "face_min_confidence": 0.35}  # fmt: skip
+    assert new["proof"] == {"min_head_cover": 0.5}
+    broken: dict[str, Any] = {"config_version": 2, "detection": None, "proof": {}}
+    assert upgrade("privacy", broken, ValueError) == {"detection": None, "proof": {}}

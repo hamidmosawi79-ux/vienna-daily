@@ -353,8 +353,13 @@ their own git worktree and log the commit SHA.
   than half covered gets it pixelated): faces 39/45 -> 43/45 = 95.6 % on the check set,
   +0.05 points pixelated area; floor 0.955. Proof sheet: summary page first; a person is
   flagged only when its visible head area is >= 18 output px and still < 50 % covered, one
-  tile per person per shot (privacy.yaml v2). After the fallback such flags are expected to
-  be ~0: the sheet's value is the lead looking at every shot's tiles.
+  tile per person per shot (privacy.yaml v2). That rule always gave 0 after the fallback and
+  was replaced (lead 2026-12-08, privacy.yaml v3): the proof flags NEAR MISSES, faces and
+  people found with a score from 0.20 up to their threshold (never pixelated), whose face
+  could be readable and whose face / head area is < 50 % covered; one tile per near miss per
+  shot, 3 sample tiles per shot, summary page first.
+- LPD-YuNet grid fix (2026-12-08): the plate model's input is padded with black to a
+  multiple of 64 (the scaled image unchanged); "1190 rows for 1160 priors" stopped a proof.
 - Stage 7c follow-up (2026-12-08): mask reuse. The proof saves every shot's boxes and
   pixelated areas per detected output frame (privacy_proof/<plan>/masks/<shot>.json, keyed
   by plan SHA-256, model versions, the mask-shaping privacy settings, frame grid 30000/1001
