@@ -4,10 +4,12 @@ Per shot, in plan order:
 
 1. The SOURCE is read once, at the output rate (29.97 fps), only in the region around the
    shot's output windows (render/windows.py; the rest of the frame reaches no video).
-2. Privacy first, before anything else touches a frame: detection on every
-   `detection.every_nth_frame` output frame, the areas carried to the frames in between
+2. Privacy first, before anything else touches a frame: the areas of the lead's PROOF sheet
+   (render/privacy_masks.py; no second detection), saved for every
+   `detection.every_nth_frame` output frame and carried to the frames in between
    (`blur.hold_frames`, the same rule as masks.hold), then irreversible pixelation
-   (render/masks.py; docs/MODELS.md for the known face limit).
+   (render/masks.py; docs/MODELS.md for the known face limit). Every shot's masks are checked
+   (plan, models, privacy settings, frame grid) before the first frame is encoded.
 3. For each profile that uses the shot: its window is cut out and scaled to the profile size
    (16:9 never upscales; 9:16 at most `crop.max_upscale_9x16`, as planned), the section fade
    is applied, and the frames are encoded to one segment (the profile's first working encoder:
@@ -40,10 +42,11 @@ from vienna_daily.contracts.render import Encoder, RenderProfile
 from vienna_daily.contracts.scenes import Shot
 from vienna_daily.core.config_schema import read_yaml
 from vienna_daily.edit.profiles import DEFAULT_RENDER
-from vienna_daily.render.detectors import Box, Detectors
-from vienna_daily.render.masks import Rect, output_areas, pixelate
+from vienna_daily.render.masks import Rect, pixelate
+from vienna_daily.render.privacy_masks import MaskError, MaskStore, ShotMasks
 from vienna_daily.render.privacy_settings import PrivacySettings
-from vienna_daily.render.proof import OUTPUT_FPS, Frames, ProofError
+from vienna_daily.render.proof import OUTPUT_FPS as OUTPUT_FPS  # tests patch it here
+from vienna_daily.render.proof import Frames, ProofError
 from vienna_daily.render.windows import Window, region, shot_windows
 from vienna_daily.scenes.analysis import Tools
 
@@ -101,12 +104,14 @@ def gain(i: int, total: int, fade: tuple[bool, bool], ramp: int) -> float:
 
 def held(
     frames: Iterator[np.ndarray[Any, Any]],
-    detect: Callable[[np.ndarray[Any, Any]], list[Rect]],
+    detect: Callable[[int, np.ndarray[Any, Any]], list[Rect] | None],
     every: int,
     reach: int,
 ) -> Iterator[tuple[np.ndarray[Any, Any], list[Rect]]]:
     """Each frame with the areas of every detected frame within `reach` of it (frames 0,
-    every, 2 * every ... are detected), streamed: at most `reach` frames are held back."""
+    every, 2 * every ... are detected; `detect` gives None for one that has no areas: a frame
+    with no detected frame in reach is refused), streamed: at most `reach` frames are held
+    back."""
     waiting: deque[tuple[int, np.ndarray[Any, Any]]] = deque()
     found: dict[int, list[Rect]] = {}
 
@@ -119,8 +124,8 @@ def held(
         return waiting.popleft()[1], [r for areas in near for r in areas]
 
     for i, image in enumerate(frames):
-        if i % every == 0:
-            found[i] = detect(image)
+        if i % every == 0 and (areas := detect(i, image)) is not None:
+            found[i] = areas
         waiting.append((i, image))
         while waiting and waiting[0][0] + reach <= i:
             yield ready(waiting[0][0])
@@ -140,33 +145,32 @@ def privacy_frames(
     shot: Shot,
     windows: Sequence[Window],
     frames: Frames,
-    detectors: Detectors,
+    masks: ShotMasks,
     s: PrivacySettings,
-    size: tuple[int, int],
     stats: ShotStats,
 ) -> Iterator[np.ndarray[Any, Any]]:
-    """The shot's region frames, pixelated, at the output rate."""
+    """The shot's region frames, pixelated with the proof's masks, at the output rate."""
     box = region(windows)
     if box is None:
         raise ChainError(f"shot {shot.id} has no output window")
     x0, y0 = box[0], box[1]
+    every, reach = s.detection.every_nth_frame, s.blur.hold_frames
+    stats.found = masks.found()
 
-    def detect(image: np.ndarray[Any, Any]) -> list[Rect]:
-        boxes = [Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score)
-                 for b in detectors.detect(image)]  # fmt: skip
+    def detect(i: int, image: np.ndarray[Any, Any]) -> list[Rect] | None:
+        k = i // every
+        if k >= len(masks.areas):
+            return None  # the proof read one frame less: covered by `reach` or refused
         stats.detected += 1
-        for b in boxes:
-            stats.found[b.kind] = stats.found.get(b.kind, 0) + 1
-        return output_areas(boxes, s, size, windows)
+        return list(masks.areas[k])
 
     def images() -> Iterator[np.ndarray[Any, Any]]:
         try:
-            for _, image in frames(shot, box, OUTPUT_FPS):
+            for _, image in frames(shot, box, 1):
                 yield image
         except ProofError as exc:
             raise ChainError(str(exc)) from None
 
-    every, reach = s.detection.every_nth_frame, s.blur.hold_frames
     total = round((shot.end - shot.start) * OUTPUT_FPS)
     for image, areas in held(exactly(images(), total, shot), detect, every, reach):
         own = np.array(image)  # the stream's buffer is read-only
@@ -357,7 +361,7 @@ def render_videos(
     plan: ShotPlan,
     profiles: Mapping[str, RenderProfile],
     frames: Frames,
-    detectors: Detectors,
+    masks: MaskStore,
     s: PrivacySettings,
     v: VideoSettings,
     tools: Tools,
@@ -372,8 +376,16 @@ def render_videos(
     chosen = dict(encoders or {})
     for name in plan.profiles:
         chosen.setdefault(name, pick_encoder(tools, profiles[name]))
+    used = {sid for pick in plan.profiles.values() for sid in pick.shots}
+    loaded: dict[str, ShotMasks] = {}
+    try:  # every shot's masks are checked before anything is encoded
+        for shot in plan.shots:
+            if shot.id in used:
+                total = round((shot.end - shot.start) * OUTPUT_FPS)
+                loaded[shot.id] = masks.load(shot, s.detection.every_nth_frame, total)
+    except MaskError as exc:
+        raise ChainError(str(exc)) from None
     work.mkdir(parents=True, exist_ok=True)
-    sizes = {c.path: (c.upright_width, c.upright_height) for c in plan.clips}
     place: dict[str, dict[str, tuple[int, tuple[bool, bool]]]] = {}  # shot -> profile -> ...
     for name, pick in plan.profiles.items():
         for i, (sid, fade) in enumerate(zip(pick.shots, section_fades(len(pick.shots), v),
@@ -400,8 +412,8 @@ def render_videos(
             for name in uses:  # one by one: a failed start stops the ones already started
                 writers[name] = Segment(tools, profiles[name], chosen[name],
                                         work / f"{name}-{shot.id}.mp4")  # fmt: skip
-            for i, image in enumerate(privacy_frames(shot, windows, frames, detectors, s,
-                                                     sizes[shot.clip], stat)):  # fmt: skip
+            for i, image in enumerate(privacy_frames(shot, windows, frames, loaded[shot.id], s,
+                                                     stat)):  # fmt: skip
                 for name, writer in writers.items():
                     out = to_output(image, box, window[name], writer.size)
                     g = gain(i, total, uses[name][1], ramp)

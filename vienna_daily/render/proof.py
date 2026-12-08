@@ -16,13 +16,16 @@ pixelated areas (cyan) and the flagged people (magenta):
   at most `proof.track_gap` detected frames later) is the same flag, not a new tile.
 
 Each shot's tiles name the clip and time range for `scenes --reject-range CLIP START END`.
-Written to <work_dir>/privacy_proof/<plan stem>/proof-NN.png and proof.json (nothing in git).
+Written to <work_dir>/privacy_proof/<plan stem>/proof-NN.png and proof.json (nothing in git),
+with the masks the render reuses (render/privacy_masks.py: masks/<shot id>.json), so the
+render pixelates exactly what the sheet shows.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -43,6 +46,8 @@ from vienna_daily.ingest.settings import load_ingest_settings
 from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
 from vienna_daily.render.inputs import RenderInputError, approved_plan, check_sources
 from vienna_daily.render.masks import Rect, cover, head_area, output_areas
+from vienna_daily.render.privacy_masks import FOLDER as MASKS
+from vienna_daily.render.privacy_masks import mask_key, shot_masks, write_all
 from vienna_daily.render.privacy_settings import PrivacySettings, load_privacy_settings
 from vienna_daily.render.windows import Window, WindowError, region, shot_windows
 from vienna_daily.scenes.analysis import AnalysisError, Tools
@@ -50,14 +55,17 @@ from vienna_daily.scenes.sheet import write_png
 
 FOLDER = "privacy_proof"
 OUTPUT_FPS = 30000 / 1001  # 29.97 fps output
+OUTPUT_RATE = "30000/1001"  # the same, exact, for ffmpeg
 TILE = (640, 360)
 COLUMNS, ROWS = 4, 3
 TIMEOUT = 1800.0  # seconds for one shot (a hung ffmpeg is killed)
 WHITE, CYAN, MAGENTA = (255, 255, 255), (255, 255, 0), (255, 0, 255)
 
-# (shot, output region x0 y0 x1 y1, fps) -> (seconds from the shot start, region frame) ...
+# (shot, output region x0 y0 x1 y1, every) -> (seconds from the shot start, region frame) of
+# every `every`th frame of the output grid (OUTPUT_FPS): the proof and the render read the
+# SAME frames, so the proof's masks fit the render's frames 0, every, 2 * every ...
 Frames = Callable[
-    [Shot, tuple[int, int, int, int], float], Iterator[tuple[float, np.ndarray[Any, Any]]]
+    [Shot, tuple[int, int, int, int], int], Iterator[tuple[float, np.ndarray[Any, Any]]]
 ]
 
 
@@ -148,6 +156,8 @@ class ShotProof:
     detected: int = 0
     flagged_frames: list[float] = field(default_factory=list)  # source seconds
     people: list[Track] = field(default_factory=list)  # one per flagged person
+    boxes: list[list[Box]] = field(default_factory=list)  # per detected frame (the masks)
+    areas: list[list[Rect]] = field(default_factory=list)
     tiles: list[np.ndarray[Any, Any]] = field(default_factory=list)
 
 
@@ -193,18 +203,20 @@ def prove_shot(
         return proof
     x0, y0 = box[0], box[1]
     scale = max(w.scale for w in windows)
-    fps = OUTPUT_FPS / s.detection.every_nth_frame
+    every = s.detection.every_nth_frame
     first: Kept | None = None
     middle: Kept | None = None
     last: Kept | None = None
-    expected = int((shot.end - shot.start) * fps)
+    expected = math.ceil(round((shot.end - shot.start) * OUTPUT_FPS) / every)
     middle_index = expected // 2
     name = Path(shot.clip).name
-    for t, image in frames(shot, box, fps):
+    for t, image in frames(shot, box, every):
         found = [Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score)
                  for b in detectors.detect(image)]  # fmt: skip
         areas = output_areas(found, s, size, windows)
         people = flagged(found, areas, s, scale, box)
+        proof.boxes.append(found)
+        proof.areas.append(areas)
         proof.detected += 1
         at = shot.start + t
         if people:
@@ -237,20 +249,22 @@ def prove_shot(
 
 
 def stream(tools: Tools) -> Frames:
-    """Frames of a shot's output region from its SOURCE, `fps` per second, streamed."""
+    """Frames of a shot's output region from its SOURCE: every `every`th frame of the output
+    grid (the fps filter first, then the pick: the same frames for every `every`), streamed."""
 
     def frames(
-        shot: Shot, box: tuple[int, int, int, int], fps: float
+        shot: Shot, box: tuple[int, int, int, int], every: int
     ) -> Iterator[tuple[float, np.ndarray[Any, Any]]]:
         x0, y0, x1, y1 = box
         w, h = x1 - x0, y1 - y0
         size = w * h * 3
+        pick = rf",select=not(mod(n\,{every}))" if every > 1 else ""
         with tempfile.TemporaryFile() as errors:
             process = tools.popen(
                 [tools.ffmpeg, "-v", "error", "-nostdin", "-ss", f"{shot.start:.3f}",
                  "-t", f"{shot.end - shot.start:.3f}", "-i", shot.clip, "-map", "0:v:0", "-an",
-                 "-vf", f"fps={fps},format=bgr24,crop={w}:{h}:{x0}:{y0}",
-                 "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+                 "-vf", f"fps={OUTPUT_RATE}{pick},format=bgr24,crop={w}:{h}:{x0}:{y0}",
+                 "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
                 stdout=subprocess.PIPE, stderr=errors,
             )  # fmt: skip
             timed_out = threading.Event()
@@ -265,7 +279,7 @@ def stream(tools: Tools) -> Frames:
             try:
                 i = 0
                 while len(data := process.stdout.read(size)) == size:
-                    yield i / fps, np.frombuffer(data, np.uint8).reshape(h, w, 3)
+                    yield i * every / OUTPUT_FPS, np.frombuffer(data, np.uint8).reshape(h, w, 3)
                     i += 1
                 code = process.wait()
                 if code != 0 or timed_out.is_set():
@@ -327,9 +341,10 @@ def summary_pages(shots: Sequence[ShotProof]) -> list[np.ndarray[Any, Any]]:
 
 
 def prove(
-    plan: ShotPlan, frames: Frames, detectors: Detectors, s: PrivacySettings, folder: Path
-) -> dict[str, Any]:
-    """Detect every shot, write the sheets and proof.json; returns the summary."""
+    plan: ShotPlan, plan_sha256: str, frames: Frames, detectors: Detectors, s: PrivacySettings,
+    folder: Path,
+) -> dict[str, Any]:  # fmt: skip
+    """Detect every shot, write the sheets, the masks and proof.json; returns the summary."""
     sizes = {c.path: (c.upright_width, c.upright_height) for c in plan.clips}
     shots: list[ShotProof] = []
     started = time.perf_counter()
@@ -342,6 +357,9 @@ def prove(
     folder.mkdir(parents=True, exist_ok=True)
     for old in folder.glob("proof-*.png"):
         old.unlink()  # a re-run replaces the sheets (rebuildable work data)
+    key = mask_key(plan_sha256, s)
+    write_all(folder / MASKS, (shot_masks(key, shot, p.boxes, p.areas)
+                               for shot, p in zip(plan.shots, shots, strict=True)))  # fmt: skip
     sheets = summary_pages(shots) + pages([t for p in shots for t in p.tiles])
     for i, page in enumerate(sheets, 1):
         write_png(folder / f"proof-{i:02d}.png", page)
@@ -351,6 +369,7 @@ def prove(
         "versions": versions(),
         "settings": s.model_dump(mode="json"),
         "every_nth_frame": s.detection.every_nth_frame,
+        "mask_key": key,
         "frames_detected": detected,
         "seconds_per_frame": seconds / detected if detected else 0.0,
         "sheets": len(sheets),
@@ -375,8 +394,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_sources(item.plan, Path(load_ingest_settings().source))
         settings = load_privacy_settings()
         folder = paths.work_dir / FOLDER / item.path.stem
-        summary = prove(item.plan, stream(Tools.find()), Detectors(settings.detection),
-                        settings, folder)  # fmt: skip
+        summary = prove(item.plan, item.sha256, stream(Tools.find()),
+                        Detectors(settings.detection), settings, folder)  # fmt: skip
     except (ConfigError, RenderInputError, DetectorError, AnalysisError, WindowError,
             ProofError, OSError) as exc:  # fmt: skip
         print(f"error: {exc}", file=sys.stderr)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+import math
 import random
 import subprocess
 from collections.abc import Iterator
@@ -32,9 +33,10 @@ from vienna_daily.render.chain import (
 )
 from vienna_daily.render.detectors import Box
 from vienna_daily.render.masks import hold
+from vienna_daily.render.privacy_masks import MaskStore, shot_masks, write_all
 from vienna_daily.render.privacy_settings import load_privacy_settings
 from vienna_daily.render.proof import ProofError
-from vienna_daily.render.windows import Window, shot_windows
+from vienna_daily.render.windows import Window, region, shot_windows
 from vienna_daily.scenes.analysis import Tools
 
 S = load_privacy_settings()
@@ -46,21 +48,34 @@ def plan() -> ShotPlan:
     return make(CLIPS)
 
 
-class FakeDetectors:
-    def __init__(self) -> None:
-        self.calls = 0
+KEY: dict[str, Any] = {"plan_sha256": "ab" * 32, "grid": {"every_nth_frame": 2}}
+NOWHERE = MaskStore(Path("unused"), KEY)  # for refusals before any mask is read
 
-    def detect(self, image: np.ndarray[Any, Any]) -> list[Box]:
-        self.calls += 1
-        return [Box("face", 200, 200, 80, 80, 0.9)]
+
+def store(plan: ShotPlan, folder: Path, short: int = 0) -> MaskStore:
+    """Proof masks of every shot: a face at (200, 200, 80, 80) of the region, every frame
+    (`short`: that many detected frames fewer)."""
+    every = S.detection.every_nth_frame
+    masks = []
+    for shot in plan.shots:
+        box = region(shot_windows(plan, shot.id))
+        assert box is not None
+        x, y = box[0] + 200, box[1] + 200
+        n = math.ceil(round((shot.end - shot.start) * chain.OUTPUT_FPS) / every) - short
+        face = Box("face", x, y, 80, 80, 0.9)
+        masks.append(shot_masks(KEY, shot, [[face]] * n, [[(x, y, x + 80, y + 80)]] * n))
+    write_all(folder, masks)
+    return MaskStore(folder, KEY)
 
 
 def synthetic(missing: int = 0) -> Any:
     """A stream of `round(seconds * fps) - missing` frames (negative: more than planned)."""
 
     def frames(
-        shot: Shot, box: tuple[int, int, int, int], fps: float
+        shot: Shot, box: tuple[int, int, int, int], every: int
     ) -> Iterator[tuple[float, np.ndarray[Any, Any]]]:
+        assert every == 1  # the render reads every frame of the grid
+        fps = chain.OUTPUT_FPS
         w, h = box[2] - box[0], box[3] - box[1]
         count = round((shot.end - shot.start) * fps) - missing
         for i in range(count):
@@ -112,7 +127,7 @@ def test_gain_ramps_at_faded_ends() -> None:
 
 def test_held_gives_each_frame_its_neighbours_areas() -> None:
     images = (np.full((2, 2), i) for i in range(7))
-    out = list(held(images, lambda img: [(int(img[0, 0]),) * 4], every=2, reach=1))
+    out = list(held(images, lambda i, img: [(int(img[0, 0]),) * 4], every=2, reach=1))
     assert [int(img[0, 0]) for img, _ in out] == list(range(7))
     assert [sorted(r[0] for r in areas) for _, areas in out] == [
         [0], [0, 2], [2], [2, 4], [4], [4, 6], [6],
@@ -121,23 +136,25 @@ def test_held_gives_each_frame_its_neighbours_areas() -> None:
 
 def test_held_refuses_a_frame_out_of_reach() -> None:
     with pytest.raises(ChainError, match="no detected frame within 0 frames"):
-        list(held((np.zeros((1, 1)) for _ in range(3)), lambda img: [], every=2, reach=0))
+        list(held((np.zeros((1, 1)) for _ in range(3)), lambda i, img: [], every=2, reach=0))
+    with pytest.raises(ChainError, match="frame 2 has no detected frame within 1 frames"):
+        list(held((np.zeros((1, 1)) for _ in range(5)),
+                  lambda i, img: [] if i == 0 else None, every=2, reach=1))  # fmt: skip
 
 
-def test_a_stream_error_is_a_chain_error(plan: ShotPlan) -> None:
-    def broken(shot: Shot, box: Any, fps: float) -> Iterator[Any]:
+def test_a_stream_error_is_a_chain_error(plan: ShotPlan, tmp_path: Path) -> None:
+    def broken(shot: Shot, box: Any, every: int) -> Iterator[Any]:
         raise ProofError("ffmpeg stopped (exit 1)")
         yield  # a generator
 
     shot = plan.shots[0]
     stats = chain.ShotStats(shot.id)
     windows = shot_windows(plan, shot.id)
+    masks = store(plan, tmp_path).load(shot, 2, round(shot.seconds * chain.OUTPUT_FPS))
     with pytest.raises(ChainError, match="ffmpeg stopped"):
-        list(chain.privacy_frames(shot, windows, broken, FakeDetectors(), S,  # type: ignore[arg-type]
-                                  (3840, 2160), stats))  # fmt: skip
+        list(chain.privacy_frames(shot, windows, broken, masks, S, stats))
     with pytest.raises(ChainError, match="has no output window"):
-        list(chain.privacy_frames(shot, [], broken, FakeDetectors(), S,  # type: ignore[arg-type]
-                                  (3840, 2160), stats))  # fmt: skip
+        list(chain.privacy_frames(shot, [], broken, masks, S, stats))
 
 
 # --------------------------------------------------------------------------------- encoding
@@ -237,13 +254,13 @@ def test_hdr_sources_are_refused(plan: ShotPlan) -> None:
     hdr = plan.model_copy(update={"clips": (clip.model_copy(update={"info": info}),
                                             *plan.clips[1:])})  # fmt: skip
     with pytest.raises(ChainError, match="is HDR \\(arib-std-b67\\): no tone mapping"):
-        render_videos(hdr, PROFILES, synthetic(), FakeDetectors(), S,  # type: ignore[arg-type]
+        render_videos(hdr, PROFILES, synthetic(), NOWHERE, S,
                       VideoSettings(), Tools.find(), Path("unused"))  # fmt: skip
 
 
 def test_a_profile_missing_from_render_yaml_is_refused(plan: ShotPlan) -> None:
     with pytest.raises(ChainError, match=r"profiles not in render\.yaml: vertical_9x16"):
-        render_videos(plan, {"long_16x9": WIDE}, synthetic(), FakeDetectors(),  # type: ignore[arg-type]
+        render_videos(plan, {"long_16x9": WIDE}, synthetic(), NOWHERE,
                       S, VideoSettings(), Tools.find(), Path("unused"))  # fmt: skip
 
 
@@ -252,7 +269,7 @@ def test_a_shot_read_only_in_part_is_never_rendered(
 ) -> None:
     monkeypatch.setattr(chain, "OUTPUT_FPS", 2.0)
     with pytest.raises(ChainError, match=r"shot s\d{3}: only 6 of 12 frames were read"):
-        render_videos(plan, PROFILES, synthetic(missing=6), FakeDetectors(), S,  # type: ignore[arg-type]
+        render_videos(plan, PROFILES, synthetic(missing=6), store(plan, tmp_path / "m"), S,
                       VideoSettings(), Tools.find(), tmp_path,
                       {"long_16x9": "libx264", "vertical_9x16": "libx264"})  # fmt: skip
     assert not list(tmp_path.glob("*-video.mp4"))
@@ -262,16 +279,15 @@ def test_the_chain_end_to_end(
     plan: ShotPlan, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(chain, "OUTPUT_FPS", 2.0)  # 12 frames a shot: a fast test
-    detectors = FakeDetectors()
+    masks = store(plan, tmp_path / "masks")
     v = VideoSettings(shots_per_section=6, fade_seconds=2.0)  # a 2-frame ramp at 2 fps
     tools = Tools.find()
     encoders: Any = {"long_16x9": "libx264", "vertical_9x16": "libx264"}
-    result = render_videos(plan, PROFILES, synthetic(), detectors, S, v, tools,  # type: ignore[arg-type]
-                           tmp_path, encoders)  # fmt: skip
+    result = render_videos(plan, PROFILES, synthetic(), masks, S, v, tools, tmp_path,
+                           encoders)  # fmt: skip
     every = S.detection.every_nth_frame
     assert len(result.shots) == len(plan.shots)  # every shot detected once, for both profiles
     assert all(s.frames == 12 and s.detected == 12 // every for s in result.shots)
-    assert detectors.calls == sum(s.detected for s in result.shots)
     assert result.shots[0].found == {"face": 12 // every}
     for name, pick in plan.profiles.items():
         video = result.videos[name]
@@ -287,7 +303,7 @@ def test_the_chain_end_to_end(
         assert int(stream["nb_read_frames"]) == video.frames
 
 
-def area_of(areas: list[list[tuple[int, int, int, int]]], img: np.ndarray[Any, Any]) -> Any:
+def area_of(areas: list[list[tuple[int, int, int, int]]], i: int, img: np.ndarray[Any, Any]) -> Any:
     return areas[int(img[0, 0])]
 
 
@@ -319,8 +335,9 @@ def test_pixelation_lands_where_the_face_is_with_a_region_offset(plan: ShotPlan)
     shot = plan.shots[0]
     window = Window("16:9", 400, 300, 1920, 1080, 1.0)  # the region starts at (400, 300)
     stats = chain.ShotStats(shot.id)
-    out = next(chain.privacy_frames(shot, [window], synthetic(), FakeDetectors(), S,  # type: ignore[arg-type]
-                                    (3840, 2160), stats))  # fmt: skip
+    found = Box("face", 600, 500, 80, 80, 0.9)  # source pixels
+    masks = shot_masks(KEY, shot, [[found]], [[(600, 500, 680, 580)]])
+    out = next(chain.privacy_frames(shot, [window], synthetic(), masks, S, stats))
     face = out[200:280, 200:280, 1]  # the detector's box, in region pixels
     assert face.std() < out[600:680, 600:680, 1].std()  # flattened there, detail elsewhere
     assert out.shape == (1080, 1920, 3) and stats.found["face"] == stats.detected >= 1
@@ -345,5 +362,30 @@ def test_a_joined_video_with_missing_frames_is_refused(
     monkeypatch.setattr(chain, "frame_count", lambda tools, path: 1)
     encoders: Any = {"long_16x9": "libx264", "vertical_9x16": "libx264"}
     with pytest.raises(ChainError, match=r"long_16x9-video\.mp4 holds 1 frames, 360 were encoded"):
-        render_videos(plan, PROFILES, synthetic(missing=-1), FakeDetectors(), S,  # type: ignore[arg-type]
+        render_videos(plan, PROFILES, synthetic(missing=-1), store(plan, tmp_path / "m"), S,
                       VideoSettings(), Tools.find(), tmp_path, encoders)  # fmt: skip
+
+
+def test_the_render_refuses_masks_that_do_not_fit(
+    plan: ShotPlan, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(chain, "OUTPUT_FPS", 2.0)
+    encoders: Any = {"long_16x9": "libx264", "vertical_9x16": "libx264"}
+
+    def render(masks: MaskStore) -> None:
+        render_videos(plan, PROFILES, synthetic(), masks, S, VideoSettings(), Tools.find(),
+                      tmp_path / "out", encoders)  # fmt: skip
+
+    good = store(plan, tmp_path / "masks")
+    (good.folder / f"{plan.shots[-1].id}.json").unlink()
+    with pytest.raises(ChainError, match=rf"no proof masks for shot {plan.shots[-1].id}"):
+        render(good)
+    assert not (tmp_path / "out").exists()  # refused before anything was encoded
+    other = MaskStore(good.folder, {**KEY, "plan_sha256": "cd" * 32})
+    with pytest.raises(ChainError, match="made for another plan_sha256"):
+        render(other)
+    with pytest.raises(ChainError, match="hold 4 detected frames, the shot needs 6"):
+        render(store(plan, tmp_path / "short", short=2))
+    one_less = store(plan, tmp_path / "one", short=1)  # the last frames are held over
+    render_videos(plan, PROFILES, synthetic(), one_less, S, VideoSettings(), Tools.find(),
+                  tmp_path / "ok", encoders)  # fmt: skip
