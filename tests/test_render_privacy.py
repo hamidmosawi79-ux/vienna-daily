@@ -19,7 +19,7 @@ from vienna_daily.render.detectors import (
     check_model,
     lpd_priors,
 )
-from vienna_daily.render.masks import cover, frame_areas, hold, pixelate, plate_zone
+from vienna_daily.render.masks import cover, frame_areas, head_area, hold, pixelate, plate_zone
 from vienna_daily.render.privacy_settings import (
     PrivacyConfigError,
     PrivacySettings,
@@ -261,12 +261,22 @@ def test_faces_and_plates_are_grown_and_clipped() -> None:
     assert b[2:] == SIZE  # clipped to the frame
 
 
-def test_people_get_their_head_area_only_when_tall_enough() -> None:
+def test_people_get_their_head_area_when_tall_enough() -> None:
     tall = Box("person", 0, 0, 100, 400, 0.9)
-    short = Box("person", 500, 0, 30, 60, 0.9)
-    (head,) = frame_areas([tall, short], S, SIZE)
+    face = Box("face", 0, 0, 100, 400 * S.fallback.head_share, 0.9)  # covers the head area
+    head, _ = frame_areas([tall, face], S, SIZE)  # tall: always, even when a face was found
     top = 400 * S.fallback.head_share
     assert head[3] == pytest.approx(top + S.blur.dilate * top, abs=2)
+
+
+def test_the_head_fallback_covers_any_person_whose_head_is_not_covered() -> None:
+    short = Box("person", 500, 0, 30, 60, 0.9)  # below the size trigger
+    (head,) = frame_areas([short], S, SIZE)
+    assert cover(head_area(short, S), [head]) == 1.0
+    face = Box("face", 500, 0, 30, 60 * S.fallback.head_share, 0.9)  # the face was found
+    assert len(frame_areas([short, face], S, SIZE)) == 1  # no second area
+    side = Box("face", 470, 0, 20, 5, 0.9)  # its grown area covers 2 of 30 px: fallback
+    assert len(frame_areas([short, side], S, SIZE)) == 2
 
 
 def test_fallbacks_trigger_below_the_readable_size() -> None:
@@ -274,8 +284,10 @@ def test_fallbacks_trigger_below_the_readable_size() -> None:
     person = need.min_face_px * f.margin / f.person_face_ratio  # the smallest that triggers
     vehicle = need.min_plate_height_px * f.margin / f.vehicle_plate_ratio
     assert f.margin < 1  # a safety margin: below the readable size, never above
-    assert len(frame_areas([Box("person", 0, 0, 50, person + 1, 0.9)], S, SIZE)) == 1
-    assert frame_areas([Box("person", 0, 0, 50, person - 1, 0.9)], S, SIZE) == []
+    big, small = Box("person", 0, 0, 50, person + 1, 0.9), Box("person", 0, 0, 50, person - 1, 0.9)
+    face = Box("face", 0, 0, 50, (person - 1) * f.head_share, 0.9)  # head covered: no fallback
+    assert len(frame_areas([big, face], S, SIZE)) == 2
+    assert len(frame_areas([small, face], S, SIZE)) == 1
     assert len(frame_areas([Box("vehicle", 0, 0, 200, vehicle + 1, 0.9)], S, SIZE)) == 1
     assert frame_areas([Box("vehicle", 0, 0, 200, vehicle - 1, 0.9)], S, SIZE) == []
 

@@ -54,7 +54,8 @@ class Need(_Strict):  # in OUTPUT pixels (see render/windows.py)
 class Fallback(_Strict):
     margin: float = Field(gt=0, le=1)
     person_face_ratio: float = Field(gt=0, le=1)
-    head_share: float = Field(gt=0, le=1)
+    head_share: float = Field(gt=0, le=1)  # also the size of the head fallback's region
+    head_min_cover: float = Field(gt=0, le=1)  # head fallback: below this cover, pixelated
     vehicle_plate_ratio: float = Field(gt=0, le=1)
     plate_keep_confidence: float = Field(gt=0, lt=1)
     plate_aspect: float = Field(gt=1)
@@ -83,8 +84,10 @@ class Check(_Strict):
 
 
 class Proof(_Strict):
-    min_person_px: float = Field(gt=0)  # output px: a person this tall is checked
+    min_head_px: float = Field(gt=0)  # output px: a head area this tall is checked
     min_head_cover: float = Field(gt=0, le=1)  # head area pixelated at least this much
+    track_iou: float = Field(gt=0, lt=1)  # the same person in the next detected frame ...
+    track_gap: int = Field(ge=1, le=30)  # ... at most this many detected frames later
 
 
 class PrivacySettings(_Strict):

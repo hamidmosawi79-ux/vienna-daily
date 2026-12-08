@@ -2,7 +2,7 @@
 # pixelated before anything else happens to the frame. Loaded by
 # vienna_daily/render/privacy_settings.py. Detection, fallback and blur sizes are SOURCE
 # pixels (4K, 3840x2160); need and proof are OUTPUT pixels (render/windows.py).
-config_version: 1   # see vienna_daily/core/config_schema.py
+config_version: 2   # see vienna_daily/core/config_schema.py
 
 detection:
   every_nth_frame: 2          # every 2nd output frame, held over the frame between (measured
@@ -30,7 +30,10 @@ fallback:
                               # (need), so borderline faces/plates are covered when missed
   person_face_ratio: 0.085    # expected face width / person box height: a person's head area
                               # is pixelated when ratio * height >= margin * min_face_px
-  head_share: 0.22            # top share of a person box treated as the head area
+  head_share: 0.22            # top share of a person box treated as the head area (the
+                              # size factor of the head region, both fallbacks and the proof)
+  head_min_cover: 0.5         # head fallback: ANY other person found whose head area is less
+                              # covered than this is pixelated there too (a missed face)
   vehicle_plate_ratio: 0.07   # expected plate height / vehicle box height: the plate zone is
                               # pixelated when ratio * height >= margin * min_plate_height_px
   plate_keep_confidence: 0.6  # a found plate replaces its vehicle's zone only when this sure
@@ -56,5 +59,7 @@ check:                        # the labelled check set in data/work/privacy_chec
   min_cover: 0.95             # hidden = fully covered: at least this share of the box (>= 0.95)
 
 proof:                        # the lead's proof sheet (render/proof.py) before a render counts
-  min_person_px: 40           # a person at least this tall in the output is checked ...
-  min_head_cover: 0.5         # ... and flagged when less of its head area is pixelated
+  min_head_px: 18             # a head area at least this tall in the output is checked ...
+  min_head_cover: 0.5         # ... and flagged when less of it is pixelated (after fallbacks)
+  track_iou: 0.3              # one tile per flagged person per shot: a box overlapping this
+  track_gap: 4                # much is the same person up to this many detected frames later

@@ -182,6 +182,21 @@ def _content_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "api_version": data.get("api_version", "v1beta")}
 
 
+def _privacy_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 2 (Stage 7b follow-up, lead 2026-12-08): the head fallback
+    (`fallback.head_min_cover`, 0.5) and proof flags by head size and per person
+    (`proof.min_head_px` 18 replaces `proof.min_person_px`; `track_iou` 0.3, `track_gap` 4)."""
+    fallback, proof = data.get("fallback"), data.get("proof")
+    if not isinstance(fallback, Mapping) or not isinstance(proof, Mapping):
+        return data  # the parser reports the problem
+    proof = {k: v for k, v in proof.items() if k != "min_person_px"}
+    return {
+        **data,
+        "fallback": {"head_min_cover": 0.5, **fallback},
+        "proof": {"min_head_px": 18, "track_iou": 0.3, "track_gap": 4, **proof},
+    }
+
+
 @dataclass(frozen=True)
 class Schema:
     file: str  # e.g. "settings.yaml"
@@ -200,7 +215,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "render": Schema("render.yaml", 2, {0: _unchanged, 1: _render_1_to_2}),
     "flags": Schema("flags.yaml", 1, {0: _unchanged}),
     "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
-    "privacy": Schema("privacy.yaml", 1, {0: _unchanged}),
+    "privacy": Schema("privacy.yaml", 2, {0: _unchanged, 1: _privacy_1_to_2}),
 }
 
 

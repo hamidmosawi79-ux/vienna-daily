@@ -130,3 +130,14 @@ def test_version_0_files_still_load() -> None:
         del data[VERSION_KEY]
         assert parse(data)
     assert real(DEFAULT_SETTINGS)[VERSION_KEY] == 1
+
+
+def test_privacy_version_1_gets_the_head_fallback_and_head_size_flags() -> None:
+    old = {"config_version": 1, "fallback": {"margin": 0.7},
+           "proof": {"min_person_px": 40, "min_head_cover": 0.5}}  # fmt: skip
+    new = upgrade("privacy", old, ValueError)
+    assert new["fallback"] == {"head_min_cover": 0.5, "margin": 0.7}
+    assert new["proof"] == {"min_head_px": 18, "track_iou": 0.3, "track_gap": 4,
+                            "min_head_cover": 0.5}  # fmt: skip
+    broken: dict[str, Any] = {"config_version": 1, "fallback": None, "proof": {}}
+    assert upgrade("privacy", broken, ValueError) == {"fallback": None, "proof": {}}
