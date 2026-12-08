@@ -19,18 +19,25 @@ Run tools as `python -m <tool>`: Windows Smart App Control blocks the unsigned
 
 ## Using the menu
 
-Double-click `vienna.bat` in the project folder (or a desktop shortcut to it: the menu can make
-one, item "Create a desktop shortcut"). Type a number and press Enter; after each task the menu
-comes back. `0` exits.
+Double-click `vienna.bat` in the project folder (or a desktop shortcut to it). The main menu
+contains five sections; choose a section to open its submenu. `0` in a submenu returns to the
+main menu, and `0` in the main menu exits.
 The menu's prompts and status messages are Persian and shaped for right-to-left display;
 `vienna.bat` selects UTF-8 before launch. Exact commands and output from the underlying tools are
-left unchanged.
+left unchanged. Rich colors the framed menu after Persian text shaping: headings are cyan,
+the frame is yellow, choices are green, and exit/back options are red.
 
-- Groups: Health (doctor, version), Footage (scan, list, proxies), Daily fact (make, list
-  pending, approve/reject), Safety (backup, list, restore), Maintenance (tests, update,
-  rollback, database migration, desktop shortcut), Scene plans (draft/dry-run, approve/reject,
-  contact sheet, reject a clip range, test crop) and Privacy proof (inspect before rendering).
-  Scene and later-stage actions appear only when their command entry points exist.
+- Sections: Ingest & Analysis (footage scan/list/proxies and scene plans), Render & Stage 7d
+  (render and privacy proof), Upload & Publish (YouTube, Instagram, TikTok, Facebook and
+  simultaneous publish), Status & Reports (doctor, version, flags and daily facts), and Settings
+  & Tools (backup, restore, tests, update, rollback, migration and desktop shortcut). Scene and
+  privacy actions appear only when their command entry points exist.
+- The platform submenu names are visible, but publishing integrations are not implemented yet;
+  selecting one explains that no publish was attempted. The menu never fakes a successful upload.
+- The render submenu lists MP4s in `<output_dir>/video` and counts them separately from videos
+  ready to upload. A video counts as ready only when its same-name JSON render manifest is valid,
+  its path/size/SHA-256 match, and it has at least one successful QA check. Other videos stay
+  listed as needing review; the inventory never starts an upload.
 - Every task shows the exact command first and its exit code after (`0 (OK)`).
 - Risky tasks ask you to type a word exactly (e.g. `yes`, `RESTORE`, `MIGRATE` or the release
   tag); anything else cancels and nothing runs. Rollback and migration make a fresh backup

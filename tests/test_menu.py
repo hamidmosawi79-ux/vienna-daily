@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.text import Text
 
 from vienna_daily.core.job_lock import LOCK_NAME, TOKEN_ENV, lock_state
 from vienna_daily.devtools import menu
@@ -72,6 +75,7 @@ def context(
         root=Path("D:/proj"),
         python=PY,
         work_dir=tmp_path / "work",
+        output_dir=tmp_path / "output",
         lock_dir=tmp_path / "lock",
         store_dir=tmp_path / "store",
         backup_dir=backup_dir,
@@ -108,12 +112,182 @@ def test_choose_accepts_only_listed_numbers() -> None:
 
 def test_the_menu_is_grouped_and_numbered(tmp_path: Path) -> None:
     ctx, _, _ = context(tmp_path)
-    text = menu.render(ctx, menu.actions(ctx))
+    page = menu.menu_tree(ctx)
+    text = menu.render(ctx, page)
+    expected = [
+        "اسکن و تحلیل صحنه‌ها (Ingest & Analysis)",
+        "رندر و تدوین ویدیو (Render & Stage 7d)",
+        "آپلود و انتشار (Upload & Publish)",
+        "وضعیت و گزارش‌ها (Status & Reports)",
+        "تنظیمات و نگهداری (Settings & Tools)",
+    ]
     assert "=== منوی Vienna Daily (main @ abc1234) ===" in text
-    for group in ("سلامت", "ویدیوها", "Fact روزانه", "ایمنی", "نگهداری"):
-        assert f"\n {group}\n" in text
-    assert "    1  بررسی نصب (doctor)" in text and "    0  خروج" in text
-    assert "مراحل بعدی" not in text  # nothing exists yet
+    assert len(page.entries) == 5
+    assert [entry.label for entry in page.entries] == expected
+    assert all(isinstance(entry, menu.Submenu) for entry in page.entries)
+    publish = page.entries[2]
+    assert isinstance(publish, menu.Submenu)
+    assert [entry.label for entry in publish.entries if isinstance(entry, menu.Submenu)] == [
+        "یوتیوب (YouTube)",
+        "اینستاگرام (Instagram)",
+        "تیک‌تاک (TikTok)",
+        "فیسبوک (Facebook)",
+        "انتشار هم‌زمان",
+    ]
+    assert "    0. خروج" in text
+    assert "doctor" not in text and "proxy" not in text
+
+
+def test_menu_box_keeps_rtl_text_separate_from_rich_styles(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    captured: list[Text] = []
+
+    class RichSink:
+        def __init__(self, **kwargs: object) -> None:
+            assert kwargs == {"markup": False, "highlight": False, "soft_wrap": True}
+
+        def print(self, value: Text) -> None:
+            captured.append(value)
+
+    monkeypatch.setattr(menu, "RichConsole", RichSink)
+    ctx, _, _ = context(tmp_path)
+    menu.Console().say(menu.render(ctx, menu.menu_tree(ctx)))
+
+    assert len(captured) == 1
+    styled = captured[0]
+    assert styled.plain.startswith("\n╭")
+    assert styled.plain.endswith("╯")
+    assert "\x1b[" not in styled.plain
+    colors = {str(span.style) for span in styled.spans}
+    assert {"yellow", "cyan", "green", "red"} <= colors
+
+
+def test_every_existing_action_is_in_exactly_one_submenu(tmp_path: Path) -> None:
+    ctx, _, _ = context(tmp_path)
+    ctx.module_exists = lambda name: (
+        name
+        in {
+            "vienna_daily.scenes.__main__",
+            "vienna_daily.render.proof",
+            "vienna_daily.render.__main__",
+        }
+    )
+    tree = menu.menu_tree(ctx)
+
+    def walk(entries: Sequence[menu.MenuEntry]) -> list[menu.Action]:
+        found: list[menu.Action] = []
+        for entry in entries:
+            if isinstance(entry, menu.Action):
+                found.append(entry)
+            elif isinstance(entry, menu.Submenu):
+                found.extend(walk(entry.entries))
+        return found
+
+    expected = Counter((action.group, action.label) for action in menu.actions(ctx))
+    placed = Counter((action.group, action.label) for action in walk(tree.entries))
+    assert placed == expected
+
+
+def test_publish_platform_menu_is_clear_but_does_not_run_a_command(tmp_path: Path) -> None:
+    ctx, screen, fake = context(tmp_path, ["3", "1", "1", "", "0", "0"])
+    assert menu.loop(ctx) == 0
+    assert fake.ran == []
+    assert screen.text.count("=== منوی Vienna Daily") == 2
+    assert "یوتیوب (YouTube)" in screen.text
+    assert "از طریق API رسمی پیاده‌سازی نشده" in screen.text
+    assert "0. بازگشت به منوی اصلی" in screen.text
+
+
+def test_rendered_video_list_counts_only_outputs_with_matching_successful_qa(
+    tmp_path: Path,
+) -> None:
+    from vienna_daily.contracts import FileRef, RenderManifest, validate
+    from vienna_daily.edit.profiles import load_render_profiles
+
+    ctx, screen, _ = context(tmp_path)
+    video_dir = ctx.output_dir / "video"
+    video_dir.mkdir(parents=True)
+    ready = video_dir / "daily_fact_2026-12-08_vertical_9x16.mp4"
+    ready.write_bytes(b"finished video")
+    unverified = video_dir / "daily_fact_2026-12-08_long_16x9.mp4"
+    unverified.write_bytes(b"missing render report")
+    stale = video_dir / "daily_fact_2026-12-07_vertical_9x16.mp4"
+    stale.write_bytes(b"manifest is out of date")
+    failed_qa = video_dir / "daily_fact_2026-12-06_vertical_9x16.mp4"
+    failed_qa.write_bytes(b"quality check failed")
+    sha = hashlib.sha256(ready.read_bytes()).hexdigest()
+
+    def file_ref(role: str, path: Path | str, size: int, checksum: str) -> dict[str, object]:
+        return FileRef(role=role, path=str(path), size=size, sha256=checksum).model_dump(
+            mode="json"
+        )
+
+    data = {
+        "schema_version": 1,
+        "date": "2026-12-08",
+        "created_at": "2026-12-08T12:00:00+01:00",
+        "code": "test",
+        "config_sha256": "a" * 64,
+        "versions": {"ffmpeg": "8.0"},
+        "profile": load_render_profiles()["vertical_9x16"].model_dump(mode="json"),
+        "encoder": "libx264",
+        "plan": file_ref("shot_plan", "plan.json", 1, "b" * 64),
+        "fact": file_ref("fact", "fact.json", 1, "c" * 64),
+        "sources": [
+            FileRef(role="source", path="source.mp4", size=1, fingerprint="d" * 64).model_dump(
+                mode="json"
+            )
+        ],
+        "shots": [{"id": "s001", "clip": "source.mp4", "start": 0, "end": 6}],
+        "output": file_ref("video", ready, ready.stat().st_size, sha),
+        "qa": [{"name": "profile", "ok": True}],
+    }
+    manifest = validate(RenderManifest, data, "test render manifest")
+    ready.with_suffix(".json").write_text(manifest.model_dump_json(), encoding="utf-8")
+    stale_data = {
+        **data,
+        "output": file_ref("video", stale, stale.stat().st_size, sha),
+    }
+    stale_manifest = validate(RenderManifest, stale_data, "stale render manifest")
+    stale.with_suffix(".json").write_text(stale_manifest.model_dump_json(), encoding="utf-8")
+    failed_qa_data = {
+        **data,
+        "output": file_ref(
+            "video",
+            failed_qa,
+            failed_qa.stat().st_size,
+            hashlib.sha256(failed_qa.read_bytes()).hexdigest(),
+        ),
+        "qa": [{"name": "duration", "ok": False}],
+    }
+    failed_qa_manifest = validate(RenderManifest, failed_qa_data, "failed QA manifest")
+    failed_qa.with_suffix(".json").write_text(
+        failed_qa_manifest.model_dump_json(), encoding="utf-8"
+    )
+
+    menu.rendered_video_list(ctx)
+
+    assert "تعداد ویدیوهای رندرشده: 4" in screen.text
+    assert "آمادهٔ بارگذاری با گزارش و QA موفق: 1" in screen.text
+    assert (
+        ready.name in screen.text
+        and unverified.name in screen.text
+        and stale.name in screen.text
+        and failed_qa.name in screen.text
+    )
+    assert "گزارش رندر کنار فایل پیدا نشد." in screen.text
+    assert "اندازه یا checksum ویدیو با گزارش رندر مطابقت ندارد." in screen.text
+    assert "کنترل کیفیت ناموفق: duration" in screen.text
+
+
+def test_rendered_video_list_reports_zero_without_output_directory(tmp_path: Path) -> None:
+    ctx, screen, _ = context(tmp_path)
+
+    menu.rendered_video_list(ctx)
+
+    assert "تعداد ویدیوهای رندرشده: 0" in screen.text
+    assert "آمادهٔ بارگذاری با گزارش و QA موفق: 0" in screen.text
 
 
 def test_later_stages_appear_only_when_their_command_exists(tmp_path: Path) -> None:
@@ -236,12 +410,13 @@ def test_privacy_proof_requires_an_approved_plan_and_confirmation(tmp_path: Path
 
 
 def test_the_loop_returns_to_the_menu_and_0_exits(tmp_path: Path) -> None:
-    ctx, screen, fake = context(tmp_path, ["abc", "1", "", "99", "0"])
+    ctx, screen, fake = context(tmp_path, ["abc", "1", "1", "99", "1", "", "0", "0"])
     assert menu.loop(ctx) == 0
-    assert fake.modules() == ["-m vienna_daily.devtools.doctor"]
-    assert screen.text.count("=== منوی Vienna Daily") == 4  # shown before each of the 4 choices
-    assert "عددی بین 0 تا 19" in screen.text
-    assert "برای بازگشت به منو Enter بزنید" in screen.text
+    assert fake.modules() == ["-m vienna_daily.ingest --scan"]
+    assert screen.text.count("=== منوی Vienna Daily") == 3
+    assert "عددی بین 0 تا 5" in screen.text
+    assert "عددی بین 0 تا 3" in screen.text
+    assert "برای بازگشت به این فهرست Enter بزنید" in screen.text
 
 
 def test_end_of_input_leaves_the_loop(tmp_path: Path) -> None:
@@ -662,12 +837,12 @@ def test_ctrl_c_or_end_of_input_at_the_pause_leaves_quietly(
 ) -> None:
     class PauseFails(Screen):
         def ask(self, prompt: str) -> str:
-            if prompt.startswith("\nبرای بازگشت"):
+            if prompt.startswith("\nبرای بازگشت به این فهرست"):
                 raise error
             return super().ask(prompt)
 
     ctx, _, fake = context(tmp_path)
-    ctx.screen = PauseFails(["1"])
+    ctx.screen = PauseFails(["4", "1", "1"])
     assert menu.loop(ctx) == 0
     assert fake.modules() == ["-m vienna_daily.devtools.doctor"]
 

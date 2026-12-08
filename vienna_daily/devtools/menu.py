@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.util
+import json
 import logging
 import math
 import os
@@ -36,7 +37,10 @@ from typing import Protocol
 
 import arabic_reshaper
 from bidi import get_display
+from rich.console import Console as RichConsole
+from rich.text import Text
 
+from vienna_daily.contracts import ContractError, RenderManifest, validate
 from vienna_daily.core.config import PROJECT_ROOT
 from vienna_daily.core.job_lock import (
     LOCK_NAME as JOB_LOCK_NAME,
@@ -50,6 +54,7 @@ from vienna_daily.core.job_lock import (
 from vienna_daily.core.job_lock import (
     lock_state as job_lock_state,
 )
+from vienna_daily.publish.core import file_sha256
 from vienna_daily.publish.lock import LOCK_NAME as PUBLISH_LOCK
 from vienna_daily.publish.lock import lock_state as publish_lock_state
 
@@ -76,7 +81,37 @@ class Console:
         return input(display_text(prompt))
 
     def say(self, text: str = "") -> None:
+        if text.startswith("\n╭") and text.rstrip().endswith("╯"):
+            RichConsole(markup=False, highlight=False, soft_wrap=True).print(_styled_menu(text))
+            return
         print(display_text(text), flush=True)
+
+
+def _styled_menu(text: str) -> Text:
+    styled = Text()
+    for index, line in enumerate(text.splitlines()):
+        if index:
+            styled.append("\n")
+        if line.startswith(("╭", "├", "╰")):
+            styled.append(line, style="yellow")
+        elif line.startswith("│") and line.endswith("│"):
+            content = line[1:-1]
+            label = content.lstrip()
+            color = (
+                "cyan"
+                if label.startswith("===")
+                else "red"
+                if label.startswith("0.")
+                else "green"
+                if re.match(r"\d+\.", label)
+                else "yellow"
+            )
+            styled.append("│", style="yellow")
+            styled.append(display_text(content), style=color)
+            styled.append("│", style="yellow")
+        else:
+            styled.append(display_text(line))
+    return styled
 
 
 def display_text(text: str) -> str:
@@ -105,6 +140,7 @@ class Context:
     root: Path
     python: str
     work_dir: Path
+    output_dir: Path
     lock_dir: Path  # core/job_lock: the repository's .git folder (shared by worktrees)
     store_dir: Path
     backup_dir: Path | None
@@ -128,6 +164,28 @@ class Action:
     label: str
     handler: Callable[[Context], None]
     heavy: bool = False
+
+
+@dataclass(frozen=True)
+class Notice:
+    label: str
+    message: str
+
+
+@dataclass(frozen=True)
+class Submenu:
+    label: str
+    entries: tuple[MenuEntry, ...]
+
+
+MenuEntry = Action | Notice | Submenu
+
+
+@dataclass(frozen=True)
+class MenuPage:
+    title: str
+    entries: tuple[MenuEntry, ...]
+    is_root: bool = False
 
 
 # --------------------------------------------------------------------------- running
@@ -242,6 +300,75 @@ def footage_list(ctx: Context) -> None:
 def footage_proxies(ctx: Context) -> None:
     ctx.screen.say("پروکسی‌های غایب یا قدیمی ساخته می‌شوند؛ بازسازی کامل حدود 15 دقیقه زمان می‌برد.")
     execute(ctx, ctx.py("-m", "vienna_daily.ingest", "--scan", "--proxies"))
+
+
+def rendered_video_status(ctx: Context, video: Path) -> tuple[bool, str]:
+    manifest_path = video.with_suffix(".json")
+    try:
+        manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest = validate(RenderManifest, manifest_data, str(manifest_path))
+    except FileNotFoundError:
+        return False, "گزارش رندر کنار فایل پیدا نشد."
+    except (OSError, UnicodeError, json.JSONDecodeError, ContractError) as exc:
+        return False, f"گزارش رندر قابل‌استفاده نیست: {exc}"
+
+    output = Path(manifest.output.path)
+    if not output.is_absolute():
+        output = ctx.root / output
+    if output.resolve() != video.resolve():
+        return False, "مسیر فایل در گزارش رندر با این ویدیو مطابقت ندارد."
+    if manifest.output.role != "video":
+        return False, "نقش خروجی در گزارش رندر «video» نیست."
+    if manifest.output.sha256 is None:
+        return False, "گزارش رندر checksum ویدیو را ندارد."
+
+    try:
+        before = video.stat()
+        checksum = file_sha256(video)
+        after = video.stat()
+    except OSError as exc:
+        return False, f"خواندن فایل ویدیو ممکن نشد: {exc}"
+    if before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns:
+        return False, "فایل هنگام بررسی تغییر کرد."
+    if after.st_size != manifest.output.size or checksum != manifest.output.sha256:
+        return False, "اندازه یا checksum ویدیو با گزارش رندر مطابقت ندارد."
+    if not manifest.qa:
+        return False, "کنترل کیفیت در گزارش رندر ثبت نشده است."
+    failed = [check.name for check in manifest.qa if not check.ok]
+    if failed:
+        return False, f"کنترل کیفیت ناموفق: {', '.join(failed)}"
+    return True, "همهٔ کنترل‌های QA موفق هستند."
+
+
+def rendered_video_list(ctx: Context) -> None:
+    video_dir = ctx.output_dir / "video"
+    try:
+        videos = sorted(
+            (
+                path
+                for path in video_dir.iterdir()
+                if path.is_file() and path.suffix.lower() == ".mp4"
+            ),
+            key=lambda path: path.name.casefold(),
+        )
+    except FileNotFoundError:
+        videos = []
+    except OSError as exc:
+        raise MenuError(f"فهرست ویدیوهای {video_dir} خوانده نشد: {exc}") from exc
+
+    statuses = [(video, *rendered_video_status(ctx, video)) for video in videos]
+    ready = sum(is_ready for _, is_ready, _ in statuses)
+    ctx.screen.say("مسیر پوشهٔ ویدیوها:")
+    ctx.screen.say(str(video_dir))
+    ctx.screen.say(f"تعداد ویدیوهای رندرشده: {len(videos)}")
+    ctx.screen.say(f"آمادهٔ بارگذاری با گزارش و QA موفق: {ready}")
+    if not videos:
+        ctx.screen.say("هنوز فایل MP4 رندرشده‌ای در این پوشه وجود ندارد.")
+        return
+    for video, is_ready, detail in statuses:
+        ctx.screen.say(video.name)
+        state = "آمادهٔ بارگذاری" if is_ready else "نیازمند بررسی"
+        ctx.screen.say(f"وضعیت: {state} — {detail}")
 
 
 def fact_make(ctx: Context) -> None:
@@ -556,6 +683,11 @@ def actions(ctx: Context) -> list[Action]:
     found = [
         Action("1 سلامت", "بررسی نصب (doctor)", health_doctor),
         Action("1 سلامت", "نمایش نسخه، شاخه، commit و قابلیت‌های فعال", health_version),
+        Action(
+            "9 ویدیوهای آماده",
+            "فهرست ویدیوهای رندرشده و آمادهٔ بارگذاری",
+            rendered_video_list,
+        ),
         Action("2 ویدیوها", "پویش پوشهٔ ویدیوها", footage_scan, heavy=True),
         Action("2 ویدیوها", "فهرست کلیپ‌ها", footage_list),
         Action("2 ویدیوها", "ساخت یا به‌روزرسانی proxyها", footage_proxies, heavy=True),
@@ -624,21 +756,107 @@ def actions(ctx: Context) -> list[Action]:
     return found
 
 
+def menu_tree(ctx: Context) -> MenuPage:
+    grouped: dict[str, list[Action]] = {}
+    for action in actions(ctx):
+        grouped.setdefault(action.group, []).append(action)
+
+    def action_submenu(group: str, label: str) -> Submenu | None:
+        entries = tuple(grouped.get(group, ()))
+        return Submenu(label, entries) if entries else None
+
+    def platform_submenu(label: str, platform: str) -> Submenu:
+        return Submenu(
+            label,
+            (
+                Notice(
+                    "این قابلیت هنوز پیاده‌سازی نشده است",
+                    f"انتشار در {platform} هنوز از طریق API رسمی پیاده‌سازی نشده؛ "
+                    "هیچ چیزی منتشر نشد.",
+                ),
+            ),
+        )
+
+    ingest_entries = [
+        action_submenu("2 ویدیوها", "ویدیوهای خام و پروکسی‌ها"),
+        action_submenu("6 طرح صحنه", "تحلیل صحنه‌ها و طرح نماها"),
+    ]
+    render_actions = tuple(grouped.get("8 مراحل بعدی", ()))
+    video_entries = tuple(grouped.get("9 ویدیوهای آماده", ()))
+    render_entries: tuple[MenuEntry, ...] = video_entries + (
+        render_actions
+        if render_actions
+        else (Notice("فرمان رندر در دسترس نیست", "رندر تا زمان آماده‌شدن فرمان CLI اجرا نمی‌شود."),)
+    )
+    render_submenus = [
+        Submenu("رندر و تدوین", render_entries),
+        action_submenu("7 بررسی حریم خصوصی", "بررسی حریم خصوصی پیش از رندر"),
+    ]
+    report_submenus = (
+        action_submenu("1 سلامت", "سلامت، نسخه و قابلیت‌ها"),
+        action_submenu("3 Fact روزانه", "Factهای روزانه"),
+    )
+    tool_submenus = (
+        action_submenu("4 ایمنی", "پشتیبان‌گیری و بازیابی"),
+        action_submenu("5 نگهداری", "ابزارهای نگهداری"),
+    )
+
+    return MenuPage(
+        "منوی اصلی",
+        (
+            Submenu(
+                "اسکن و تحلیل صحنه‌ها (Ingest & Analysis)",
+                tuple(entry for entry in ingest_entries if entry is not None),
+            ),
+            Submenu(
+                "رندر و تدوین ویدیو (Render & Stage 7d)",
+                tuple(entry for entry in render_submenus if entry is not None),
+            ),
+            Submenu(
+                "آپلود و انتشار (Upload & Publish)",
+                (
+                    platform_submenu("یوتیوب (YouTube)", "YouTube"),
+                    platform_submenu("اینستاگرام (Instagram)", "Instagram"),
+                    platform_submenu("تیک‌تاک (TikTok)", "TikTok"),
+                    platform_submenu("فیسبوک (Facebook)", "Facebook"),
+                    platform_submenu("انتشار هم‌زمان", "چند پلتفرم"),
+                ),
+            ),
+            Submenu(
+                "وضعیت و گزارش‌ها (Status & Reports)",
+                tuple(entry for entry in report_submenus if entry is not None),
+            ),
+            Submenu(
+                "تنظیمات و نگهداری (Settings & Tools)",
+                tuple(entry for entry in tool_submenus if entry is not None),
+            ),
+        ),
+        is_root=True,
+    )
+
+
 # ------------------------------------------------------------------------------ menu
 
 
-def render(ctx: Context, items: Sequence[Action]) -> str:
-    branch = ctx.git(["branch", "--show-current"]) or "HEAD جداشده"
-    commit = ctx.git(["rev-parse", "--short", "HEAD"]) or "?"
-    lines = ["", f"=== منوی Vienna Daily ({branch} @ {commit}) ==="]
-    group = ""
-    for number, item in enumerate(items, 1):
-        if item.group != group:
-            group = item.group
-            lines.append(f" {group[2:]}")
-        lines.append(f"   {number:>2}  {item.label}")
-    lines.append("    0  خروج")
-    return "\n".join(lines)
+def render(ctx: Context, page: MenuPage) -> str:
+    if page.is_root:
+        branch = ctx.git(["branch", "--show-current"]) or "HEAD جداشده"
+        commit = ctx.git(["rev-parse", "--short", "HEAD"]) or "?"
+        title = f"منوی Vienna Daily ({branch} @ {commit})"
+    else:
+        title = page.title
+    content = [f"=== {title} ==="]
+    for number, entry in enumerate(page.entries, 1):
+        content.append(f"   {number}. {entry.label}")
+    content.append("    0. خروج" if page.is_root else "    0. بازگشت به منوی اصلی")
+    width = max(24, max(len(line) for line in content))
+    top = f"╭{'─' * (width + 2)}╮"
+    divider = f"├{'─' * (width + 2)}┤"
+    bottom = f"╰{'─' * (width + 2)}╯"
+    lines = [top, f"│ {content[0].ljust(width)} │", divider]
+    lines.extend(f"│ {line.ljust(width)} │" for line in content[1:])
+    lines.append(bottom)
+    return "\n" + "\n".join(lines)
 
 
 def choose(text: str, count: int) -> int | None:
@@ -675,24 +893,34 @@ def _log_traceback(path: Path) -> None:
 
 
 def loop(ctx: Context) -> int:
-    items = actions(ctx)
+    root = menu_tree(ctx)
+    page = root
     while True:
-        ctx.screen.say(render(ctx, items))
+        ctx.screen.say(render(ctx, page))
         try:
             answer = ctx.screen.ask("شمارهٔ گزینه را وارد کنید: ")
         except (EOFError, KeyboardInterrupt):
             return 0
-        number = choose(answer, len(items))
+        number = choose(answer, len(page.entries))
         if number is None:
-            ctx.screen.say(f"عددی بین 0 تا {len(items)} وارد کنید.")
+            ctx.screen.say(f"عددی بین 0 تا {len(page.entries)} وارد کنید.")
             continue
         if number == 0:
-            return 0
-        item = items[number - 1]
-        ctx.screen.say(f"\n--- {item.label} ---")
-        perform(ctx, item)
+            if page.is_root:
+                return 0
+            page = root
+            continue
+        entry = page.entries[number - 1]
+        if isinstance(entry, Submenu):
+            page = MenuPage(entry.label, entry.entries)
+            continue
+        if isinstance(entry, Notice):
+            ctx.screen.say(entry.message)
+        else:
+            ctx.screen.say(f"\n--- {entry.label} ---")
+            perform(ctx, entry)
         try:
-            ctx.screen.ask("\nبرای بازگشت به منو Enter بزنید...")
+            ctx.screen.ask("\nبرای بازگشت به این فهرست Enter بزنید...")
         except (EOFError, KeyboardInterrupt):
             return 0
 
@@ -740,6 +968,7 @@ def build_context(screen: Screen | None = None) -> Context:
         root=root,
         python=sys.executable,
         work_dir=paths.work_dir,
+        output_dir=paths.output_dir,
         lock_dir=lock_dir(root, paths.work_dir),
         store_dir=paths.store_dir,
         backup_dir=config.backup_dir,

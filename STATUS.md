@@ -370,12 +370,24 @@ their own git worktree and log the commit SHA.
   scale -> per-profile H.264 segment -> join; sections and fades from `video:` in
   config/render.yaml. Tested end to end on synthetic frames (libx264 in CI; h264_qsv checked
   locally). HDR sources are refused.
-- Console menu (local validation; GitHub CI pending): guided scene-plan, privacy-proof,
-  maintenance and safety actions; Persian prompts, labels and status messages are shaped with
-  `arabic-reshaper` and `python-bidi`. Standard streams and Python child processes use UTF-8;
-  `vienna.bat` selects code page 65001. Exact commands and child-tool output remain unchanged.
-  Validation: 1,681 passed, 2 skipped, 2 deselected; 99.42% coverage; Ruff, formatting and mypy
-  pass. Actual `vienna.bat` launch and menu exit (`0`) smoke-tested. GitHub CI remains pending.
+- Persian CLI menu (local validation): hierarchical five-section root, with the existing
+  actions preserved in their submenus; every submenu's `0` returns to the root. The menu is
+  framed; Rich 13.9.4 colors its headings cyan, frame yellow, options green, and exit/back red.
+  Rich styling is applied after `arabic-reshaper` / `python-bidi`; standard streams and Python
+  child processes use UTF-8, and `vienna.bat` selects code page 65001. Publishing platform
+  entries remain explicit non-executing notices until official API integrations exist.
+  The render submenu inventories MP4s under `output_dir/video`; a file is counted as upload
+  ready only with a valid same-name JSON render manifest, matching path/size/SHA-256 and at
+  least one successful QA check. Current checkout has no video output folder (0 videos).
+  Validation: full pytest passes with 99% coverage; all 81 menu tests pass; Ruff, formatting
+  and mypy pass. The full pre-commit run is blocked only by detect-secrets flagging an untracked
+  local config file; that file was not opened or modified. Actual `vienna.bat` inventory and
+  menu exit (`0`) smoke-tested. A later status check found local files staged unexpectedly;
+  staging was removed without changing their working-tree contents. Cause is unverified.
+  GitHub PR #56 checks are red on the Windows runner in the existing
+  `tests/test_render_chain.py::test_a_shot_read_only_in_part_is_never_rendered` test
+  (`PermissionError`, WinError 32 deleting `long_16x9.png`); this occurred in two CI runs.
+  The new menu changes remain local and have not been pushed to the PR.
 
 ## Next
 - Stage 7d implementation (local validation; GitHub CI pending): `render/chain.py` applies the
