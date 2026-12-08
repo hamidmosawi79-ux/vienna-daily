@@ -400,3 +400,27 @@ def test_padding_keeps_plate_coordinates(
     (plate,) = detectors._lpd(image, 320)
     assert plate.x == pytest.approx((168 - 16) / 3.2) and plate.w == pytest.approx(32 / 3.2)
     assert plate.y == pytest.approx((104 - 4) / 3.2) and plate.h == pytest.approx(8 / 3.2)
+
+
+def test_padding_keeps_coordinates_when_x_and_y_scale_differ(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image = np.zeros((101, 333, 3), np.uint8)  # longest 640: 640 x 194 (rounded), pad to 256
+    canvas, sx, sy = det.lpd_input(image, 640)
+    assert canvas.shape[:2] == (256, 640) and sx == 640 / 333 and sy == 194 / 101 and sx != sy
+    priors = lpd_priors(640, 256)
+    n = len(priors)
+    loc, conf, iou = (np.zeros((n, 14), np.float32), np.zeros((n, 2), np.float32),
+                      np.zeros((n, 1), np.float32))  # fmt: skip
+    i = int(np.flatnonzero((np.abs(priors[:, 0] * 640 - 168) < 1e-3)
+                           & (np.abs(priors[:, 1] * 256 - 104) < 1e-3)
+                           & (np.abs(priors[:, 2] * 640 - 32) < 1e-3))[0])  # fmt: skip
+    loc[i, 3] = np.log(0.25) / 0.2
+    conf[i, 1], iou[i, 0] = 1.0, 1.0
+    monkeypatch.setattr(detectors, "_plates", FakeNet((loc, conf, iou)))
+    (plate,) = detectors._lpd(image, 640)
+    assert plate.x == pytest.approx((168 - 16) / sx, rel=1e-4)
+    assert plate.y == pytest.approx((104 - 4) / sy, rel=1e-4)
+    assert plate.w == pytest.approx(32 / sx, rel=1e-4) and plate.h == pytest.approx(
+        8 / sy, rel=1e-4
+    )
