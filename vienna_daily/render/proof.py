@@ -7,10 +7,13 @@ Every shot is detected as the render detects it (the source, every `every_nth_fr
 frame, only inside the output windows). The sheet shows, with the windows (white), the
 pixelated areas (cyan) and the flagged people (magenta):
 
+- a summary page first: the flagged people per shot, most first;
 - 3 frames per shot: its first, middle and last detected frame;
-- EVERY detected frame where a person was found whose head area is not pixelated (the person
-  is at least `proof.min_person_px` tall in the output, and less than `proof.min_head_cover`
-  of the head area is covered): a face there may be visible.
+- one tile per FLAGGED PERSON per shot, at the detected frame where that person's head area is
+  largest: a person whose head area (inside the output region) is at least `proof.min_head_px`
+  tall in the output and, after every fallback, less than `proof.min_head_cover` covered. A
+  face there may be visible. The same person in later frames (box overlap `proof.track_iou`,
+  at most `proof.track_gap` detected frames later) is the same flag, not a new tile.
 
 Each shot's tiles name the clip and time range for `scenes --reject-range CLIP START END`.
 Written to <work_dir>/privacy_proof/<plan stem>/proof-NN.png and proof.json (nothing in git).
@@ -39,7 +42,7 @@ from vienna_daily.core import ConfigError, build_paths, load_config
 from vienna_daily.ingest.settings import load_ingest_settings
 from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
 from vienna_daily.render.inputs import RenderInputError, approved_plan, check_sources
-from vienna_daily.render.masks import Rect, cover, output_areas
+from vienna_daily.render.masks import Rect, cover, head_area, output_areas
 from vienna_daily.render.privacy_settings import PrivacySettings, load_privacy_settings
 from vienna_daily.render.windows import Window, WindowError, region, shot_windows
 from vienna_daily.scenes.analysis import AnalysisError, Tools
@@ -65,18 +68,75 @@ class ProofError(Exception):
     """A shot's frames cannot be read."""
 
 
+def visible_head(
+    person: Box, s: PrivacySettings, box: tuple[int, int, int, int]
+) -> tuple[float, float, float, float] | None:
+    """The part of a person's head area inside the output region `box` (None: outside)."""
+    x, y, w, h = head_area(person, s)
+    x0, y0 = max(x, box[0]), max(y, box[1])
+    x1, y1 = min(x + w, box[2]), min(y + h, box[3])
+    return (x0, y0, x1 - x0, y1 - y0) if x1 > x0 and y1 > y0 else None
+
+
 def flagged(
-    boxes: Sequence[Box], areas: Sequence[Rect], s: PrivacySettings, scale: float
-) -> list[Box]:
-    """People tall enough in the output whose head area is not (enough) pixelated."""
+    boxes: Sequence[Box], areas: Sequence[Rect], s: PrivacySettings, scale: float,
+    box: tuple[int, int, int, int],
+) -> list[Box]:  # fmt: skip
+    """People whose head area in the output region is at least `proof.min_head_px` tall in the
+    output and less than `proof.min_head_cover` pixelated."""
     found = []
     for b in boxes:
-        if b.kind != "person" or b.h * scale < s.proof.min_person_px:
+        head = visible_head(b, s, box) if b.kind == "person" else None
+        if head is None or head[3] * scale < s.proof.min_head_px:
             continue
-        head = (b.x, b.y, b.w, b.h * s.fallback.head_share)
         if cover(head, areas) < s.proof.min_head_cover:
             found.append(b)
     return found
+
+
+def iou(a: Box, b: Box) -> float:
+    w = min(a.x1, b.x1) - max(a.x, b.x)
+    h = min(a.y1, b.y1) - max(a.y, b.y)
+    if w <= 0 or h <= 0:
+        return 0.0
+    inter = w * h
+    return inter / (a.w * a.h + b.w * b.h - inter)
+
+
+@dataclass(eq=False)  # compared by identity (the tile is an array)
+class Track:
+    """One flagged person in one shot: where it was last seen and its best tile."""
+
+    last: Box
+    seen: int  # detected frame index
+    head_px: float  # largest head area height in the output so far
+    at: float  # source seconds of that frame
+    tile: np.ndarray[Any, Any] | None = None
+
+
+def follow(tracks: list[Track], people: Sequence[Box], index: int, s: PrivacySettings
+           ) -> list[Track]:  # fmt: skip
+    """The track of each flagged person of detected frame `index` (a new one when no recent
+    track overlaps it enough). Pairs are matched by overlap, best first; each track takes at
+    most one person per frame."""
+    pairs = sorted(((iou(p, t.last), i, j) for i, p in enumerate(people)
+                    for j, t in enumerate(tracks) if index - t.seen <= s.proof.track_gap),
+                   reverse=True)  # fmt: skip
+    chosen: dict[int, Track] = {}
+    taken: set[int] = set()
+    for overlap, i, j in pairs:
+        if overlap >= s.proof.track_iou and i not in chosen and j not in taken:
+            chosen[i] = tracks[j]
+            taken.add(j)
+    result = []
+    for i, p in enumerate(people):
+        track = chosen.get(i)
+        if track is None:
+            track = Track(p, index, 0.0, 0.0)
+            tracks.append(track)
+        track.last, track.seen = p, index
+        result.append(track)
+    return result
 
 
 @dataclass
@@ -87,6 +147,7 @@ class ShotProof:
     end: float
     detected: int = 0
     flagged_frames: list[float] = field(default_factory=list)  # source seconds
+    people: list[Track] = field(default_factory=list)  # one per flagged person
     tiles: list[np.ndarray[Any, Any]] = field(default_factory=list)
 
 
@@ -124,8 +185,8 @@ def prove_shot(
     shot: Shot, windows: Sequence[Window], frames: Frames, detectors: Detectors,
     s: PrivacySettings, size: tuple[int, int],
 ) -> ShotProof:  # fmt: skip
-    """Detect one shot; keep tiles of its first, middle and last frame and of every frame with
-    a flagged person."""
+    """Detect one shot; keep tiles of its first, middle and last frame and one per flagged
+    person (its frame with the largest head area)."""
     box = region(windows)
     proof = ShotProof(shot.id, shot.clip, shot.start, shot.end)
     if box is None:
@@ -143,13 +204,20 @@ def prove_shot(
         found = [Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score)
                  for b in detectors.detect(image)]  # fmt: skip
         areas = output_areas(found, s, size, windows)
-        people = flagged(found, areas, s, scale)
+        people = flagged(found, areas, s, scale, box)
         proof.detected += 1
         at = shot.start + t
         if people:
             proof.flagged_frames.append(round(at, 3))
-            text = f"{shot.id} {name} {at:.2f}s PERSON x{len(people)}"
-            proof.tiles.append(_tile(image, (x0, y0), windows, areas, people, text))
+        for person, track in zip(people, follow(proof.people, people, proof.detected, s),
+                                 strict=True):  # fmt: skip
+            visible = visible_head(person, s, box)
+            head = visible[3] * scale if visible else 0.0  # what the viewer sees of it
+            if head > track.head_px:  # this person's best frame so far: its tile
+                n = proof.people.index(track) + 1
+                text = f"{shot.id} {name} {at:.2f}s PERSON {n} head {head:.0f}px"
+                track.head_px, track.at = head, at
+                track.tile = _tile(image, (x0, y0), windows, areas, [person], text)
         last = (at, image, areas, people)  # only three frames are kept per shot
         first = first or last
         if proof.detected - 1 == middle_index:
@@ -160,11 +228,11 @@ def prove_shot(
         raise ProofError(f"shot {shot.id}: only {proof.detected} of about {expected} "
                          f"frames were read from {shot.clip}")  # fmt: skip
     reject = f"reject: {shot.id} {name} {shot.start:.0f} {shot.end:.0f}"
-    for i, (label, pick) in enumerate((("start", first), ("middle", middle or last),
-                                       ("end", last))):  # fmt: skip
+    for label, pick in (("start", first), ("middle", middle or last), ("end", last)):
         at, image, areas, people = pick
         text = f"{reject}  {label} {at:.2f}s"
-        proof.tiles.insert(i, _tile(image, (x0, y0), windows, areas, people, text))
+        proof.tiles.append(_tile(image, (x0, y0), windows, areas, people, text))
+    proof.tiles += [p.tile for p in proof.people if p.tile is not None]
     return proof
 
 
@@ -227,6 +295,37 @@ def pages(tiles: Sequence[np.ndarray[Any, Any]]) -> list[np.ndarray[Any, Any]]:
     return out
 
 
+def summary_pages(shots: Sequence[ShotProof]) -> list[np.ndarray[Any, Any]]:
+    """The first page(s): flagged people per shot, most first, in two columns."""
+    width, height = COLUMNS * TILE[0], ROWS * TILE[1]
+    line, top = 30, 70
+    per_column = (height - top) // line
+    ranked = sorted((p for p in shots if p.people), key=lambda p: (-len(p.people), p.shot))
+    lines = [f"{p.shot}  {Path(p.clip).name}  {p.start:.0f}-{p.end:.0f}s  "
+             f"{len(p.people)} flagged person(s), {len(p.flagged_frames)} frames"
+             for p in ranked]  # fmt: skip
+    clear = len(shots) - len(ranked)
+    lines.append(f"{clear} of {len(shots)} shots: no flagged person")
+    lines.append("Flags check the fallbacks: a face outside the top of a found person, or of a")
+    lines.append("person not found at all, is not flagged (docs/MODELS.md). Look at every tile.")
+    out = []
+    for start in range(0, len(lines), 2 * per_column):
+        page = np.zeros((height, width, 3), np.uint8)
+        title = (
+            f"PROOF SUMMARY: {sum(len(p.people) for p in shots)} flagged people in "
+            f"{len(ranked)} shots (head >= min_head_px, < min_head_cover pixelated)"
+        )
+        cv2.putText(page, title, (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, WHITE, 2,
+                    cv2.LINE_AA)  # fmt: skip
+        for i, text in enumerate(lines[start : start + 2 * per_column]):
+            x = 20 + (i // per_column) * (width // 2)
+            y = top + (i % per_column) * line + 20
+            cv2.putText(page, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.65, WHITE, 1,
+                        cv2.LINE_AA)  # fmt: skip
+        out.append(page)
+    return out
+
+
 def prove(
     plan: ShotPlan, frames: Frames, detectors: Detectors, s: PrivacySettings, folder: Path
 ) -> dict[str, Any]:
@@ -237,12 +336,13 @@ def prove(
     for shot in plan.shots:
         shots.append(prove_shot(shot, shot_windows(plan, shot.id), frames, detectors, s,
                                 sizes[shot.clip]))  # fmt: skip
-        print(f"{shot.id}: {shots[-1].detected} frames, {len(shots[-1].flagged_frames)} flagged")
+        print(f"{shot.id}: {shots[-1].detected} frames, {len(shots[-1].people)} flagged people "
+              f"({len(shots[-1].flagged_frames)} frames)", flush=True)  # fmt: skip
     seconds = time.perf_counter() - started
     folder.mkdir(parents=True, exist_ok=True)
     for old in folder.glob("proof-*.png"):
         old.unlink()  # a re-run replaces the sheets (rebuildable work data)
-    sheets = pages([t for p in shots for t in p.tiles])
+    sheets = summary_pages(shots) + pages([t for p in shots for t in p.tiles])
     for i, page in enumerate(sheets, 1):
         write_png(folder / f"proof-{i:02d}.png", page)
     detected = sum(p.detected for p in shots)
@@ -254,8 +354,12 @@ def prove(
         "frames_detected": detected,
         "seconds_per_frame": seconds / detected if detected else 0.0,
         "sheets": len(sheets),
+        "flagged_people": sum(len(p.people) for p in shots),
+        "flagged_frames": sum(len(p.flagged_frames) for p in shots),
         "shots": [{"shot": p.shot, "clip": p.clip, "start": p.start, "end": p.end,
-                   "detected": p.detected, "flagged_frames": p.flagged_frames} for p in shots],
+                   "detected": p.detected, "flagged_frames": p.flagged_frames,
+                   "flagged_people": [{"at": round(k.at, 3), "head_px": round(k.head_px, 1)}
+                                      for k in p.people]} for p in shots],
     }  # fmt: skip
     (folder / "proof.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
@@ -277,8 +381,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             ProofError, OSError) as exc:  # fmt: skip
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    flagged_total = sum(len(s["flagged_frames"]) for s in summary["shots"])
-    print(f"PROOF: {summary['frames_detected']} frames, {flagged_total} flagged, "
+    print(f"PROOF: {summary['frames_detected']} frames, {summary['flagged_people']} flagged "
+          f"people ({summary['flagged_frames']} frames), "
           f"{summary['seconds_per_frame']:.2f} s per frame; {summary['sheets']} sheets in "
           f"{folder} - review them before any render is accepted")  # fmt: skip
     return 0

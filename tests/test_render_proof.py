@@ -16,6 +16,7 @@ from test_render_inputs import AT, a_plan
 from vienna_daily.contracts.scenes import Shot
 from vienna_daily.render import proof
 from vienna_daily.render.detectors import Box
+from vienna_daily.render.masks import output_areas
 from vienna_daily.render.privacy_settings import load_privacy_settings
 from vienna_daily.render.windows import Window, shot_windows
 from vienna_daily.scenes import plan as plan_module
@@ -51,23 +52,58 @@ def frames_of(count: int | None = None) -> proof.Frames:
     return frames
 
 
+REGION = (0, 0, 3840, 2160)
+
+
 def test_people_are_flagged_when_their_head_area_is_not_pixelated() -> None:
-    tall = Box("person", 100, 100, 40, 200, 0.9)  # 100 px in the output (scale 0.5)
-    small = Box("person", 500, 100, 10, 60, 0.9)  # 30 px: below proof.min_person_px
-    assert proof.flagged([tall, small], [], S, 0.5) == [tall]
+    tall = Box("person", 100, 100, 40, 200, 0.9)  # head area 22 px in the output (scale 0.5)
+    small = Box("person", 500, 100, 10, 120, 0.9)  # 13 px: below proof.min_head_px
+    assert proof.flagged([tall, small], [], S, 0.5, REGION) == [tall]
     head = (100, 100, 140, 100 + int(200 * S.fallback.head_share) + 1)
-    assert proof.flagged([tall], [head], S, 0.5) == []
+    assert proof.flagged([tall], [head], S, 0.5, REGION) == []
+    assert proof.flagged([tall], [], S, 0.5, (0, 0, 3840, 120)) == []  # 20 of 44 px visible
+    assert proof.flagged([tall], [], S, 0.5, (2000, 0, 3840, 2160)) == []  # head outside
 
 
-def test_a_shot_gives_three_frames_and_every_flagged_frame(tmp_path: Path) -> None:
+def test_the_same_person_is_one_track() -> None:
+    a, b = Box("person", 0, 0, 100, 200, 0.9), Box("person", 1000, 0, 100, 200, 0.9)
+    moved = Box("person", 10, 0, 100, 200, 0.9)
+    tracks: list[proof.Track] = []
+    first = proof.follow(tracks, [a, b], 1, S)
+    assert len(tracks) == 2 and first == tracks
+    assert proof.follow(tracks, [moved], 1 + S.proof.track_gap, S) == [tracks[0]]
+    proof.follow(tracks, [b], 2 + 2 * S.proof.track_gap, S)  # seen too long ago: a new person
+    assert len(tracks) == 3
+    twins = proof.follow(tracks, [moved, moved], 2 + S.proof.track_gap, S)
+    assert {id(t) for t in twins} == {id(tracks[0]), id(tracks[3])}  # one person per track
+    assert proof.iou(a, b) == 0.0
+
+
+def test_the_summary_page_ranks_shots_by_flagged_people() -> None:
+    shots = [proof.ShotProof(f"s{i:02d}", "C:/x/clip.MP4", 0, 6) for i in range(80)]
+    for i, p in enumerate(shots[:75]):
+        p.people = [proof.Track(Box("person", 0, 0, 1, 1, 1), 0, 20, 1)] * (i % 3 + 1)
+    pages = proof.summary_pages(shots)
+    assert len(pages) == 2 and pages[0].shape == (3 * 360, 4 * 640, 3)
+    assert len(proof.summary_pages(shots[75:])) == 1  # nothing flagged: still one page
+
+
+def test_a_shot_gives_three_frames_and_one_tile_per_flagged_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     long = a_plan(tmp_path).shots[0]
     shot = long.model_copy(update={"end": long.start + 0.3})  # 4 frames at 14.985 fps
-    person = Box("person", 100, 100, 40, 150, 0.9)  # 75 px out: checked, no head fallback
+    person = Box("person", 100, 100, 40, 200, 0.9)  # head area 22 px out: checked
     plain = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
     assert plain.detected == 4 and plain.flagged_frames == [] and len(plain.tiles) == 3
     assert all(t.shape == (proof.TILE[1], proof.TILE[0], 3) for t in plain.tiles)
-    busy = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([person]), S, SIZE)  # type: ignore[arg-type]
-    assert len(busy.flagged_frames) == 4 and len(busy.tiles) == 3 + 4
+    covered = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([person]), S, SIZE)  # type: ignore[arg-type]
+    assert covered.flagged_frames == [] and len(covered.tiles) == 3  # the fallbacks cover it
+    monkeypatch.setattr(proof, "output_areas", lambda *args: [])  # as if nothing pixelated
+    other = Box("person", 2000, 100, 40, 200, 0.9)
+    busy = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([person, other]), S, SIZE)  # type: ignore[arg-type]
+    assert len(busy.flagged_frames) == 4 and len(busy.people) == 2
+    assert len(busy.tiles) == 3 + 2  # one tile per flagged person, not per frame
     assert busy.flagged_frames[0] == pytest.approx(shot.start)
     short = shot.model_copy(update={"end": shot.start + 0.05})  # less than one frame expected
     one = proof.prove_shot(short, [WIDE], frames_of(1), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
@@ -165,7 +201,7 @@ def test_the_cli_proves_an_approved_plan_only(
         store_dir=store, work_dir=work))  # fmt: skip
     monkeypatch.setattr(proof, "load_ingest_settings", lambda: SimpleNamespace(source=source))
     monkeypatch.setattr(Tools, "find", classmethod(lambda cls: None))
-    person = Box("person", 100, 100, 40, 150, 0.9)
+    person = Box("person", 100, 100, 40, 400, 0.9)
     monkeypatch.setattr(proof, "Detectors", lambda settings: FakeDetectors([person]))
     monkeypatch.setattr(proof, "stream", lambda tools: frames_of())
     assert proof.main(["--plan", path.name]) == 1
@@ -182,7 +218,23 @@ def test_the_cli_proves_an_approved_plan_only(
         int(s.seconds * proof.OUTPUT_FPS / 2) for s in plan.shots
     )
     assert summary["every_nth_frame"] == S.detection.every_nth_frame
-    assert all(len(s["flagged_frames"]) in (0, s["detected"]) for s in summary["shots"])
-    assert any(s["flagged_frames"] for s in summary["shots"])  # the 16:9-only shots (scale < 0.66)
+    assert summary["flagged_people"] == 0  # the head fallback covers every person
+    assert all(s["flagged_people"] == [] for s in summary["shots"])
     assert not (folder / "proof-old.png").exists() and (folder / "proof-01.png").exists()
     assert [w.profile for w in shot_windows(plan, plan.shots[0].id)]  # the plan has windows
+
+
+def test_tracks_match_the_best_overlap_first() -> None:
+    left, right = Box("person", 0, 0, 100, 200, 0.9), Box("person", 60, 0, 100, 200, 0.9)
+    tracks: list[proof.Track] = []
+    proof.follow(tracks, [left, right], 1, S)
+    near_right = Box("person", 50, 0, 100, 200, 0.9)  # overlaps both; best with the right one
+    near_left = Box("person", 5, 0, 100, 200, 0.9)
+    got = proof.follow(tracks, [near_right, near_left], 2, S)
+    assert got == [tracks[1], tracks[0]] and len(tracks) == 2
+
+
+def test_after_the_fallbacks_no_person_is_left_flagged() -> None:
+    people = [Box("person", 100 + 300 * i, 100, 40 + 20 * i, 200 + 150 * i, 0.9) for i in range(6)]
+    areas = output_areas(people, S, SIZE, [WIDE])
+    assert proof.flagged(people, areas, S, 0.5, REGION) == []

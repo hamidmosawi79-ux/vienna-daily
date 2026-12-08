@@ -37,7 +37,13 @@ Plates: 100 % (60/60 plan frames, 76/76 overall, 39b8baa). Tried without reachin
 judging and YOLOX tiles (80 %), YuNet on 2x upscaled tiles (87 %). The remaining misses are
 faces 10-35 px wide with no person detected around them (f006, f008, f013/f014, f015).
 
-Therefore: the face gate is a floor at the measured level (`check.min_recall_face` 0.866, no
+Head fallback (2026-12-08, 8b67cb4): ANY person found whose head area (top 22 % of the box) is
+less than half covered gets it pixelated (`fallback.head_min_cover`). Faces: 43 of 45 = 95.6 %
+(plan frames and all frames); left: f013/f014, one 10 px face with no person found. Extra
+pixelated area: +0.05 points of the output on plan frames (16:9 15.36 -> 15.40 %, 9:16
+12.67 -> 12.69 %). The floor is now 0.955.
+
+Therefore: the face gate is a floor at the measured level (`check.min_recall_face` 0.955, no
 regression), plates keep 95 %. Compensating controls: the lead's proof sheet before any render
 is accepted (`python -m vienna_daily.render.proof`), and a Stage 6 penalty for shots with
 people close to the camera (YOLOX-s on the analysis proxies; `people` in config/scenes.yaml). A stronger face model needs a publisher's clear weight

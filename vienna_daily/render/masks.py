@@ -2,7 +2,9 @@
 
 Per frame: every face and every plate found; the head area of every person tall enough for a
 face to be nearly recognisable (`fallback.margin` of the readable size; a face seen from
-the side or behind is not found by YuNet); and the
+the side or behind is not found by YuNet); the head area of every other person found whose
+head area is less than `fallback.head_min_cover` covered by the areas above (the head
+fallback, like the plate zone for vehicles: a missed face inside a found person); and the
 plate zone of every vehicle whose plate could be readable, unless a plate was found inside that
 zone (LPD-YuNet misses many Austrian plates, so the vehicle is the fallback). Every area grows
 by a margin and is held for a few frames before and after (movement between detections).
@@ -68,6 +70,11 @@ def _inside(box: Box, area: tuple[float, float, float, float]) -> bool:
     return x <= cx <= x + w and y <= cy <= y + h
 
 
+def head_area(person: Box, s: PrivacySettings) -> tuple[float, float, float, float]:
+    """(x, y, w, h) of the estimated head region of a person box: its top `head_share`."""
+    return (person.x, person.y, person.w, person.h * s.fallback.head_share)
+
+
 def frame_areas(
     boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int], scale: float = 1.0
 ) -> list[Rect]:
@@ -77,13 +84,15 @@ def frame_areas(
     plates = [b for b in boxes if b.kind == "plate"]
     f, need = s.fallback, s.need
     raw: list[tuple[float, float, float, float]] = []
+    others: list[Box] = []  # people below the size trigger: the head fallback checks them
     for b in boxes:
         if b.kind in ("face", "plate"):
             raw.append((b.x, b.y, b.w, b.h))
-        elif (
-            b.kind == "person" and b.h * f.person_face_ratio * scale >= f.margin * need.min_face_px
-        ):
-            raw.append((b.x, b.y, b.w, b.h * f.head_share))
+        elif b.kind == "person":
+            if b.h * f.person_face_ratio * scale >= f.margin * need.min_face_px:
+                raw.append(head_area(b, s))
+            else:
+                others.append(b)
         elif (
             b.kind == "vehicle"
             and b.h * f.vehicle_plate_ratio * scale >= f.margin * need.min_plate_height_px
@@ -91,7 +100,10 @@ def frame_areas(
             zone = plate_zone(b, s)
             if not any(_replaces_zone(p, b, zone, s) for p in plates):
                 raw.append(zone)
-    return [r for r in (_grow(*a, s, size) for a in raw) if r is not None]
+    areas = [r for r in (_grow(*a, s, size) for a in raw) if r is not None]
+    heads = [head_area(b, s) for b in others]  # judged against the areas above only
+    missed = [h for h in heads if cover(h, areas) < f.head_min_cover]
+    return areas + [r for r in (_grow(*h, s, size) for h in missed) if r is not None]
 
 
 def output_areas(
