@@ -355,6 +355,12 @@ their own git worktree and log the commit SHA.
   flagged only when its visible head area is >= 18 output px and still < 50 % covered, one
   tile per person per shot (privacy.yaml v2). After the fallback such flags are expected to
   be ~0: the sheet's value is the lead looking at every shot's tiles.
+- Stage 7c follow-up (2026-12-08): mask reuse. The proof saves every shot's boxes and
+  pixelated areas per detected output frame (privacy_proof/<plan>/masks/<shot>.json, keyed
+  by plan SHA-256, model versions, the mask-shaping privacy settings, frame grid 30000/1001
+  every 2nd); the chain reads them instead of detecting again and refuses a missing shot or
+  any key/clip/time/count mismatch before encoding. Proof and render read the same frames
+  (fps filter, then every 2nd frame; checked on 3 real shots: 90/90 frames identical).
 - Stage 7c video chain (`render/chain.py`): source -> privacy (pixelate first) -> window ->
   scale -> per-profile H.264 segment -> join; sections and fades from `video:` in
   config/render.yaml. Tested end to end on synthetic frames (libx264 in CI; h264_qsv checked

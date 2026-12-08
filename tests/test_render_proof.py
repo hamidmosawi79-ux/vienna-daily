@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
+import subprocess
 import time
 from collections.abc import Generator, Iterator
 from pathlib import Path
@@ -14,9 +17,10 @@ import pytest
 from test_render_inputs import AT, a_plan
 
 from vienna_daily.contracts.scenes import Shot
-from vienna_daily.render import proof
+from vienna_daily.render import privacy_masks, proof
 from vienna_daily.render.detectors import Box
 from vienna_daily.render.masks import output_areas
+from vienna_daily.render.privacy_masks import MaskStore
 from vienna_daily.render.privacy_settings import load_privacy_settings
 from vienna_daily.render.windows import Window, shot_windows
 from vienna_daily.scenes import plan as plan_module
@@ -38,16 +42,20 @@ class FakeDetectors:
         return list(self.boxes)
 
 
+def detected(shot: Shot, every: int) -> int:
+    return math.ceil(round((shot.end - shot.start) * proof.OUTPUT_FPS) / every)
+
+
 def frames_of(count: int | None = None) -> proof.Frames:
-    """`count` frames (None: as many as the shot has at that rate, a complete read)."""
+    """`count` frames (None: as many as the shot has on the grid, a complete read)."""
 
     def frames(
-        shot: Shot, box: tuple[int, int, int, int], fps: float
+        shot: Shot, box: tuple[int, int, int, int], every: int
     ) -> Iterator[tuple[float, np.ndarray[Any, Any]]]:
         h, w = box[3] - box[1], box[2] - box[0]
-        n = int((shot.end - shot.start) * fps) if count is None else count
-        for i in range(n):
-            yield i / fps, np.full((h // 8, w // 8, 3), i, np.uint8)  # small: only drawn
+        n = detected(shot, every) if count is None else count
+        for i in range(n):  # small frames: only drawn
+            yield i * every / proof.OUTPUT_FPS, np.full((h // 8, w // 8, 3), i, np.uint8)
 
     return frames
 
@@ -92,23 +100,26 @@ def test_a_shot_gives_three_frames_and_one_tile_per_flagged_person(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     long = a_plan(tmp_path).shots[0]
-    shot = long.model_copy(update={"end": long.start + 0.3})  # 4 frames at 14.985 fps
+    shot = long.model_copy(update={"end": long.start + 0.3})  # 9 output frames: 5 detected
     person = Box("person", 100, 100, 40, 200, 0.9)  # head area 22 px out: checked
     plain = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
-    assert plain.detected == 4 and plain.flagged_frames == [] and len(plain.tiles) == 3
+    assert plain.detected == 5 and plain.flagged_frames == []
+    assert (
+        len(plain.boxes) == len(plain.areas) == 5
+    )  # the masks the render reuses and len(plain.tiles) == 3
     assert all(t.shape == (proof.TILE[1], proof.TILE[0], 3) for t in plain.tiles)
     covered = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([person]), S, SIZE)  # type: ignore[arg-type]
     assert covered.flagged_frames == [] and len(covered.tiles) == 3  # the fallbacks cover it
     monkeypatch.setattr(proof, "output_areas", lambda *args: [])  # as if nothing pixelated
     other = Box("person", 2000, 100, 40, 200, 0.9)
     busy = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([person, other]), S, SIZE)  # type: ignore[arg-type]
-    assert len(busy.flagged_frames) == 4 and len(busy.people) == 2
+    assert len(busy.flagged_frames) == 5 and len(busy.people) == 2
     assert len(busy.tiles) == 3 + 2  # one tile per flagged person, not per frame
     assert busy.flagged_frames[0] == pytest.approx(shot.start)
     short = shot.model_copy(update={"end": shot.start + 0.05})  # less than one frame expected
     one = proof.prove_shot(short, [WIDE], frames_of(1), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
     assert len(one.tiles) == 3  # start, middle and end are the same frame
-    with pytest.raises(proof.ProofError, match="only 2 of about 4 frames"):
+    with pytest.raises(proof.ProofError, match="only 2 of about 5 frames"):
         proof.prove_shot(shot, [WIDE], frames_of(2), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
     assert proof.prove_shot(shot, [], frames_of(3), FakeDetectors([]), S, SIZE).detected == 0  # type: ignore[arg-type]
     with pytest.raises(proof.ProofError, match="no frame could be read"):
@@ -148,19 +159,23 @@ def test_frames_are_streamed_from_the_source(
             return self.returncode
 
     tools = SimpleNamespace(ffmpeg="ffmpeg", popen=Process)
-    got = list(proof.stream(tools)(shot, (10, 20, 16, 24), 15.0))  # type: ignore[arg-type]
-    assert [t for t, _ in got] == [0.0, 1 / 15] and got[0][1].shape == (4, 6, 3)
+    got = list(proof.stream(tools)(shot, (10, 20, 16, 24), 2))  # type: ignore[arg-type]
+    assert [t for t, _ in got] == [0.0, 2 / proof.OUTPUT_FPS] and got[0][1].shape == (4, 6, 3)
     args = calls[0]
     assert (
         args[args.index("-ss") + 1] == f"{shot.start:.3f}"
         and args[args.index("-i") + 1] == shot.clip
     )
-    assert "crop=6:4:10:20" in args[args.index("-vf") + 1]
+    vf = args[args.index("-vf") + 1]
+    assert vf == r"fps=30000/1001,select=not(mod(n\,2)),format=bgr24,crop=6:4:10:20"
+    assert args[args.index("-fps_mode") + 1] == "passthrough"  # no frame doubled for the gaps
+    list(proof.stream(tools)(shot, (10, 20, 16, 24), 1))  # type: ignore[arg-type]
+    assert calls[-1][calls[-1].index("-vf") + 1].startswith("fps=30000/1001,format=bgr24")
     code[0] = 1  # ffmpeg failed part-way: never a quiet, shorter shot
     with pytest.raises(proof.ProofError, match=r"ffmpeg stopped \(exit 1\) after 2 frames.*NAL"):
-        list(proof.stream(tools)(shot, (10, 20, 16, 24), 15.0))  # type: ignore[arg-type]
+        list(proof.stream(tools)(shot, (10, 20, 16, 24), 2))  # type: ignore[arg-type]
     code[0] = 0
-    early = cast(Generator[Any, None, None], proof.stream(tools)(shot, (10, 20, 16, 24), 15.0))  # type: ignore[arg-type]
+    early = cast(Generator[Any, None, None], proof.stream(tools)(shot, (10, 20, 16, 24), 2))  # type: ignore[arg-type]
     next(early)
     early.close()  # the consumer stops early: ffmpeg is killed
     timer_kill: list[Any] = []
@@ -173,7 +188,7 @@ def test_frames_are_streamed_from_the_source(
 
     hung = SimpleNamespace(ffmpeg="ffmpeg", popen=Hung)
     with pytest.raises(proof.ProofError, match="ffmpeg stopped"):
-        for _ in proof.stream(hung)(shot, (10, 20, 16, 24), 15.0):  # type: ignore[arg-type]
+        for _ in proof.stream(hung)(shot, (10, 20, 16, 24), 2):  # type: ignore[arg-type]
             time.sleep(0.05)  # let the timer run
     assert timer_kill
 
@@ -201,6 +216,8 @@ def test_the_cli_proves_an_approved_plan_only(
         store_dir=store, work_dir=work))  # fmt: skip
     monkeypatch.setattr(proof, "load_ingest_settings", lambda: SimpleNamespace(source=source))
     monkeypatch.setattr(Tools, "find", classmethod(lambda cls: None))
+    monkeypatch.setattr(proof, "ffmpeg_build", lambda tools: "ffmpeg version test")
+    monkeypatch.setattr(privacy_masks, "ffmpeg_build", lambda tools: "ffmpeg version test")
     person = Box("person", 100, 100, 40, 400, 0.9)
     monkeypatch.setattr(proof, "Detectors", lambda settings: FakeDetectors([person]))
     monkeypatch.setattr(proof, "stream", lambda tools: frames_of())
@@ -214,8 +231,14 @@ def test_the_cli_proves_an_approved_plan_only(
     out = capsys.readouterr().out
     assert "PROOF: " in out and "review them before any render is accepted" in out
     summary = json.loads((folder / "proof.json").read_text("utf-8"))
-    assert summary["frames_detected"] == sum(
-        int(s.seconds * proof.OUTPUT_FPS / 2) for s in plan.shots
+    assert summary["frames_detected"] == sum(detected(s, 2) for s in plan.shots)
+    assert summary["mask_key"]["plan_sha256"] == item_sha(path)
+    saved = MaskStore.for_plan(work, path, item_sha(path), S, None)  # type: ignore[arg-type]
+    first = plan.shots[0]
+    total = round((first.end - first.start) * proof.OUTPUT_FPS)
+    assert saved.load(first, 2, total).shot == first.id  # the render finds the proof's masks
+    assert sorted(f.stem for f in (folder / "masks").glob("*.json")) == sorted(
+        s.id for s in plan.shots
     )
     assert summary["every_nth_frame"] == S.detection.every_nth_frame
     assert summary["flagged_people"] == 0  # the head fallback covers every person
@@ -238,3 +261,25 @@ def test_after_the_fallbacks_no_person_is_left_flagged() -> None:
     people = [Box("person", 100 + 300 * i, 100, 40 + 20 * i, 200 + 150 * i, 0.9) for i in range(6)]
     areas = output_areas(people, S, SIZE, [WIDE])
     assert proof.flagged(people, areas, S, 0.5, REGION) == []
+
+
+def item_sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_proof_reads_the_render_frames_with_real_ffmpeg(tmp_path: Path) -> None:
+    """Every 2nd frame of the proof's stream is the render's frame 0, 2, 4 ... (real ffmpeg on
+    a 119.88 fps test clip, like the DJI sources)."""
+    tools = Tools.find()
+    clip = tmp_path / "clip.mp4"
+    subprocess.run([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=160x96:rate=120000/1001:duration=1.5", "-c:v", "libx264",
+                    "-qp", "0", "-pix_fmt", "yuv444p", str(clip)], check=True)  # fmt: skip
+    shot = a_plan(tmp_path).shots[0].model_copy(update={"clip": str(clip), "start": 0.2,
+                                                        "end": 1.2})  # fmt: skip
+    box = (16, 8, 144, 88)
+    full = [f.copy() for _, f in proof.stream(tools)(shot, box, 1)]
+    half = [(t, f.copy()) for t, f in proof.stream(tools)(shot, box, 2)]
+    assert len(full) == 30 and len(half) == 15
+    assert all(np.array_equal(f, full[2 * k]) for k, (_, f) in enumerate(half))
+    assert half[1][0] == pytest.approx(2 / proof.OUTPUT_FPS)
