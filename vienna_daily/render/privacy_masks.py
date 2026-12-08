@@ -9,10 +9,12 @@ detecting again. Each shot's file carries a key:
 - the detector versions and model files (render/detectors.versions),
 - the SHA-256 of the privacy settings that shape the masks (detection, need, fallback, blur),
 - the frame grid: output rate 30000/1001, detection on every `every_nth_frame` output frame
-  (detected frame k is output frame k * every_nth_frame of the shot).
+  (detected frame k is output frame k * every_nth_frame of the shot), and the ffmpeg build
+  that decodes and picks the frames.
 
 The render refuses a missing shot, a key that differs in any part, a shot whose clip or times
-differ, and a mask count that does not fit the shot's frame count: then the proof is re-run.
+differ, and a mask count other than exactly the shot's detected frames: then the proof is
+re-run.
 Files: <work_dir>/privacy_proof/<plan stem>/masks/<shot id>.json (rebuildable work data).
 """
 
@@ -22,6 +24,7 @@ import hashlib
 import json
 import math
 import shutil
+import subprocess
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +36,9 @@ from vienna_daily.contracts.scenes import Shot
 from vienna_daily.render.detectors import Box, versions
 from vienna_daily.render.masks import Rect
 from vienna_daily.render.privacy_settings import PrivacySettings
+from vienna_daily.scenes.analysis import Tools
 
+PROOF_FOLDER = "privacy_proof"  # <work_dir>/privacy_proof/<plan stem>: sheets and masks
 GRID_FPS = "30000/1001"  # the output rate (render.yaml profiles); OUTPUT_FPS in render/proof.py
 SHAPING = ("detection", "need", "fallback", "blur")  # the settings the masks depend on
 FOLDER = "masks"
@@ -48,14 +53,31 @@ def settings_sha256(s: PrivacySettings) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def mask_key(plan_sha256: str, s: PrivacySettings) -> dict[str, Any]:
+def ffmpeg_build(tools: Tools) -> str:
+    """The first line of `ffmpeg -version` (the decoder and the fps filter shape the grid)."""
+    try:
+        done = tools.run([tools.ffmpeg, "-version"], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise MaskError(f"ffmpeg -version failed: {exc}") from None
+    lines = done.stdout.decode("utf-8", "replace").splitlines() if done.returncode == 0 else []
+    if not lines:
+        raise MaskError("ffmpeg -version gave no version")
+    return lines[0].strip()
+
+
+def mask_key(plan_sha256: str, s: PrivacySettings, ffmpeg: str) -> dict[str, Any]:
     """What the masks depend on (see the module docstring)."""
     return {
         "plan_sha256": plan_sha256,
         "models": versions(),
         "privacy_sha256": settings_sha256(s),
-        "grid": {"fps": GRID_FPS, "every_nth_frame": s.detection.every_nth_frame},
-    }
+        "grid": {"fps": GRID_FPS, "every_nth_frame": s.detection.every_nth_frame,
+                 "ffmpeg": ffmpeg},
+    }  # fmt: skip
+
+
+def proof_folder(work_dir: Path, plan_path: Path) -> Path:
+    return work_dir / PROOF_FOLDER / plan_path.stem
 
 
 class _Strict(BaseModel):
@@ -117,6 +139,15 @@ class MaskStore:
     folder: Path
     key: dict[str, Any]
 
+    @classmethod
+    def for_plan(
+        cls, work_dir: Path, plan_path: Path, plan_sha256: str, s: PrivacySettings, tools: Tools
+    ) -> MaskStore:
+        """The masks the proof of this plan file wrote, with the key of what is rendered now
+        (the proof writes with the same folder and key: render/proof.py)."""
+        return cls(proof_folder(work_dir, plan_path) / FOLDER,
+                   mask_key(plan_sha256, s, ffmpeg_build(tools)))  # fmt: skip
+
     def load(self, shot: Shot, every: int, total: int) -> ShotMasks:
         """The masks of `shot` (`total` output frames, detection on every `every`th)."""
         path = self.folder / f"{shot.id}.json"
@@ -141,7 +172,7 @@ class MaskStore:
         ):
             raise MaskError(f"proof masks of shot {shot.id} are for another clip or time: {rerun}")
         needed = math.ceil(total / every)
-        if len(masks.areas) != len(masks.boxes) or abs(len(masks.areas) - needed) > 1:
+        if len(masks.areas) != len(masks.boxes) or len(masks.areas) != needed:
             raise MaskError(f"proof masks of shot {shot.id} hold {len(masks.areas)} detected "
                             f"frames, the shot needs {needed}: {rerun}")  # fmt: skip
         return masks

@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,13 +48,21 @@ from vienna_daily.render.detectors import Box, DetectorError, Detectors, version
 from vienna_daily.render.inputs import RenderInputError, approved_plan, check_sources
 from vienna_daily.render.masks import Rect, cover, head_area, output_areas
 from vienna_daily.render.privacy_masks import FOLDER as MASKS
-from vienna_daily.render.privacy_masks import mask_key, shot_masks, write_all
+from vienna_daily.render.privacy_masks import (
+    PROOF_FOLDER,
+    MaskError,
+    ffmpeg_build,
+    mask_key,
+    proof_folder,
+    shot_masks,
+    write_all,
+)
 from vienna_daily.render.privacy_settings import PrivacySettings, load_privacy_settings
 from vienna_daily.render.windows import Window, WindowError, region, shot_windows
 from vienna_daily.scenes.analysis import AnalysisError, Tools
 from vienna_daily.scenes.sheet import write_png
 
-FOLDER = "privacy_proof"
+FOLDER = PROOF_FOLDER
 OUTPUT_FPS = 30000 / 1001  # 29.97 fps output
 OUTPUT_RATE = "30000/1001"  # the same, exact, for ffmpeg
 TILE = (640, 360)
@@ -341,8 +350,8 @@ def summary_pages(shots: Sequence[ShotProof]) -> list[np.ndarray[Any, Any]]:
 
 
 def prove(
-    plan: ShotPlan, plan_sha256: str, frames: Frames, detectors: Detectors, s: PrivacySettings,
-    folder: Path,
+    plan: ShotPlan, key: dict[str, Any], frames: Frames, detectors: Detectors,
+    s: PrivacySettings, folder: Path,
 ) -> dict[str, Any]:  # fmt: skip
     """Detect every shot, write the sheets, the masks and proof.json; returns the summary."""
     sizes = {c.path: (c.upright_width, c.upright_height) for c in plan.clips}
@@ -357,9 +366,8 @@ def prove(
     folder.mkdir(parents=True, exist_ok=True)
     for old in folder.glob("proof-*.png"):
         old.unlink()  # a re-run replaces the sheets (rebuildable work data)
-    key = mask_key(plan_sha256, s)
-    write_all(folder / MASKS, (shot_masks(key, shot, p.boxes, p.areas)
-                               for shot, p in zip(plan.shots, shots, strict=True)))  # fmt: skip
+    if (folder / MASKS).exists():  # the old masks go first: never beside new sheets
+        shutil.rmtree(folder / MASKS)
     sheets = summary_pages(shots) + pages([t for p in shots for t in p.tiles])
     for i, page in enumerate(sheets, 1):
         write_png(folder / f"proof-{i:02d}.png", page)
@@ -381,7 +389,9 @@ def prove(
                                       for k in p.people]} for p in shots],
     }  # fmt: skip
     (folder / "proof.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    return summary
+    write_all(folder / MASKS, (shot_masks(key, shot, p.boxes, p.areas)
+                               for shot, p in zip(plan.shots, shots, strict=True)))  # fmt: skip
+    return summary  # masks last: they exist only beside the sheets that show them
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -393,11 +403,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         item = approved_plan(paths.store_dir / "shot_plans", args.plan)
         check_sources(item.plan, Path(load_ingest_settings().source))
         settings = load_privacy_settings()
-        folder = paths.work_dir / FOLDER / item.path.stem
-        summary = prove(item.plan, item.sha256, stream(Tools.find()),
-                        Detectors(settings.detection), settings, folder)  # fmt: skip
+        folder = proof_folder(paths.work_dir, item.path)
+        tools = Tools.find()
+        key = mask_key(item.sha256, settings, ffmpeg_build(tools))
+        summary = prove(item.plan, key, stream(tools), Detectors(settings.detection), settings,
+                        folder)  # fmt: skip
     except (ConfigError, RenderInputError, DetectorError, AnalysisError, WindowError,
-            ProofError, OSError) as exc:  # fmt: skip
+            ProofError, MaskError, OSError) as exc:  # fmt: skip
         print(f"error: {exc}", file=sys.stderr)
         return 1
     print(f"PROOF: {summary['frames_detected']} frames, {summary['flagged_people']} flagged "

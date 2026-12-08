@@ -386,6 +386,5 @@ def test_the_render_refuses_masks_that_do_not_fit(
         render(other)
     with pytest.raises(ChainError, match="hold 4 detected frames, the shot needs 6"):
         render(store(plan, tmp_path / "short", short=2))
-    one_less = store(plan, tmp_path / "one", short=1)  # the last frames are held over
-    render_videos(plan, PROFILES, synthetic(), one_less, S, VideoSettings(), Tools.find(),
-                  tmp_path / "ok", encoders)  # fmt: skip
+    with pytest.raises(ChainError, match="hold 5 detected frames, the shot needs 6"):
+        render(store(plan, tmp_path / "one", short=1))  # even one fewer

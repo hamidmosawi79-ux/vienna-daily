@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import subprocess
 import time
 from collections.abc import Generator, Iterator
 from pathlib import Path
@@ -16,9 +17,10 @@ import pytest
 from test_render_inputs import AT, a_plan
 
 from vienna_daily.contracts.scenes import Shot
-from vienna_daily.render import proof
+from vienna_daily.render import privacy_masks, proof
 from vienna_daily.render.detectors import Box
 from vienna_daily.render.masks import output_areas
+from vienna_daily.render.privacy_masks import MaskStore
 from vienna_daily.render.privacy_settings import load_privacy_settings
 from vienna_daily.render.windows import Window, shot_windows
 from vienna_daily.scenes import plan as plan_module
@@ -214,6 +216,8 @@ def test_the_cli_proves_an_approved_plan_only(
         store_dir=store, work_dir=work))  # fmt: skip
     monkeypatch.setattr(proof, "load_ingest_settings", lambda: SimpleNamespace(source=source))
     monkeypatch.setattr(Tools, "find", classmethod(lambda cls: None))
+    monkeypatch.setattr(proof, "ffmpeg_build", lambda tools: "ffmpeg version test")
+    monkeypatch.setattr(privacy_masks, "ffmpeg_build", lambda tools: "ffmpeg version test")
     person = Box("person", 100, 100, 40, 400, 0.9)
     monkeypatch.setattr(proof, "Detectors", lambda settings: FakeDetectors([person]))
     monkeypatch.setattr(proof, "stream", lambda tools: frames_of())
@@ -229,6 +233,10 @@ def test_the_cli_proves_an_approved_plan_only(
     summary = json.loads((folder / "proof.json").read_text("utf-8"))
     assert summary["frames_detected"] == sum(detected(s, 2) for s in plan.shots)
     assert summary["mask_key"]["plan_sha256"] == item_sha(path)
+    saved = MaskStore.for_plan(work, path, item_sha(path), S, None)  # type: ignore[arg-type]
+    first = plan.shots[0]
+    total = round((first.end - first.start) * proof.OUTPUT_FPS)
+    assert saved.load(first, 2, total).shot == first.id  # the render finds the proof's masks
     assert sorted(f.stem for f in (folder / "masks").glob("*.json")) == sorted(
         s.id for s in plan.shots
     )
@@ -257,3 +265,21 @@ def test_after_the_fallbacks_no_person_is_left_flagged() -> None:
 
 def item_sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_proof_reads_the_render_frames_with_real_ffmpeg(tmp_path: Path) -> None:
+    """Every 2nd frame of the proof's stream is the render's frame 0, 2, 4 ... (real ffmpeg on
+    a 119.88 fps test clip, like the DJI sources)."""
+    tools = Tools.find()
+    clip = tmp_path / "clip.mp4"
+    subprocess.run([tools.ffmpeg, "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=160x96:rate=120000/1001:duration=1.5", "-c:v", "libx264",
+                    "-qp", "0", "-pix_fmt", "yuv444p", str(clip)], check=True)  # fmt: skip
+    shot = a_plan(tmp_path).shots[0].model_copy(update={"clip": str(clip), "start": 0.2,
+                                                        "end": 1.2})  # fmt: skip
+    box = (16, 8, 144, 88)
+    full = [f.copy() for _, f in proof.stream(tools)(shot, box, 1)]
+    half = [(t, f.copy()) for t, f in proof.stream(tools)(shot, box, 2)]
+    assert len(full) == 30 and len(half) == 15
+    assert all(np.array_equal(f, full[2 * k]) for k, (_, f) in enumerate(half))
+    assert half[1][0] == pytest.approx(2 / proof.OUTPUT_FPS)
