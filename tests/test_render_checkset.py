@@ -250,7 +250,17 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     assert checkset.main(["measure"]) == 0  # ... still fully covered after the margin
     cli.fake.boxes = [FACE]  # the plate is missed: listed with its covered share
     assert checkset.main(["measure", "--every", "2"]) == 1
-    assert "MISS f001 plate" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "MISS f001 plate" in out and "flagged as a near miss: no" in out
+    cli.fake.boxes = [FACE, Box("near_face", 2000, 1500, 80, 20, 0.3)]  # on a missed PLATE:
+    assert checkset.main(["measure", "--every", "2"]) == 1  # never counted as a flagged face
+    assert "flagged as a near miss: no" in capsys.readouterr().out
+    near = Box("near_face", 105, 105, 30, 30, 0.3)  # the face nearly found: missed, flagged
+    cli.fake.boxes = [near, Box("plate", 2000, 1500, 80, 20, 0.9)]
+    assert checkset.main(["measure", "--every", "2"]) == 1
+    out = capsys.readouterr().out
+    assert "MISS f001 face" in out and "flagged as a near miss: YES" in out
+    assert "near misses flagged: " in out
     cli.fake.boxes = [FACE, Box("plate", 2000, 1500, 80, 20, 0.9)]
     assert checkset.main(["measure", "--every", "2", "--also-without", "f001"]) == 0
     assert "plan_without plate: " in capsys.readouterr().out

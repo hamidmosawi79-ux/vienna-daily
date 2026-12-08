@@ -42,10 +42,12 @@ OBJECT_SHA256 = (
     "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"  # pragma: allowlist secret
 )
 # Bump when detection changes in a way the settings do not show (part of the cache key).
-DETECTOR_VERSION = "6"  # 2: YOLOX tiles; 3: small tiles; 4: faces only; 5: union of passes;
-# 6: LPD input padded to a multiple of 64 (the scaled image itself unchanged)
+DETECTOR_VERSION = "7"  # 2: YOLOX tiles; 3: small tiles; 4: faces only; 5: union of passes;
+# 6: LPD input padded to a multiple of 64 (the scaled image itself unchanged); 7: near misses
 
-Kind = Literal["face", "plate", "person", "vehicle"]
+# near_face / near_person: found with a score between the flag minimum and the threshold. They
+# are never pixelated (masks.py ignores them); the proof flags them when uncovered.
+Kind = Literal["face", "plate", "person", "vehicle", "near_face", "near_person"]
 PERSON = 0
 VEHICLES = frozenset({2, 3, 5, 7})  # COCO car, motorcycle, bus, truck
 YOLOX_SIZE = 640
@@ -221,7 +223,7 @@ class Detectors:
                 str(check_model(FACE_MODEL, FACE_SHA256)),
                 "",
                 (320, 320),
-                settings.face_min_confidence,
+                min(settings.face_flag_min, settings.face_min_confidence),
             )
             self._objects = cv2.dnn.readNet(str(check_model(OBJECT_MODEL, OBJECT_SHA256)))
             self._plates = cv2.dnn.readNet(str(check_model(PLATE_MODEL, PLATE_SHA256)))
@@ -264,8 +266,10 @@ class Detectors:
         _, found = self._face.detect(image)
         if found is None:
             return []
-        return [Box("face", f[0] / scale + x0, f[1] / scale + y0, f[2] / scale, f[3] / scale,
-                    float(f[-1])) for f in found]  # fmt: skip
+        sure = self.settings.face_min_confidence
+        return [Box("face" if f[-1] >= sure else "near_face", f[0] / scale + x0,
+                    f[1] / scale + y0, f[2] / scale, f[3] / scale, float(f[-1]))
+                for f in found]  # fmt: skip
 
     def objects(self, frame: np.ndarray[Any, Any]) -> list[Box]:
         """People and vehicles: YOLOX on the whole frame and on overlapping tiles (one 640 px
@@ -273,10 +277,14 @@ class Detectors:
         passes are united, never merged, so a box cut by a tile edge can never replace the
         whole box (its head area or plate zone would land in the wrong place)."""
         threshold = self.settings.object_min_confidence
+        low = min(threshold, self.settings.person_flag_min)
 
         def one_pass(image: np.ndarray[Any, Any]) -> list[Box]:
             raw = self._yolox(image)
-            return [*_nms([b for b in raw if b.kind == "person"], threshold),
+            people = [b if b.score > threshold else  # sure as before: above the threshold
+                      Box("near_person", b.x, b.y, b.w, b.h, b.score)
+                      for b in _nms([b for b in raw if b.kind == "person"], low)]  # fmt: skip
+            return [*people,
                     *_nms([b for b in raw if b.kind == "vehicle"], threshold)]  # fmt: skip
 
         found = one_pass(frame)
@@ -289,7 +297,10 @@ class Detectors:
         return found
 
     def _yolox(self, frame: np.ndarray[Any, Any]) -> list[Box]:
-        return yolox_boxes(self._objects, frame, self.settings.object_min_confidence)
+        """Vehicles from object_min_confidence, people from the lower person_flag_min."""
+        s = self.settings
+        found = yolox_boxes(self._objects, frame, min(s.object_min_confidence, s.person_flag_min))
+        return [b for b in found if b.kind == "person" or b.score > s.object_min_confidence]
 
     def _lpd(self, image: np.ndarray[Any, Any], longest: int) -> list[Box]:
         canvas, sx, sy = lpd_input(image, longest)

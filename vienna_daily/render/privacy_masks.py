@@ -95,11 +95,12 @@ class ShotMasks(_Strict):
     areas: list[list[tuple[int, int, int, int]]]  # pixelated, x0 y0 x1 y1
 
     def found(self) -> dict[str, int]:
-        """Boxes per kind over all detected frames."""
+        """Boxes per kind over all detected frames (near misses apart: they are not found)."""
         counts: dict[str, int] = {}
         for frame in self.boxes:
             for kind, *_ in frame:
-                counts[kind] = counts.get(kind, 0) + 1
+                if not kind.startswith("near_"):
+                    counts[kind] = counts.get(kind, 0) + 1
         return counts
 
 

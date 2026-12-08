@@ -26,6 +26,8 @@ class Detection(_Strict):
     every_nth_frame: int = Field(ge=1, le=2)
     face_scale: float = Field(gt=0, le=1)
     face_min_confidence: float = Field(gt=0, lt=1)
+    face_flag_min: float = Field(gt=0, lt=1)  # near misses from here (flagged, not pixelated)
+    person_flag_min: float = Field(gt=0, lt=1)
     object_min_confidence: float = Field(gt=0, lt=1)
     object_tiles: tuple[int, int]  # columns, rows of YOLOX tiles (plus the whole frame)
     object_tile_overlap: float = Field(ge=0, le=0.5)  # share of a tile shared with the next
@@ -39,6 +41,10 @@ class Detection(_Strict):
 
     @model_validator(mode="after")
     def _check(self) -> Self:
+        if self.face_flag_min > self.face_min_confidence:
+            raise ValueError("face_flag_min must not be above face_min_confidence")
+        if self.person_flag_min > self.object_min_confidence:
+            raise ValueError("person_flag_min must not be above object_min_confidence")
         if self.plate_min_aspect >= self.plate_max_aspect:
             raise ValueError("plate_min_aspect must be below plate_max_aspect")
         if not all(1 <= n <= 4 for n in (*self.object_tiles, *self.small_tiles)):
@@ -84,8 +90,7 @@ class Check(_Strict):
 
 
 class Proof(_Strict):
-    min_head_px: float = Field(gt=0)  # output px: a head area this tall is checked
-    min_head_cover: float = Field(gt=0, le=1)  # head area pixelated at least this much
+    min_head_cover: float = Field(gt=0, le=1)  # a near miss is flagged below this cover
     track_iou: float = Field(gt=0, lt=1)  # the same person in the next detected frame ...
     track_gap: int = Field(ge=1, le=30)  # ... at most this many detected frames later
 

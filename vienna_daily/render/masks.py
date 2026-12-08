@@ -106,6 +106,41 @@ def frame_areas(
     return areas + [r for r in (_grow(*h, s, size) for h in missed) if r is not None]
 
 
+def near_target(b: Box, s: PrivacySettings) -> tuple[float, float, float, float]:
+    """What must be covered for a near miss: a near face itself, a near person's head area."""
+    return (b.x, b.y, b.w, b.h) if b.kind == "near_face" else head_area(b, s)
+
+
+def near_face_px(b: Box, s: PrivacySettings, scale: float) -> float:
+    """The face width a near miss could show in the output (a person: estimated)."""
+    return b.w * scale if b.kind == "near_face" else b.h * s.fallback.person_face_ratio * scale
+
+
+def near_misses(
+    boxes: Sequence[Box], areas: Sequence[Rect], s: PrivacySettings, scale: float,
+    box: tuple[int, int, int, int],
+) -> list[Box]:  # fmt: skip
+    """The near misses (faces and people found just below their threshold, never pixelated)
+    whose face could be readable (`fallback.margin` x `need.min_face_px` output px, like the
+    fallbacks) and whose face or head area inside the output region `box` is less than
+    `proof.min_head_cover` pixelated: the proof flags them for the lead."""
+    found = []
+    for b in boxes:
+        if b.kind not in ("near_face", "near_person"):
+            continue
+        if near_face_px(b, s, scale) < s.fallback.margin * s.need.min_face_px:
+            continue
+        x, y, w, h = near_target(b, s)
+        x0, y0, x1, y1 = max(x, box[0]), max(y, box[1]), min(x + w, box[2]), min(y + h, box[3])
+        if (
+            x1 > x0
+            and y1 > y0
+            and cover((x0, y0, x1 - x0, y1 - y0), areas) < (s.proof.min_head_cover)
+        ):
+            found.append(b)
+    return found
+
+
 def output_areas(
     boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int], windows: Sequence[Window]
 ) -> list[Rect]:

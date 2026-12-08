@@ -197,6 +197,31 @@ def _privacy_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _at_most(value: float, limit: object) -> float:
+    """`value`, but never above a numeric `limit` (an old threshold below the default)."""
+    if isinstance(limit, bool) or not isinstance(limit, int | float):
+        return value  # the parser reports a bad threshold
+    return min(value, float(limit))
+
+
+def _privacy_2_to_3(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 3 (lead 2026-12-08): the proof flags NEAR MISSES (faces and people found below
+    the threshold, from `detection.face_flag_min` / `person_flag_min`, 0.20) instead of heads
+    by size; `proof.min_head_px` is gone."""
+    detection, proof = data.get("detection"), data.get("proof")
+    if not isinstance(detection, Mapping) or not isinstance(proof, Mapping):
+        return data  # the parser reports the problem
+    return {
+        **data,
+        "detection": {
+            "face_flag_min": _at_most(0.2, detection.get("face_min_confidence")),
+            "person_flag_min": _at_most(0.2, detection.get("object_min_confidence")),
+            **detection,
+        },
+        "proof": {k: v for k, v in proof.items() if k != "min_head_px"},
+    }
+
+
 @dataclass(frozen=True)
 class Schema:
     file: str  # e.g. "settings.yaml"
@@ -215,7 +240,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "render": Schema("render.yaml", 2, {0: _unchanged, 1: _render_1_to_2}),
     "flags": Schema("flags.yaml", 1, {0: _unchanged}),
     "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
-    "privacy": Schema("privacy.yaml", 2, {0: _unchanged, 1: _privacy_1_to_2}),
+    "privacy": Schema("privacy.yaml", 3, {0: _unchanged, 1: _privacy_1_to_2, 2: _privacy_2_to_3}),
 }
 
 

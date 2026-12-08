@@ -27,7 +27,7 @@ import random
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -40,7 +40,7 @@ from vienna_daily.contracts.base import describe_errors
 from vienna_daily.core import ConfigError, build_paths, load_config
 from vienna_daily.ingest.index import fingerprint
 from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
-from vienna_daily.render.masks import Rect, cover, hold, output_areas
+from vienna_daily.render.masks import Rect, cover, hold, near_misses, near_target, output_areas
 from vienna_daily.render.privacy_settings import PrivacySettings, load_privacy_settings
 from vienna_daily.render.windows import Window, WindowError, frame_windows, region
 from vienna_daily.scenes.analysis import AnalysisError, Tools
@@ -225,11 +225,13 @@ def check_clip(frame: CheckFrame) -> Path:
 def areas_at(
     detectors: Detectors, frame_at: Callable[[float], np.ndarray[Any, Any]], time: float,
     every: int, s: PrivacySettings, windows: Sequence[Window] | None = None,
+    flags: list[Box] | None = None,
 ) -> list[Rect]:  # fmt: skip
     """The pixelated areas of the frame at `time` as the render makes them: with --every 2 the
     frame itself is not detected and gets its neighbours' areas (held one frame). With
     `windows`, only the region around them is detected and pixelated (nothing else reaches a
-    video) and the fallbacks use their largest output scale."""
+    video) and the fallbacks use their largest output scale. `flags` receives the near misses
+    the proof would flag on the detected frame(s) (masks.near_misses)."""
     image = frame_at(time)
     width, height = image.shape[1], image.shape[0]
     if windows is None:  # the whole frame at scale 1
@@ -242,12 +244,20 @@ def areas_at(
     def areas(frame: np.ndarray[Any, Any]) -> list[Rect]:
         found = [Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score)
                  for b in detectors.detect(frame[y0:y1, x0:x1])]  # fmt: skip
-        return output_areas(found, s, (width, height), windows)
+        result = output_areas(found, s, (width, height), windows)
+        if flags is not None:
+            flags.extend(near_misses(found, result, s, max(w.scale for w in windows), box))
+        return result
 
     if every == 1:
         return areas(image)
     near = [areas(frame_at(time + d * OUTPUT_FRAME)) for d in (-1, 1)]
     return hold([near[0], None, near[1]], s.blur.hold_frames)[1]  # >= 1 (settings check)
+
+
+def _rect(area: tuple[float, float, float, float]) -> Rect:
+    x, y, w, h = area
+    return (math.floor(x), math.floor(y), math.ceil(x + w), math.ceil(y + h))
 
 
 def check_plan(store: Path, frames: Frames) -> ShotPlan:
@@ -272,6 +282,7 @@ class Measured:
     areas: dict[str, list[Rect]]
     windows: dict[str, list[Window]]
     seconds_per_frame: float
+    flags: dict[str, list[Box]] = field(default_factory=dict)  # near misses per frame
 
 
 def measure(
@@ -288,7 +299,9 @@ def measure(
             return grab_frame(c, max(0.0, t), tools)
 
         start = time.perf_counter()
-        found = areas_at(detectors, frame_at, frame.time, every, s, windows)
+        flags: list[Box] = []
+        found = areas_at(detectors, frame_at, frame.time, every, s, windows, flags)
+        done.flags[frame.id] = flags
         spent += time.perf_counter() - start  # includes decoding the frame(s)
         done.areas[frame.id], done.windows[frame.id] = found, windows
         done.outcomes.extend(
@@ -556,15 +569,24 @@ def _measure(
             print(f"{name} pixelated {profile}: mean {c['mean']:.1%}, max {c['max']:.1%} of the "
                   f"output ({c['frames']} frames)")  # fmt: skip
     result["misses"] = [
-        {"frame": o.frame, "kind": o.label.kind, "box": o.label.box, "share": o.share}
+        {"frame": o.frame, "kind": o.label.kind, "box": o.label.box, "share": o.share,
+         "flagged": o.label.kind == "face" and any(
+             cover(o.label.box, [_rect(near_target(b, s))]) >= 0.5
+             for b in done.flags.get(o.frame, []))}
         for o in outcomes
         if o.counted and not o.hidden(s.check.min_cover)
-    ]
+    ]  # fmt: skip
+    result["near_misses_flagged"] = {f: len(b) for f, b in done.flags.items() if b}
     (folder / f"result-every{every}.json").write_text(
         json.dumps(result, indent=2), encoding="utf-8"
     )
     for miss in result["misses"]:
-        print(f"MISS {miss['frame']} {miss['kind']} {miss['box']} covered {miss['share']:.0%}")
+        print(f"MISS {miss['frame']} {miss['kind']} {miss['box']} covered {miss['share']:.0%}, "
+              f"flagged as a near miss: {'YES' if miss['flagged'] else 'no'}")  # fmt: skip
+    print(
+        f"near misses flagged: {sum(result['near_misses_flagged'].values())} on "
+        f"{len(result['near_misses_flagged'])} of {len(frames.frames)} check frames"
+    )
     print(f"{'PASS' if ok else 'FAIL'}: labelled {result['labelled']}, min_cover "
           f"{s.check.min_cover}; overview sheets in {folder}")  # fmt: skip
     return 0 if ok else 1

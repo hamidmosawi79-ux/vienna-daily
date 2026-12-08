@@ -2,13 +2,16 @@
 # pixelated before anything else happens to the frame. Loaded by
 # vienna_daily/render/privacy_settings.py. Detection, fallback and blur sizes are SOURCE
 # pixels (4K, 3840x2160); need and proof are OUTPUT pixels (render/windows.py).
-config_version: 2   # see vienna_daily/core/config_schema.py
+config_version: 3   # see vienna_daily/core/config_schema.py
 
 detection:
   every_nth_frame: 2          # every 2nd output frame, held over the frame between (measured
                               # 2026-12-07: the same face and plate recall as every frame)
   face_scale: 1.0             # YuNet on the full frame: at 0.5 most 14-35 px faces were missed
   face_min_confidence: 0.35   # tuned on data/work/privacy_tune (not the check set)
+  face_flag_min: 0.20         # NEAR MISSES: faces and people found with a score from here up
+  person_flag_min: 0.20       # to their threshold are never pixelated, but the proof flags
+                              # them when uncovered (render/masks.near_misses)
   object_min_confidence: 0.3  # YOLOX-s: people and vehicles
   object_tiles: [3, 2]        # YOLOX also on 3x2 overlapping tiles of the output region:
   object_tile_overlap: 0.2    # small people and vehicles (one 640 px pass loses them)
@@ -59,7 +62,8 @@ check:                        # the labelled check set in data/work/privacy_chec
   min_cover: 0.95             # hidden = fully covered: at least this share of the box (>= 0.95)
 
 proof:                        # the lead's proof sheet (render/proof.py) before a render counts
-  min_head_px: 18             # a head area at least this tall in the output is checked ...
-  min_head_cover: 0.5         # ... and flagged when less of it is pixelated (after fallbacks)
-  track_iou: 0.3              # one tile per flagged person per shot: a box overlapping this
-  track_gap: 4                # much is the same person up to this many detected frames later
+  min_head_cover: 0.5         # a near miss (a face, or a person's head area) is flagged when
+                              # less of it is pixelated and its face could be readable
+                              # (fallback.margin x need.min_face_px)
+  track_iou: 0.3              # one tile per near miss per shot: a box overlapping this much
+  track_gap: 4                # is the same one up to this many detected frames later
