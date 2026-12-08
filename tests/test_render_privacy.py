@@ -439,11 +439,14 @@ def test_near_misses_are_found_below_the_thresholds_and_never_pixelated(
     rows[100, 5 + 0] = 1.0
     rows[200, :5] = (0, 0, 0, 0, 0.25)  # a car below its threshold: dropped
     rows[200, 5 + 2] = 1.0
+    rows[1, :5] = (2, 2, np.log(4), np.log(8), 0.25)  # the sure person again, weaker: NMS
+    rows[1, 5 + 0] = 1.0  # suppresses it, the sure box stays
     monkeypatch.setattr(detectors, "_objects", FakeNet(rows[None]))
     whole = detectors.settings.model_copy(update={"object_tiles": (1, 1), "small_tile_up": 1.0})
     monkeypatch.setattr(detectors, "settings", whole)
     found = detectors.objects(np.zeros((2160, 3840, 3), np.uint8))
     assert sorted(b.kind for b in found) == ["near_person", "person"]
+    assert next(b for b in found if b.kind == "person").score == pytest.approx(0.9)
 
     class Face:
         def setInputSize(self, size: Any) -> None:  # noqa: N802

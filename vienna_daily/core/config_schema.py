@@ -197,6 +197,13 @@ def _privacy_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _at_most(value: float, limit: object) -> float:
+    """`value`, but never above a numeric `limit` (an old threshold below the default)."""
+    if isinstance(limit, bool) or not isinstance(limit, int | float):
+        return value  # the parser reports a bad threshold
+    return min(value, float(limit))
+
+
 def _privacy_2_to_3(data: dict[str, Any]) -> dict[str, Any]:
     """Version 3 (lead 2026-12-08): the proof flags NEAR MISSES (faces and people found below
     the threshold, from `detection.face_flag_min` / `person_flag_min`, 0.20) instead of heads
@@ -206,7 +213,11 @@ def _privacy_2_to_3(data: dict[str, Any]) -> dict[str, Any]:
         return data  # the parser reports the problem
     return {
         **data,
-        "detection": {"face_flag_min": 0.2, "person_flag_min": 0.2, **detection},
+        "detection": {
+            "face_flag_min": _at_most(0.2, detection.get("face_min_confidence")),
+            "person_flag_min": _at_most(0.2, detection.get("object_min_confidence")),
+            **detection,
+        },
         "proof": {k: v for k, v in proof.items() if k != "min_head_px"},
     }
 

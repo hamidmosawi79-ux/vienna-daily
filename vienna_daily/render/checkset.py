@@ -570,8 +570,9 @@ def _measure(
                   f"output ({c['frames']} frames)")  # fmt: skip
     result["misses"] = [
         {"frame": o.frame, "kind": o.label.kind, "box": o.label.box, "share": o.share,
-         "flagged": any(cover(o.label.box, [_rect(near_target(b, s))]) > 0
-                        for b in done.flags.get(o.frame, []))}
+         "flagged": o.label.kind == "face" and any(
+             cover(o.label.box, [_rect(near_target(b, s))]) >= 0.5
+             for b in done.flags.get(o.frame, []))}
         for o in outcomes
         if o.counted and not o.hidden(s.check.min_cover)
     ]  # fmt: skip

@@ -281,7 +281,7 @@ class Detectors:
 
         def one_pass(image: np.ndarray[Any, Any]) -> list[Box]:
             raw = self._yolox(image)
-            people = [b if b.score >= threshold else
+            people = [b if b.score > threshold else  # sure as before: above the threshold
                       Box("near_person", b.x, b.y, b.w, b.h, b.score)
                       for b in _nms([b for b in raw if b.kind == "person"], low)]  # fmt: skip
             return [*people,
