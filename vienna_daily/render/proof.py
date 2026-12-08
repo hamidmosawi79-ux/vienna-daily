@@ -103,7 +103,7 @@ def iou(a: Box, b: Box) -> float:
     return inter / (a.w * a.h + b.w * b.h - inter)
 
 
-@dataclass
+@dataclass(eq=False)  # compared by identity (the tile is an array)
 class Track:
     """One flagged person in one shot: where it was last seen and its best tile."""
 
@@ -117,23 +117,25 @@ class Track:
 def follow(tracks: list[Track], people: Sequence[Box], index: int, s: PrivacySettings
            ) -> list[Track]:  # fmt: skip
     """The track of each flagged person of detected frame `index` (a new one when no recent
-    track overlaps it enough); each track takes at most one person per frame."""
+    track overlaps it enough). Pairs are matched by overlap, best first; each track takes at
+    most one person per frame."""
+    pairs = sorted(((iou(p, t.last), i, j) for i, p in enumerate(people)
+                    for j, t in enumerate(tracks) if index - t.seen <= s.proof.track_gap),
+                   reverse=True)  # fmt: skip
+    chosen: dict[int, Track] = {}
     taken: set[int] = set()
+    for overlap, i, j in pairs:
+        if overlap >= s.proof.track_iou and i not in chosen and j not in taken:
+            chosen[i] = tracks[j]
+            taken.add(j)
     result = []
-    for p in people:
-        best, best_iou = None, s.proof.track_iou
-        for i, track in enumerate(tracks):
-            if i in taken or index - track.seen > s.proof.track_gap:
-                continue
-            overlap = iou(p, track.last)
-            if overlap >= best_iou:
-                best, best_iou = i, overlap
-        if best is None:
-            tracks.append(Track(p, index, 0.0, 0.0))
-            best = len(tracks) - 1
-        taken.add(best)
-        tracks[best].last, tracks[best].seen = p, index
-        result.append(tracks[best])
+    for i, p in enumerate(people):
+        track = chosen.get(i)
+        if track is None:
+            track = Track(p, index, 0.0, 0.0)
+            tracks.append(track)
+        track.last, track.seen = p, index
+        result.append(track)
     return result
 
 
@@ -209,7 +211,8 @@ def prove_shot(
             proof.flagged_frames.append(round(at, 3))
         for person, track in zip(people, follow(proof.people, people, proof.detected, s),
                                  strict=True):  # fmt: skip
-            head = person.h * s.fallback.head_share * scale
+            visible = visible_head(person, s, box)
+            head = visible[3] * scale if visible else 0.0  # what the viewer sees of it
             if head > track.head_px:  # this person's best frame so far: its tile
                 n = proof.people.index(track) + 1
                 text = f"{shot.id} {name} {at:.2f}s PERSON {n} head {head:.0f}px"
@@ -303,6 +306,8 @@ def summary_pages(shots: Sequence[ShotProof]) -> list[np.ndarray[Any, Any]]:
              for p in ranked]  # fmt: skip
     clear = len(shots) - len(ranked)
     lines.append(f"{clear} of {len(shots)} shots: no flagged person")
+    lines.append("Flags check the fallbacks: a face outside the top of a found person, or of a")
+    lines.append("person not found at all, is not flagged (docs/MODELS.md). Look at every tile.")
     out = []
     for start in range(0, len(lines), 2 * per_column):
         page = np.zeros((height, width, 3), np.uint8)

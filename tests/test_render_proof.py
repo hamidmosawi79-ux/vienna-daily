@@ -16,6 +16,7 @@ from test_render_inputs import AT, a_plan
 from vienna_daily.contracts.scenes import Shot
 from vienna_daily.render import proof
 from vienna_daily.render.detectors import Box
+from vienna_daily.render.masks import output_areas
 from vienna_daily.render.privacy_settings import load_privacy_settings
 from vienna_daily.render.windows import Window, shot_windows
 from vienna_daily.scenes import plan as plan_module
@@ -74,7 +75,7 @@ def test_the_same_person_is_one_track() -> None:
     proof.follow(tracks, [b], 2 + 2 * S.proof.track_gap, S)  # seen too long ago: a new person
     assert len(tracks) == 3
     twins = proof.follow(tracks, [moved, moved], 2 + S.proof.track_gap, S)
-    assert twins[0] is tracks[0] and twins[1] is tracks[3]  # one person per track and frame
+    assert {id(t) for t in twins} == {id(tracks[0]), id(tracks[3])}  # one person per track
     assert proof.iou(a, b) == 0.0
 
 
@@ -221,3 +222,19 @@ def test_the_cli_proves_an_approved_plan_only(
     assert all(s["flagged_people"] == [] for s in summary["shots"])
     assert not (folder / "proof-old.png").exists() and (folder / "proof-01.png").exists()
     assert [w.profile for w in shot_windows(plan, plan.shots[0].id)]  # the plan has windows
+
+
+def test_tracks_match_the_best_overlap_first() -> None:
+    left, right = Box("person", 0, 0, 100, 200, 0.9), Box("person", 60, 0, 100, 200, 0.9)
+    tracks: list[proof.Track] = []
+    proof.follow(tracks, [left, right], 1, S)
+    near_right = Box("person", 50, 0, 100, 200, 0.9)  # overlaps both; best with the right one
+    near_left = Box("person", 5, 0, 100, 200, 0.9)
+    got = proof.follow(tracks, [near_right, near_left], 2, S)
+    assert got == [tracks[1], tracks[0]] and len(tracks) == 2
+
+
+def test_after_the_fallbacks_no_person_is_left_flagged() -> None:
+    people = [Box("person", 100 + 300 * i, 100, 40 + 20 * i, 200 + 150 * i, 0.9) for i in range(6)]
+    areas = output_areas(people, S, SIZE, [WIDE])
+    assert proof.flagged(people, areas, S, 0.5, REGION) == []
