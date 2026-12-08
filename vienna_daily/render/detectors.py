@@ -42,7 +42,8 @@ OBJECT_SHA256 = (
     "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"  # pragma: allowlist secret
 )
 # Bump when detection changes in a way the settings do not show (part of the cache key).
-DETECTOR_VERSION = "5"  # 2: YOLOX tiles; 3: small tiles; 4: faces only; 5: union of passes
+DETECTOR_VERSION = "6"  # 2: YOLOX tiles; 3: small tiles; 4: faces only; 5: union of passes;
+# 6: LPD input padded (not stretched) to a multiple of 64
 
 Kind = Literal["face", "plate", "person", "vehicle"]
 PERSON = 0
@@ -52,6 +53,7 @@ YOLOX_STRIDES = (8, 16, 32)
 # LPD-YuNet prior boxes: minimum sizes (px of the model input) per feature level and stride.
 LPD_MIN_SIZES = ((10, 16, 24), (32, 48), (64, 96), (128, 192, 256))
 LPD_STRIDES = (8, 16, 32, 64)
+LPD_PAD = 64  # the input is padded to a multiple of the largest stride: one grid, no rounding
 VEHICLE_CROP = 640  # longest side of a vehicle crop given to LPD-YuNet
 NMS_IOU = 0.4
 
@@ -145,9 +147,18 @@ def lpd_priors(width: int, height: int) -> np.ndarray[Any, Any]:
     return np.array(rows, np.float32).reshape(-1, 4)
 
 
-def _input_size(width: int, height: int, longest: int) -> tuple[int, int]:
-    scale = longest / max(width, height)
-    return (max(32, round(width * scale / 32) * 32), max(32, round(height * scale / 32) * 32))
+def lpd_input(image: np.ndarray[Any, Any], longest: int) -> tuple[np.ndarray[Any, Any], float,
+                                                                   float]:  # fmt: skip
+    """`image` scaled so its longest side is `longest` (aspect kept), then padded with black at
+    the right and bottom to a multiple of LPD_PAD: every stride divides the input, so the
+    model's grid and lpd_priors agree for any size. Returns (canvas, x scale, y scale)."""
+    h, w = image.shape[:2]
+    scale = longest / max(w, h)
+    rw, rh = max(1, round(w * scale)), max(1, round(h * scale))
+    pw, ph = math.ceil(rw / LPD_PAD) * LPD_PAD, math.ceil(rh / LPD_PAD) * LPD_PAD
+    canvas = np.zeros((ph, pw, 3), np.uint8)
+    canvas[:rh, :rw] = cv2.resize(image, (rw, rh))
+    return canvas, rw / w, rh / h
 
 
 def yolox_boxes(net: Any, frame: np.ndarray[Any, Any], threshold: float) -> list[Box]:
@@ -280,9 +291,9 @@ class Detectors:
         return yolox_boxes(self._objects, frame, self.settings.object_min_confidence)
 
     def _lpd(self, image: np.ndarray[Any, Any], longest: int) -> list[Box]:
-        h, w = image.shape[:2]
-        iw, ih = _input_size(w, h, longest)
-        self._plates.setInput(cv2.dnn.blobFromImage(cv2.resize(image, (iw, ih))))
+        canvas, sx, sy = lpd_input(image, longest)
+        ih, iw = canvas.shape[:2]
+        self._plates.setInput(cv2.dnn.blobFromImage(canvas))
         loc, conf, iou = self._plates.forward(["loc", "conf", "iou"])
         priors = lpd_priors(iw, ih)
         if len(priors) != len(loc):
@@ -294,8 +305,9 @@ class Detectors:
         cy = p[:, 1] + d[:, 1] * 0.1 * p[:, 3]
         bw = p[:, 2] * np.exp(d[:, 2] * 0.2)
         bh = p[:, 3] * np.exp(d[:, 3] * 0.2)
+        fx, fy = iw / sx, ih / sy  # relative to the canvas -> image pixels (the pad adds none)
         boxes = [
-            Box("plate", (x - pw / 2) * w, (y - ph / 2) * h, pw * w, ph * h, float(s))
+            Box("plate", (x - pw / 2) * fx, (y - ph / 2) * fy, pw * fx, ph * fy, float(s))
             for x, y, pw, ph, s in zip(cx, cy, bw, bh, score[keep], strict=True)
         ]
         s = self.settings
