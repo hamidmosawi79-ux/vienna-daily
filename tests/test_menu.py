@@ -210,7 +210,9 @@ def test_rendered_video_list_counts_only_outputs_with_matching_successful_qa(
     video_dir.mkdir(parents=True)
     ready = video_dir / "daily_fact_2026-12-08_vertical_9x16.mp4"
     ready.write_bytes(b"finished video")
-    unverified = video_dir / "daily_fact_2026-12-08_long_16x9.mp4"
+    test_crops = ctx.output_dir / "test_crops"
+    test_crops.mkdir()
+    unverified = test_crops / "daily_fact_2026-12-08_long_16x9.mp4"
     unverified.write_bytes(b"missing render report")
     stale = video_dir / "daily_fact_2026-12-07_vertical_9x16.mp4"
     stale.write_bytes(b"manifest is out of date")
@@ -276,6 +278,7 @@ def test_rendered_video_list_counts_only_outputs_with_matching_successful_qa(
         and stale.name in screen.text
         and failed_qa.name in screen.text
     )
+    assert "test_crops/daily_fact_2026-12-08_long_16x9.mp4" in screen.text
     assert "گزارش رندر کنار فایل پیدا نشد." in screen.text
     assert "اندازه یا checksum ویدیو با گزارش رندر مطابقت ندارد." in screen.text
     assert "کنترل کیفیت ناموفق: duration" in screen.text
@@ -658,6 +661,20 @@ def test_an_unexpected_error_is_shown_plainly_and_logged(tmp_path: Path) -> None
     assert "خطای پیش‌بینی‌نشده رخ داد" in screen.text and str(ctx.log_file) in screen.text
     assert "Traceback" not in screen.text
     assert "ValueError: disk on fire" in ctx.log_file.read_text(encoding="utf-8")
+
+
+def test_an_unexpected_error_reports_when_traceback_cannot_be_logged(tmp_path: Path) -> None:
+    ctx, screen, _ = context(tmp_path)
+    ctx.log_file.mkdir(parents=True)
+
+    def broken(c: menu.Context) -> None:
+        raise ValueError("disk on fire")
+
+    menu.perform(ctx, menu.Action("1 Health", "x", broken))
+
+    assert "ثبت جزئیات" in screen.text
+    assert "ناموفق بود" in screen.text
+    assert str(ctx.log_file) in screen.text
 
 
 def test_ctrl_c_in_an_action_returns_to_the_menu(tmp_path: Path) -> None:

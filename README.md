@@ -34,10 +34,14 @@ the frame is yellow, choices are green, and exit/back options are red.
   privacy actions appear only when their command entry points exist.
 - The platform submenu names are visible, but publishing integrations are not implemented yet;
   selecting one explains that no publish was attempted. The menu never fakes a successful upload.
-- The render submenu lists MP4s in `<output_dir>/video` and counts them separately from videos
-  ready to upload. A video counts as ready only when its same-name JSON render manifest is valid,
-  its path/size/SHA-256 match, and it has at least one successful QA check. Other videos stay
-  listed as needing review; the inventory never starts an upload.
+- The render submenu recursively lists MP4s under `<output_dir>` (including test crops) and
+  counts them separately from videos ready to upload. A video counts as ready only when its
+  same-name JSON render manifest is valid, its path/size/SHA-256 match, and it has at least one
+  successful QA check. Other videos stay listed as needing review; the inventory never uploads.
+- The render chain organizes final outputs as
+  `<output_dir>/<platform>/daily_fact_<date>/<profile>.mp4`. Every configured platform gets
+  every render profile; manifests and platform-specific assets belong beside that platform's
+  video. Previews and test crops remain separate. The final-render CLI is still pending.
 - Every task shows the exact command first and its exit code after (`0 (OK)`).
 - Risky tasks ask you to type a word exactly (e.g. `yes`, `RESTORE`, `MIGRATE` or the release
   tag); anything else cancels and nothing runs. Rollback and migration make a fresh backup

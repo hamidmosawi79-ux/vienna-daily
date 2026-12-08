@@ -279,6 +279,41 @@ def test_a_dead_encoder_is_reported(tmp_path: Path) -> None:
         segment.write(np.zeros((2, 2, 3), np.uint8))
 
 
+def test_a_missing_encoder_executable_is_a_chain_error(tmp_path: Path) -> None:
+    def missing_executable(command: list[str], **kwargs: Any) -> Any:
+        raise FileNotFoundError("ffmpeg is unavailable")
+
+    tools = Tools("ffmpeg", "ffprobe", popen=missing_executable)
+    with pytest.raises(ChainError, match=r"cannot start encoding s\.mp4: ffmpeg is unavailable"):
+        Segment(
+            tools,
+            WIDE,
+            "libx264",
+            tmp_path / "s.mp4",
+            Path(chain.DEFAULT_LUT),
+            tmp_path / "overlay.png",
+            "1",
+        )
+
+
+def test_a_broken_encoder_input_close_reports_the_ffmpeg_failure(tmp_path: Path) -> None:
+    class BrokenInput(DeadEncoder):
+        def _close(self) -> None:
+            raise BrokenPipeError("input pipe closed")
+
+    segment = Segment(
+        Tools("ffmpeg", "ffprobe", popen=BrokenInput),
+        WIDE,
+        "libx264",
+        tmp_path / "s.mp4",
+        Path(chain.DEFAULT_LUT),
+        tmp_path / "overlay.png",
+        "1",
+    )
+    with pytest.raises(ChainError, match=r"encoding s\.mp4 failed \(exit 1\): Invalid argument"):
+        segment.finish()
+
+
 def test_a_hung_encoder_is_killed(tmp_path: Path) -> None:
     class Hung(DeadEncoder):
         def wait(self, timeout: float | None = None) -> int:
@@ -330,6 +365,20 @@ def test_a_failed_join_is_reported(tmp_path: Path) -> None:
     assert "a.mp4'" in (tmp_path / "v.txt").read_text(encoding="utf-8")
 
 
+def test_a_missing_ffmpeg_for_join_is_a_chain_error(tmp_path: Path) -> None:
+    def missing_executable(command: list[str], **kwargs: Any) -> Any:
+        raise FileNotFoundError("ffmpeg is unavailable")
+
+    with pytest.raises(
+        ChainError, match=r"cannot run ffmpeg to join v\.mp4: ffmpeg is unavailable"
+    ):
+        join(
+            Tools("ffmpeg", "ffprobe", run=missing_executable),
+            [tmp_path / "a.mp4"],
+            tmp_path / "v.mp4",
+        )
+
+
 # ------------------------------------------------------------------------------------ chain
 
 
@@ -340,14 +389,33 @@ def test_hdr_sources_are_refused(plan: ShotPlan) -> None:
                                             *plan.clips[1:])})  # fmt: skip
     with pytest.raises(ChainError, match="is HDR \\(arib-std-b67\\): no tone mapping"):
         render_videos(hdr, PROFILES, synthetic(), NOWHERE, S,
-                      VideoSettings(), Tools.find(), Path("unused"), overlay=OVERLAY)  # fmt: skip
+                      VideoSettings(), Tools.find(), Path("unused"), overlay=OVERLAY,
+                      output_dir=Path("unused"))  # fmt: skip
 
 
 def test_a_profile_missing_from_render_yaml_is_refused(plan: ShotPlan) -> None:
     with pytest.raises(ChainError, match=r"profiles not in render\.yaml: vertical_9x16"):
         render_videos(plan, {"long_16x9": WIDE}, synthetic(), NOWHERE,
                       S, VideoSettings(), Tools.find(), Path("unused"),
-                      overlay=OVERLAY)  # fmt: skip
+                      overlay=OVERLAY, output_dir=Path("unused"))  # fmt: skip
+
+
+def test_a_plan_without_every_profile_is_refused(plan: ShotPlan, tmp_path: Path) -> None:
+    partial = plan.model_copy(update={"profiles": {"long_16x9": plan.profiles["long_16x9"]}})
+    with pytest.raises(ChainError, match="no shots for required profiles: vertical_9x16"):
+        render_videos(
+            partial,
+            PROFILES,
+            synthetic(),
+            NOWHERE,
+            S,
+            VideoSettings(),
+            Tools.find(),
+            tmp_path / "work",
+            overlay=OVERLAY,
+            output_dir=tmp_path / "platforms",
+        )
+    assert not (tmp_path / "platforms").exists()
 
 
 def test_a_shot_read_only_in_part_is_never_rendered(
@@ -358,7 +426,7 @@ def test_a_shot_read_only_in_part_is_never_rendered(
         render_videos(plan, PROFILES, synthetic(missing=6), store(plan, tmp_path / "m"), S,
                       VideoSettings(), Tools.find(), tmp_path,
                       {"long_16x9": "libx264", "vertical_9x16": "libx264"},
-                      overlay=OVERLAY)  # fmt: skip
+                      overlay=OVERLAY, output_dir=tmp_path / "platforms")  # fmt: skip
     assert not list(tmp_path.glob("*-video.mp4"))
 
 
@@ -371,7 +439,8 @@ def test_the_chain_end_to_end(
     tools = Tools.find()
     encoders: Any = {"long_16x9": "libx264", "vertical_9x16": "libx264"}
     result = render_videos(plan, PROFILES, synthetic(), masks, S, v, tools, tmp_path,
-                           encoders, overlay=OVERLAY)  # fmt: skip
+                           encoders, overlay=OVERLAY,
+                           output_dir=tmp_path / "platforms")  # fmt: skip
     every = S.detection.every_nth_frame
     assert len(result.shots) == len(plan.shots)  # every shot detected once, for both profiles
     assert all(s.frames == 12 and s.detected == 12 // every for s in result.shots)
@@ -388,6 +457,18 @@ def test_the_chain_end_to_end(
         profile = PROFILES[name]
         assert (stream["width"], stream["height"]) == (profile.width, profile.height)
         assert int(stream["nb_read_frames"]) == video.frames
+    assert set(result.platform_videos) == {"youtube", "instagram", "tiktok", "facebook"}
+    for platform, output_videos in result.platform_videos.items():
+        assert set(output_videos) == set(PROFILES)
+        for profile_name, path in output_videos.items():
+            assert path == (
+                tmp_path
+                / "platforms"
+                / platform
+                / f"daily_fact_{plan.date}"
+                / f"{profile_name}.mp4"
+            )
+            assert path.read_bytes() == result.videos[profile_name].path.read_bytes()
 
 
 def area_of(areas: list[list[tuple[int, int, int, int]]], i: int, img: np.ndarray[Any, Any]) -> Any:
@@ -442,6 +523,14 @@ def test_an_uncountable_video_is_an_error(tmp_path: Path) -> None:
         chain.frame_count(Tools("ffmpeg", "ffprobe", run=run), tmp_path / "v.mp4")
 
 
+def test_a_failed_ffprobe_cannot_return_a_frame_count(tmp_path: Path) -> None:
+    def run(command: list[str], **kwargs: Any) -> Any:
+        return SimpleNamespace(returncode=1, stdout=b"12", stderr=b"probe failed")
+
+    with pytest.raises(ChainError, match=r"cannot count the frames of v\.mp4: probe failed"):
+        chain.frame_count(Tools("ffmpeg", "ffprobe", run=run), tmp_path / "v.mp4")
+
+
 def test_a_joined_video_with_missing_frames_is_refused(
     plan: ShotPlan, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -451,7 +540,7 @@ def test_a_joined_video_with_missing_frames_is_refused(
     with pytest.raises(ChainError, match=r"long_16x9-video\.mp4 holds 1 frames, 360 were encoded"):
         render_videos(plan, PROFILES, synthetic(missing=-1), store(plan, tmp_path / "m"), S,
                       VideoSettings(), Tools.find(), tmp_path, encoders,
-                      overlay=OVERLAY)  # fmt: skip
+                      overlay=OVERLAY, output_dir=tmp_path / "platforms")  # fmt: skip
 
 
 def test_the_render_refuses_masks_that_do_not_fit(
@@ -462,7 +551,8 @@ def test_the_render_refuses_masks_that_do_not_fit(
 
     def render(masks: MaskStore) -> None:
         render_videos(plan, PROFILES, synthetic(), masks, S, VideoSettings(), Tools.find(),
-                      tmp_path / "out", encoders, overlay=OVERLAY)  # fmt: skip
+                      tmp_path / "out", encoders, overlay=OVERLAY,
+                      output_dir=tmp_path / "platforms")  # fmt: skip
 
     good = store(plan, tmp_path / "masks")
     (good.folder / f"{plan.shots[-1].id}.json").unlink()

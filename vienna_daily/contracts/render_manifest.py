@@ -1,6 +1,6 @@
 """Contract of a render's manifest (Stage 7): what one output video was made from, written
-create-only next to the video in data/output/video/ (rebuildable output; the precious inputs,
-the approved plan and fact, stay in data/store). docs/adr/0004.
+create-only next to the video in its data/output/<platform>/<clip>/ folder (rebuildable output;
+the precious inputs, the approved plan and fact, stay in data/store). docs/adr/0004.
 """
 
 from __future__ import annotations

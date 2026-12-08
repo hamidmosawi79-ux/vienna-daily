@@ -490,7 +490,13 @@ def _pick(
         )
         image = frame_at(clip, t)
         (folder / "frames").mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(folder / "frames" / f"f{i:03d}.jpg"), image, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        image_path = folder / "frames" / f"f{i:03d}.jpg"
+        try:
+            written = cv2.imwrite(str(image_path), image, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        except cv2.error as exc:
+            raise CheckSetError(f"cannot write check frame {image_path}: {exc}") from exc
+        if not written:
+            raise CheckSetError(f"cannot write check frame {image_path}")
     (folder / "frames.json").write_text(
         Frames(frames=tuple(frames)).model_dump_json(indent=2), encoding="utf-8"
     )

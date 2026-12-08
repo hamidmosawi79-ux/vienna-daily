@@ -1,7 +1,7 @@
 # Output profiles (contract: vienna_daily/contracts/render.py, RenderProfile v2).
 # Every video is made in each profile. Codec fields accept only what the code can produce and
 # check (H.264 High / yuv420p / AAC / MP4 + faststart); see docs/EXTENDING.md.
-config_version: 2   # see vienna_daily/core/config_schema.py (v1 -> v2: fps fraction, safe zone)
+config_version: 3   # see vienna_daily/core/config_schema.py
 
 profiles:
   long_16x9:          # YouTube, about 3 minutes
@@ -33,6 +33,9 @@ profiles:
     audio_bitrate: 192k
     safe_zone: {top: 250, bottom: 480, left: 90, right: 160}   # platform UI: bottom and right
     text: {}            # the fact for the whole video
+
+output:
+  platforms: [youtube, instagram, tiktok, facebook]
 
 video:                # the chain (render/chain.py)
   shots_per_section: 6  # hard cuts inside a section

@@ -341,32 +341,31 @@ def rendered_video_status(ctx: Context, video: Path) -> tuple[bool, str]:
 
 
 def rendered_video_list(ctx: Context) -> None:
-    video_dir = ctx.output_dir / "video"
     try:
         videos = sorted(
             (
                 path
-                for path in video_dir.iterdir()
+                for path in ctx.output_dir.rglob("*")
                 if path.is_file() and path.suffix.lower() == ".mp4"
             ),
-            key=lambda path: path.name.casefold(),
+            key=lambda path: path.relative_to(ctx.output_dir).as_posix().casefold(),
         )
     except FileNotFoundError:
         videos = []
     except OSError as exc:
-        raise MenuError(f"فهرست ویدیوهای {video_dir} خوانده نشد: {exc}") from exc
+        raise MenuError(f"فهرست ویدیوهای {ctx.output_dir} خوانده نشد: {exc}") from exc
 
     statuses = [(video, *rendered_video_status(ctx, video)) for video in videos]
     ready = sum(is_ready for _, is_ready, _ in statuses)
-    ctx.screen.say("مسیر پوشهٔ ویدیوها:")
-    ctx.screen.say(str(video_dir))
+    ctx.screen.say("مسیر پوشهٔ خروجی:")
+    ctx.screen.say(str(ctx.output_dir))
     ctx.screen.say(f"تعداد ویدیوهای رندرشده: {len(videos)}")
     ctx.screen.say(f"آمادهٔ بارگذاری با گزارش و QA موفق: {ready}")
     if not videos:
-        ctx.screen.say("هنوز فایل MP4 رندرشده‌ای در این پوشه وجود ندارد.")
+        ctx.screen.say("هنوز فایل MP4 رندرشده‌ای در پوشهٔ خروجی وجود ندارد.")
         return
     for video, is_ready, detail in statuses:
-        ctx.screen.say(video.name)
+        ctx.screen.say(video.relative_to(ctx.output_dir).as_posix())
         state = "آمادهٔ بارگذاری" if is_ready else "نیازمند بررسی"
         ctx.screen.say(f"وضعیت: {state} — {detail}")
 
@@ -881,15 +880,23 @@ def perform(ctx: Context, item: Action) -> None:
     except KeyboardInterrupt:
         ctx.screen.say("عملیات با Ctrl+C متوقف شد.")
     except Exception:  # the menu must survive any action's error
-        _log_traceback(ctx.log_file)
-        ctx.screen.say(f"خطای پیش‌بینی‌نشده رخ داد؛ جزئیات در {ctx.log_file} ثبت شده است.")
+        log_error = _log_traceback(ctx.log_file)
+        if log_error is None:
+            ctx.screen.say(f"خطای پیش‌بینی‌نشده رخ داد؛ جزئیات در {ctx.log_file} ثبت شده است.")
+        else:
+            ctx.screen.say(
+                f"خطای پیش‌بینی‌نشده رخ داد؛ ثبت جزئیات در {ctx.log_file} ناموفق بود: {log_error}"
+            )
 
 
-def _log_traceback(path: Path) -> None:
-    with contextlib.suppress(OSError):
+def _log_traceback(path: Path) -> str | None:
+    try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
             handle.write(traceback.format_exc() + "\n")
+    except OSError as exc:
+        return str(exc)
+    return None
 
 
 def loop(ctx: Context) -> int:

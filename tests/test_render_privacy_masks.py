@@ -69,6 +69,31 @@ def test_a_new_run_replaces_every_old_mask(tmp_path: Path) -> None:
     assert not (tmp_path / "masks-new").exists() and not (tmp_path / "masks-old").exists()
 
 
+def test_failed_mask_swap_restores_the_previous_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = a_plan(tmp_path)
+    key = mask_key("ab" * 32, S, "ffmpeg version 9.1")
+    folder = tmp_path / "masks"
+    previous = shot_masks(key, plan.shots[0], [], [])
+    write_all(folder, [previous])
+    original_replace = Path.replace
+    fresh = tmp_path / "masks-new"
+
+    def fail_new_folder(path: Path, target: Path) -> Path:
+        if path == fresh and target == folder:
+            raise PermissionError("destination is locked")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", fail_new_folder)
+
+    with pytest.raises(MaskError, match="cannot install proof masks"):
+        write_all(folder, [shot_masks(key, plan.shots[1], [], [])])
+
+    assert (folder / f"{previous.shot}.json").is_file()
+    assert not (folder / f"{plan.shots[1].id}.json").exists()
+
+
 def test_the_ffmpeg_build_is_its_first_version_line() -> None:
     def run(out: bytes, code: int = 0) -> Any:
         return SimpleNamespace(ffmpeg="ffmpeg", run=lambda *a, **k: SimpleNamespace(

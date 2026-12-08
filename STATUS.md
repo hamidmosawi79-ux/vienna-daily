@@ -376,9 +376,10 @@ their own git worktree and log the commit SHA.
   Rich styling is applied after `arabic-reshaper` / `python-bidi`; standard streams and Python
   child processes use UTF-8, and `vienna.bat` selects code page 65001. Publishing platform
   entries remain explicit non-executing notices until official API integrations exist.
-  The render submenu inventories MP4s under `output_dir/video`; a file is counted as upload
-  ready only with a valid same-name JSON render manifest, matching path/size/SHA-256 and at
-  least one successful QA check. Current checkout has no video output folder (0 videos).
+  The render submenu recursively inventories MP4s under `output_dir`, including test crops;
+  a file is counted as upload-ready only with a valid same-name JSON render manifest, matching
+  path/size/SHA-256 and at least one successful QA check. Current checkout has a test-crop MP4;
+  it is listed but not counted as upload-ready without its QA manifest.
   Validation: full pytest passes with 99% coverage; all 81 menu tests pass; Ruff, formatting
   and mypy pass. The full pre-commit run is blocked only by detect-secrets flagging an untracked
   local config file; that file was not opened or modified. Actual `vienna.bat` inventory and
@@ -394,6 +395,21 @@ their own git worktree and log the commit SHA.
   configured `video.lut` with FFmpeg `lut3d`, then composites a per-profile bilingual overlay
   within that profile's safe zone and `TextTiming`. Final render remains hidden until its CLI
   exists.
+- Render output layout: each configured platform receives every profile under
+  `data/output/<platform>/daily_fact_<date>/<profile>.mp4`; the chain creates these copies
+  without overwriting existing clip folders. Existing previews and `test_crops` remain in place.
+  Manifest/QA, captions, subtitles and thumbnails are not yet produced; when implemented they
+  belong beside the video in its platform/clip folder. Layout is covered by the render-chain
+  tests. Render audit fixes (2026-12-08): platform symlink/junction redirection is refused;
+  encoder/ffprobe startup, close and execution failures are surfaced as chain errors; failed
+  check-frame writes stop the check-set command; a failed mask-folder swap restores the prior
+  masks. Regression tests cover each case. The final-render CLI is still pending, so these
+  changes do not yet add a user-facing command to start a render.
+  Local validation: full pytest 1,704 passed, 2 skipped, 2 deselected (99% coverage); Ruff and
+  mypy pass. No push was made, so GitHub CI has not been rerun.
+- Persian menu error-reporting follow-up (2026-12-08): if writing an unexpected action's
+  traceback fails, the menu now reports that failure instead of claiming the traceback was
+  recorded. Regression coverage is in `tests/test_menu.py`.
 - Stage 7e-7f: audio/QA/CLI/manifest, first render (v0.4.0). 7e: the output gate
   (edit/profiles.py check_file) reads x264's rate-control settings, which an h264_qsv file
   does not carry: QA must check QSV output another way (or render with libx264).

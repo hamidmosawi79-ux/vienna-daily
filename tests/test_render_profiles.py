@@ -23,8 +23,10 @@ from vienna_daily.edit.profiles import (
     check_file,
     check_probe,
     encode_args,
+    load_render_platforms,
     load_render_profiles,
     major_brand,
+    parse_render_platforms,
     parse_render_profiles,
     probe,
     top_level_boxes,
@@ -90,6 +92,30 @@ def test_the_project_profiles() -> None:
     )
     assert (long.safe_zone.top, long.safe_zone.left) == (54, 96)
     assert (long.text.head_seconds, long.text.tail_seconds) == (30, 20)
+    assert load_render_platforms() == ("youtube", "instagram", "tiktok", "facebook")
+
+
+@pytest.mark.parametrize(
+    ("platforms", "message"),
+    [
+        ([], "non-empty list"),
+        (["youtube", "youtube"], "must not contain duplicates"),
+        (["../other"], "platform names"),
+        (["YouTube"], "platform names"),
+    ],
+)
+def test_invalid_platform_output_settings_are_refused(platforms: list[str], message: str) -> None:
+    with pytest.raises(RenderProfileError, match=message):
+        parse_render_platforms({"config_version": 3, "output": {"platforms": platforms}})
+
+
+def test_render_v2_config_migrates_to_default_platforms() -> None:
+    assert parse_render_platforms({"config_version": 2}) == (
+        "youtube",
+        "instagram",
+        "tiktok",
+        "facebook",
+    )
 
 
 def test_encode_args() -> None:
@@ -143,7 +169,7 @@ def test_invalid_profiles_are_refused(change: dict[str, Any], message: str) -> N
         ({"config_version": 2, "profiles": {"x": [1]}}, "must be a mapping"),
         ({"config_version": 2, "profiles": {"Bad Name": settings()}}, "name"),
         ({"config_version": 2, "profile": {}}, "'profile'"),
-        ({"config_version": 3}, "config_version 3"),
+        ({"config_version": 4}, "config_version 4"),
     ],
 )
 def test_invalid_render_yaml_is_refused(data: dict[str, Any], message: str) -> None:
