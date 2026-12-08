@@ -358,3 +358,70 @@ def test_the_person_detector_reports_load_and_frame_errors(monkeypatch: pytest.M
     monkeypatch.setattr(cv2.dnn, "readNet", broken)
     with pytest.raises(DetectorError, match="person model cannot be loaded"):
         PersonDetector(0.5)
+
+
+SIZES = [(w, h) for w in (33, 96, 160, 224, 333, 352, 640, 1190) for h in (32, 96, 101, 160, 480)]
+
+
+def test_lpd_accepts_any_input_size(detectors: Detectors) -> None:
+    """The real model on many sizes, odd multiples of 32 included (one crashed the proof:
+    1190 rows for 1160 priors): the padded input always matches the priors."""
+    for w, h in SIZES:
+        for longest in (det.VEHICLE_CROP, 1920):
+            canvas, sx, sy = det.lpd_input(np.zeros((h, w, 3), np.uint8), longest)
+            assert canvas.shape[0] % det.LPD_PAD == 0 and canvas.shape[1] % det.LPD_PAD == 0
+            rw, rh = round(w * sx), round(h * sy)  # scaled as before: multiples of 32
+            assert rw % 32 == 0 and rh % 32 == 0 and abs(max(rw, rh) - longest) <= 16
+        assert detectors._lpd(np.zeros((h, w, 3), np.uint8), det.VEHICLE_CROP) == []
+
+
+def test_yunet_accepts_any_input_size(detectors: Detectors) -> None:
+    """YuNet's grid is built inside OpenCV (FaceDetectorYN pads the input itself)."""
+    for w, h in SIZES:
+        assert detectors._yunet(np.zeros((h, w, 3), np.uint8), 1.0, 0, 0) == []
+
+
+def test_padding_keeps_plate_coordinates(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image = np.zeros((70, 100, 3), np.uint8)  # longest 320: 320 x 224, padded to 320 x 256
+    canvas, sx, sy = det.lpd_input(image, 320)
+    assert canvas.shape[:2] == (256, 320) and sx == sy == 3.2
+    priors = lpd_priors(320, 256)
+    n = len(priors)
+    loc, conf, iou = (np.zeros((n, 14), np.float32), np.zeros((n, 2), np.float32),
+                      np.zeros((n, 1), np.float32))  # fmt: skip
+    # a 32 px prior (stride 16) centred at canvas (168, 104), made 4x wider than tall
+    i = int(np.flatnonzero((np.abs(priors[:, 0] * 320 - 168) < 1e-3)
+                           & (np.abs(priors[:, 1] * 256 - 104) < 1e-3)
+                           & (np.abs(priors[:, 2] * 320 - 32) < 1e-3))[0])  # fmt: skip
+    loc[i, 3] = np.log(0.25) / 0.2
+    conf[i, 1], iou[i, 0] = 1.0, 1.0
+    monkeypatch.setattr(detectors, "_plates", FakeNet((loc, conf, iou)))
+    (plate,) = detectors._lpd(image, 320)
+    assert plate.x == pytest.approx((168 - 16) / 3.2) and plate.w == pytest.approx(32 / 3.2)
+    assert plate.y == pytest.approx((104 - 4) / 3.2) and plate.h == pytest.approx(8 / 3.2)
+
+
+def test_padding_keeps_coordinates_when_x_and_y_scale_differ(
+    detectors: Detectors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image = np.zeros((110, 333, 3), np.uint8)  # longest 640: 640 x 224 (to 32), padded to 256
+    canvas, sx, sy = det.lpd_input(image, 640)
+    assert canvas.shape[:2] == (256, 640) and sx == 640 / 333 and sy == 224 / 110 and sx != sy
+    priors = lpd_priors(640, 256)
+    n = len(priors)
+    loc, conf, iou = (np.zeros((n, 14), np.float32), np.zeros((n, 2), np.float32),
+                      np.zeros((n, 1), np.float32))  # fmt: skip
+    i = int(np.flatnonzero((np.abs(priors[:, 0] * 640 - 168) < 1e-3)
+                           & (np.abs(priors[:, 1] * 256 - 104) < 1e-3)
+                           & (np.abs(priors[:, 2] * 640 - 32) < 1e-3))[0])  # fmt: skip
+    loc[i, 3] = np.log(0.25) / 0.2
+    conf[i, 1], iou[i, 0] = 1.0, 1.0
+    monkeypatch.setattr(detectors, "_plates", FakeNet((loc, conf, iou)))
+    (plate,) = detectors._lpd(image, 640)
+    assert plate.x == pytest.approx((168 - 16) / sx, rel=1e-4)
+    assert plate.y == pytest.approx((104 - 4) / sy, rel=1e-4)
+    assert plate.w == pytest.approx(32 / sx, rel=1e-4) and plate.h == pytest.approx(
+        8 / sy, rel=1e-4
+    )
