@@ -37,3 +37,4 @@ profiles:
 video:                # the chain (render/chain.py)
   shots_per_section: 6  # hard cuts inside a section
   fade_seconds: 0.5     # between sections: a dip to black (half out, half in)
+  lut: assets/luts/cinematic_grade_w0200.cube

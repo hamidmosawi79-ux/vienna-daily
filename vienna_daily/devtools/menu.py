@@ -12,8 +12,9 @@ Rules:
 - Risky actions need the exact word shown typed back (anything else: nothing runs);
   rollback --apply and migrate_db --apply also take a fresh store backup first.
 - Restore goes only into a NEW, empty folder, never into data/store.
-- Group 6 (later stages) lists only the stages whose command exists. Publish is never run
-  with anything that bypasses dry_run or the real_publish flag.
+- Scene, privacy-proof and later-stage actions appear only when their commands exist. Publish is
+  never run with anything that bypasses dry_run or the real_publish flag.
+- Menu prompts and statuses are Persian; commands and tool output remain unchanged.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import logging
+import math
 import os
 import re
 import subprocess
@@ -32,17 +34,32 @@ from datetime import date
 from pathlib import Path
 from typing import Protocol
 
+import arabic_reshaper
+from bidi import get_display
+
 from vienna_daily.core.config import PROJECT_ROOT
-from vienna_daily.core.job_lock import JobLock, JobLockError, lock_dir, pid_alive
+from vienna_daily.core.job_lock import (
+    LOCK_NAME as JOB_LOCK_NAME,
+)
+from vienna_daily.core.job_lock import (
+    JobLock,
+    JobLockError,
+    lock_dir,
+    pid_alive,
+)
+from vienna_daily.core.job_lock import (
+    lock_state as job_lock_state,
+)
 from vienna_daily.publish.lock import LOCK_NAME as PUBLISH_LOCK
-from vienna_daily.publish.lock import lock_state
+from vienna_daily.publish.lock import lock_state as publish_lock_state
 
 log = logging.getLogger("vienna_daily.devtools.menu")
 BACKUP_PREFIXES = ("store-files-", "db-")  # devtools/store_files, devtools/backup_db
 TAG = re.compile(r"^v\d+\.\d+\.\d+$")
-# Later stages: shown in group 6 only when `python -m <module>` exists. Each stage's own PR
-# adds its entries (publish: never with an option that bypasses dry_run / real_publish).
-LATER_STAGES = (("Scenes", "vienna_daily.scenes"), ("Render", "vienna_daily.render"))
+# Later stages: shown only when their `python -m` entry point exists.
+SCENES = "vienna_daily.scenes"
+PROOF = "vienna_daily.render.proof"
+LATER_STAGES = (("Render", "vienna_daily.render"),)
 
 
 class MenuError(Exception):
@@ -56,10 +73,27 @@ class Screen(Protocol):
 
 class Console:
     def ask(self, prompt: str) -> str:
-        return input(prompt)
+        return input(display_text(prompt))
 
     def say(self, text: str = "") -> None:
-        print(text, flush=True)
+        print(display_text(text), flush=True)
+
+
+def display_text(text: str) -> str:
+    """Shape Persian and reorder bidirectional text for a left-to-right console."""
+    if not any("\u0600" <= char <= "\u06ff" for char in text):
+        return text
+    reshaped = str(arabic_reshaper.reshape(text))
+    return str(get_display(reshaped, base_dir="R"))
+
+
+def configure_console() -> None:
+    """Use UTF-8 for this menu and Python commands started from it."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            reconfigure(encoding="utf-8")
+    os.environ["PYTHONIOENCODING"] = "utf-8"
 
 
 Run = Callable[[Sequence[str]], int]  # run a command in the project folder, return exit code
@@ -112,7 +146,8 @@ def shown(command: Sequence[str], root: Path) -> str:
 def execute(ctx: Context, command: Sequence[str]) -> int:
     ctx.screen.say(f"> {shown(command, ctx.root)}")
     code = ctx.run(command)
-    ctx.screen.say(f"Exit code: {code}" + (" (OK)" if code == 0 else " (FAILED)"))
+    result = "موفق" if code == 0 else "ناموفق"
+    ctx.screen.say(f"کد خروج: {code} ({result})")
     return code
 
 
@@ -120,29 +155,31 @@ def run_all(ctx: Context, commands: Sequence[Sequence[str]]) -> bool:
     """Run commands in order; stop at the first one that fails."""
     for command in commands:
         if execute(ctx, command) != 0:
-            ctx.screen.say("Stopped: the step above failed; nothing after it was run.")
+            ctx.screen.say("توقف: مرحلهٔ بالا ناموفق بود؛ مراحل بعدی اجرا نشدند.")
             return False
     return True
 
 
 def typed(ctx: Context, word: str, what: str) -> bool:
     """True only if the user types `word` exactly."""
-    answer = ctx.screen.ask(f"{what}\nType {word} to continue (anything else cancels): ")
+    answer = ctx.screen.ask(
+        f"{what}\nبرای ادامه، {word} را دقیقاً وارد کنید؛ در غیر این صورت لغو می‌شود: "
+    )
     if answer.strip() != word:
-        ctx.screen.say("Cancelled: nothing was run.")
+        ctx.screen.say("لغو شد؛ هیچ کاری اجرا نشد.")
         return False
     return True
 
 
 def ask_date(ctx: Context, default: date | None = None) -> str:
     hint = f" [{default.isoformat()}]" if default else ""
-    text = ctx.screen.ask(f"Date (YYYY-MM-DD){hint}: ").strip()
+    text = ctx.screen.ask(f"تاریخ (YYYY-MM-DD){hint}: ").strip()
     if not text and default:
         return default.isoformat()
     try:
         return date.fromisoformat(text).isoformat()
     except ValueError:
-        raise MenuError(f"'{text}' is not a date like 2026-12-31") from None
+        raise MenuError(f"«{text}» تاریخ معتبری نیست؛ قالب نمونه: 2026-12-31") from None
 
 
 # ------------------------------------------------------------------------------ lock
@@ -151,14 +188,29 @@ def ask_date(ctx: Context, default: date | None = None) -> str:
 @contextlib.contextmanager
 def job_lock(ctx: Context, job: str) -> Iterator[None]:
     """One heavy job at a time, shared with ingest and run_detached (core/job_lock)."""
-    publish = lock_state(ctx.store_dir / PUBLISH_LOCK, ctx.alive)
+    publish = publish_lock_state(ctx.store_dir / PUBLISH_LOCK, ctx.alive)
     if publish.status != "free":
-        raise MenuError(f"publish.lock is {publish.status} ({publish.detail}); doctor shows it.")
+        status = {"running": "در حال اجرا", "stale": "منقضی‌شده"}.get(publish.status, publish.status)
+        raise MenuError(
+            f"قفل انتشار در وضعیت {status} است ({publish.detail})؛ doctor جزئیات را نشان می‌دهد."
+        )
     try:
         with JobLock(ctx.lock_dir, f"menu: {job}", alive=ctx.alive, pid=ctx.pid):
             yield
-    except JobLockError as exc:
-        raise MenuError(str(exc)) from None
+    except JobLockError:
+        state = job_lock_state(ctx.lock_dir / JOB_LOCK_NAME, ctx.alive)
+        if state.status == "running":
+            raise MenuError(
+                f"کار سنگین دیگری در حال اجرا است: {state.detail}. پس از پایان آن دوباره تلاش کنید."
+            ) from None
+        if state.status == "stale":
+            raise MenuError(
+                f"قفل کار منقضی شده است: {state.detail}. پس از بررسی کار نیمه‌تمام، "
+                "گزینهٔ پاک‌کردن قفل منقضی‌شده را اجرا کنید."
+            ) from None
+        raise MenuError(
+            "گرفتن قفل کار ناموفق بود؛ وضعیت قفل را بررسی و دوباره تلاش کنید."
+        ) from None
 
 
 # --------------------------------------------------------------------------- actions
@@ -171,12 +223,12 @@ def health_doctor(ctx: Context) -> None:
 def health_version(ctx: Context) -> None:
     import vienna_daily
 
-    branch = ctx.git(["branch", "--show-current"]) or "(none: a detached checkout)"
-    commit = ctx.git(["rev-parse", "--short", "HEAD"]) or "unknown"
-    dirty = " + uncommitted changes" if ctx.git(["status", "--porcelain"]) else ""
-    ctx.screen.say(f"Version {vienna_daily.__version__}, branch {branch}, commit {commit}{dirty}")
+    branch = ctx.git(["branch", "--show-current"]) or "HEAD جداشده"
+    commit = ctx.git(["rev-parse", "--short", "HEAD"]) or "نامشخص"
+    dirty = " + تغییرات ثبت‌نشده" if ctx.git(["status", "--porcelain"]) else ""
+    ctx.screen.say(f"نسخه {vienna_daily.__version__}، شاخه {branch}، commit {commit}{dirty}")
     flags = ctx.flags_on()
-    ctx.screen.say(f"Flags on: {', '.join(flags) if flags else 'none'}")
+    ctx.screen.say(f"قابلیت‌های فعال: {', '.join(flags) if flags else 'هیچ‌کدام'}")
 
 
 def footage_scan(ctx: Context) -> None:
@@ -188,13 +240,13 @@ def footage_list(ctx: Context) -> None:
 
 
 def footage_proxies(ctx: Context) -> None:
-    ctx.screen.say("Builds missing or outdated proxies (a full rebuild takes about 15 minutes).")
+    ctx.screen.say("پروکسی‌های غایب یا قدیمی ساخته می‌شوند؛ بازسازی کامل حدود 15 دقیقه زمان می‌برد.")
     execute(ctx, ctx.py("-m", "vienna_daily.ingest", "--scan", "--proxies"))
 
 
 def fact_make(ctx: Context) -> None:
     day = ask_date(ctx, ctx.today())
-    if typed(ctx, "yes", f"Making the fact for {day} uses Gemini and costs tokens."):
+    if typed(ctx, "yes", f"ساخت Fact برای {day} از Gemini استفاده می‌کند و هزینهٔ توکنی دارد."):
         execute(ctx, ctx.py("-m", "vienna_daily.content.daily_fact", "--date", day))
 
 
@@ -204,12 +256,108 @@ def fact_pending(ctx: Context) -> None:
 
 def fact_review(ctx: Context) -> None:
     day = ask_date(ctx)
-    choice = ctx.screen.ask("a = approve, r = reject, anything else = cancel: ").strip().lower()
+    choice = ctx.screen.ask("a = تأیید، r = رد؛ هر ورودی دیگری لغو می‌کند: ").strip().lower()
     flag = {"a": "--approve", "r": "--reject"}.get(choice)
     if flag is None:
-        ctx.screen.say("Cancelled: nothing was run.")
+        ctx.screen.say("لغو شد؛ هیچ کاری اجرا نشد.")
         return
     execute(ctx, ctx.py("-m", "vienna_daily.content.daily_fact", flag, day))
+
+
+def required(ctx: Context, prompt: str, what: str) -> str:
+    value = ctx.screen.ask(prompt).strip()
+    if not value:
+        raise MenuError(f"وارد کردن «{what}» الزامی است.")
+    return value
+
+
+def scene_make(ctx: Context) -> None:
+    day = ask_date(ctx, ctx.today())
+    mode = ctx.screen.ask("d = فقط dry-run، p = ساخت طرح پیشنهادی؛ هر ورودی دیگری لغو می‌کند: ")
+    if mode.strip().lower() == "d":
+        execute(ctx, ctx.py("-m", SCENES, "--date", day, "--dry-run"))
+        return
+    if mode.strip().lower() != "p":
+        ctx.screen.say("لغو شد؛ هیچ کاری اجرا نشد.")
+        return
+
+    command = ctx.py("-m", SCENES, "--date", day)
+    supersede = ctx.screen.ask("طرح تأییدشده جایگزین شود؟ نام فایل را وارد کنید یا خالی بگذارید: ")
+    if supersede.strip():
+        reason = required(ctx, "دلیل جایگزینی طرح: ", "دلیل")
+        command.extend(("--supersede", supersede.strip(), "--reason", reason))
+    if typed(ctx, "PLAN", f"ساخت طرح پیشنهادی نماها برای {day}."):
+        execute(ctx, command)
+
+
+def scene_decision(ctx: Context) -> None:
+    plan = required(ctx, "نام فایل طرح نماها: ", "نام فایل طرح")
+    choice = ctx.screen.ask("a = تأیید، r = رد؛ هر ورودی دیگری لغو می‌کند: ").strip().lower()
+    flag, confirmation = {
+        "a": ("--approve", "APPROVE"),
+        "r": ("--reject", "REJECT"),
+    }.get(choice, (None, None))
+    if flag is None or confirmation is None:
+        ctx.screen.say("لغو شد؛ هیچ کاری اجرا نشد.")
+        return
+    note = ctx.screen.ask("یادداشت بررسی (برای رد کردن Enter بزنید): ").strip()
+    command = ctx.py("-m", SCENES, flag, plan)
+    if note:
+        command.extend(("--note", note))
+    decision = "تأیید" if flag == "--approve" else "رد"
+    if typed(ctx, confirmation, f"{decision} طرح {plan}."):
+        execute(ctx, command)
+
+
+def scene_sheet(ctx: Context) -> None:
+    plan = required(ctx, "نام فایل طرح نماها: ", "نام فایل طرح")
+    execute(ctx, ctx.py("-m", SCENES, "--sheet", plan))
+
+
+def scene_reject_range(ctx: Context) -> None:
+    clip = required(ctx, "نام فایل کلیپ یا بخشی یکتا از آن: ", "کلیپ")
+    start = required(ctx, "زمان شروع برحسب ثانیه: ", "زمان شروع")
+    end = required(ctx, "زمان پایان برحسب ثانیه: ", "زمان پایان")
+    try:
+        start_value, end_value = float(start), float(end)
+    except ValueError:
+        raise MenuError("زمان شروع و پایان باید برحسب ثانیه باشند؛ برای نمونه 230 و 262.") from None
+    if (
+        not math.isfinite(start_value)
+        or not math.isfinite(end_value)
+        or not (0 <= start_value < end_value)
+    ):
+        raise MenuError("بازه باید متناهی باشد و شرط‌های start >= 0 و end > start را رعایت کند.")
+    reason = required(ctx, "دلیل رد این بازه: ", "دلیل")
+    command = ctx.py("-m", SCENES, "--reject-range", clip, start, end, "--reason", reason)
+    if typed(ctx, "REJECT", f"رد بازهٔ کلیپ {clip} از {start} تا {end} ثانیه."):
+        execute(ctx, command)
+
+
+def scene_test_crop(ctx: Context) -> None:
+    plan = required(ctx, "نام فایل طرح نماها: ", "نام فایل طرح")
+    shot = required(ctx, "شناسهٔ نما (برای نمونه s003): ", "شناسهٔ نما")
+    seconds = ctx.screen.ask("مدت پیش‌نمایش برحسب ثانیه (خالی = 10): ").strip()
+    command = ctx.py("-m", SCENES, "--test-crop", plan, "--shot", shot)
+    if seconds:
+        try:
+            length = float(seconds)
+        except ValueError:
+            raise MenuError("مدت پیش‌نمایش باید عددی بین 0 و 60 ثانیه باشد.") from None
+        if not math.isfinite(length) or not 0 < length <= 60:
+            raise MenuError("مدت پیش‌نمایش باید بیشتر از 0 و حداکثر 60 ثانیه باشد.")
+        command.extend(("--seconds", seconds))
+    execute(ctx, command)
+
+
+def privacy_proof(ctx: Context) -> None:
+    plan = required(ctx, "نام فایل طرح تأییدشده: ", "نام فایل طرح")
+    if typed(
+        ctx,
+        "PROVE",
+        f"تحلیل طرح تأییدشدهٔ {plan}؛ پیش از رندر، همهٔ برگه‌های بررسی را بازبینی کنید.",
+    ):
+        execute(ctx, ctx.py("-m", PROOF, "--plan", plan))
 
 
 def backup_commands(ctx: Context) -> list[list[str]]:
@@ -222,21 +370,20 @@ def backup_commands(ctx: Context) -> list[list[str]]:
 
 def safety_backup(ctx: Context) -> None:
     ctx.screen.say(
-        "Copies the fact files, run records, shot plans and rejected clip ranges (data/store "
-        "runs/, content/, shot_plans/, shot_rejects/) and the databases (content.db, "
-        "publish.db, clips.db) to the backup "
-        "folder and checks every copy."
+        "از فایل‌های Fact، سوابق اجرا، طرح نماها و بازه‌های ردشده "
+        "(data/store/runs/، content/، shot_plans/، shot_rejects/) و پایگاه‌های داده "
+        "(content.db، publish.db، clips.db) نسخهٔ پشتیبان می‌گیرد و هر نسخه را بررسی می‌کند."
     )
     # Both run even if the first fails: they are independent (before rollback / migrate, a
     # failed backup stops everything instead: run_all).
     codes = [execute(ctx, command) for command in backup_commands(ctx)]
     if any(codes):
-        ctx.screen.say("The backup is NOT complete: see the failed step above.")
+        ctx.screen.say("نسخهٔ پشتیبان کامل نیست؛ مرحلهٔ ناموفق را در بالا ببینید.")
 
 
 def backups(ctx: Context) -> list[Path]:
     if ctx.backup_dir is None:
-        raise MenuError("No backup folder is set (paths.backup_dir in config/settings.yaml).")
+        raise MenuError("پوشهٔ پشتیبان تنظیم نشده است (paths.backup_dir در config/settings.yaml).")
     if not ctx.backup_dir.is_dir():
         return []
     return sorted(
@@ -250,7 +397,7 @@ def backups(ctx: Context) -> list[Path]:
 
 def safety_list(ctx: Context) -> None:
     found = backups(ctx)
-    ctx.screen.say(f"Backups in {ctx.backup_dir}: {len(found)}")
+    ctx.screen.say(f"نسخه‌های پشتیبان در {ctx.backup_dir}: {len(found)}")
     for number, folder in enumerate(found, 1):
         ctx.screen.say(f"  {number:>2}  {folder.name}")
 
@@ -258,24 +405,26 @@ def safety_list(ctx: Context) -> None:
 def safety_restore(ctx: Context) -> None:
     found = backups(ctx)
     if not found:
-        raise MenuError("There is no backup to restore.")
+        raise MenuError("نسخهٔ پشتیبانی برای بازیابی وجود ندارد.")
     safety_list(ctx)
-    text = ctx.screen.ask("Number of the backup to restore: ").strip()
+    text = ctx.screen.ask("شمارهٔ نسخهٔ پشتیبانی را که می‌خواهید بازیابی شود وارد کنید: ").strip()
     if not text.isdigit() or not 1 <= int(text) <= len(found):
-        raise MenuError(f"'{text}' is not a number from the list")
+        raise MenuError(f"«{text}» شماره‌ای معتبر از فهرست نیست.")
     source = found[int(text) - 1]
-    dest = Path(ctx.screen.ask("Restore into this NEW folder (full path): ").strip().strip('"'))
+    dest = Path(ctx.screen.ask("مسیر کامل یک پوشهٔ جدید برای بازیابی: ").strip().strip('"'))
     if not dest.is_absolute():
-        raise MenuError("Please give a full path, e.g. D:\\ViennaDaily-restore")
+        raise MenuError("مسیر کامل وارد کنید؛ برای نمونه D:\\ViennaDaily-restore")
     resolved, store = dest.resolve(), ctx.store_dir.resolve()
     if resolved == store or store in resolved.parents or resolved in store.parents:
-        raise MenuError("Restore never goes into (or around) data/store; choose a new folder.")
+        raise MenuError(
+            "بازیابی نباید داخل data/store یا پوشه‌های والد آن انجام شود؛ پوشهٔ دیگری انتخاب کنید."
+        )
     if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
-        raise MenuError(f"{dest} is not a new, empty folder.")
+        raise MenuError(f"{dest} پوشه‌ای جدید و خالی نیست.")
     if source.name.startswith("db-"):
         databases = sorted(source.glob("*.db"))
         if len(databases) != 1:
-            raise MenuError(f"{source.name} should hold exactly one .db file; it is not restored.")
+            raise MenuError(f"{source.name} باید دقیقاً یک فایل .db داشته باشد؛ بازیابی انجام نشد.")
         command = ctx.py(
             "-m",
             "vienna_daily.devtools.restore_db",
@@ -286,7 +435,7 @@ def safety_restore(ctx: Context) -> None:
         command = ctx.py(
             "-m", "vienna_daily.devtools.store_files", "restore", str(source), str(dest)
         )
-    if typed(ctx, "RESTORE", f"Restore {source.name} into {dest}."):
+    if typed(ctx, "RESTORE", f"بازیابی {source.name} در {dest}."):
         execute(ctx, command)
 
 
@@ -297,14 +446,16 @@ def maint_tests(ctx: Context) -> None:
 def maint_update(ctx: Context) -> None:
     branch = ctx.git(["branch", "--show-current"])
     if branch is None:
-        raise MenuError("git does not answer here (is git installed?); nothing was changed.")
+        raise MenuError("git در دسترس نیست؛ بررسی کنید نصب شده باشد. هیچ تغییری اعمال نشد.")
     if branch != "main":
-        raise MenuError(f"Update runs only on main; this folder is on '{branch or 'no branch'}'.")
+        raise MenuError(
+            f"به‌روزرسانی فقط روی main انجام می‌شود؛ شاخهٔ فعلی «{branch or 'بدون شاخه'}» است."
+        )
     status = ctx.git(["status", "--porcelain"])
     if status is None:
-        raise MenuError("git status failed (e.g. a leftover .git/index.lock); nothing was changed.")
+        raise MenuError("دریافت وضعیت git ناموفق بود؛ هیچ تغییری اعمال نشد.")
     if status:
-        raise MenuError("Update needs a clean folder: there are uncommitted changes.")
+        raise MenuError("برای به‌روزرسانی، پوشه باید بدون تغییر ثبت‌نشده باشد.")
     run_all(
         ctx,
         [
@@ -316,9 +467,9 @@ def maint_update(ctx: Context) -> None:
 
 
 def ask_tag(ctx: Context) -> str:
-    tag = ctx.screen.ask("Release tag (e.g. v0.2.0): ").strip()
+    tag = ctx.screen.ask("برچسب انتشار (برای نمونه v0.2.0): ").strip()
     if not TAG.match(tag):
-        raise MenuError(f"'{tag}' is not a release tag like v0.2.0")
+        raise MenuError(f"«{tag}» برچسب انتشار معتبری نیست؛ نمونه: v0.2.0")
     return tag
 
 
@@ -329,11 +480,11 @@ def maint_rollback_plan(ctx: Context) -> None:
 def maint_rollback_apply(ctx: Context) -> None:
     tag = ask_tag(ctx)
     if execute(ctx, ctx.py("-m", "vienna_daily.devtools.rollback", tag)) != 0:
-        raise MenuError("The rollback plan refused; nothing was changed.")
+        raise MenuError("طرح بازگشت رد شد؛ هیچ تغییری اعمال نشد.")
     if typed(
         ctx,
         tag,
-        f"This switches the project to {tag}; a fresh backup (files + databases) is made first.",
+        f"پروژه به {tag} برمی‌گردد؛ ابتدا از فایل‌ها و پایگاه‌های داده نسخهٔ پشتیبان تازه می‌گیریم.",
     ):
         run_all(
             ctx,
@@ -347,11 +498,11 @@ def maint_migrate_plan(ctx: Context) -> None:
 
 def maint_migrate_apply(ctx: Context) -> None:
     if execute(ctx, ctx.py("-m", "vienna_daily.devtools.migrate_db")) != 0:
-        raise MenuError("The migration plan failed; nothing was changed.")
+        raise MenuError("طرح مهاجرت ناموفق بود؛ هیچ تغییری اعمال نشد.")
     if typed(
         ctx,
         "MIGRATE",
-        "This migrates the real databases; a fresh backup (files + databases) is made first.",
+        "پایگاه‌های دادهٔ اصلی مهاجرت می‌کنند؛ ابتدا از فایل‌ها و پایگاه‌های داده نسخهٔ پشتیبان می‌گیریم.",
     ):
         run_all(
             ctx,
@@ -362,13 +513,13 @@ def maint_migrate_apply(ctx: Context) -> None:
 def maint_clear_lock(ctx: Context) -> None:
     status = ctx.py("-m", "vienna_daily.core.job_lock", "status")
     if execute(ctx, status) == 0:
-        ctx.screen.say("The job lock is free: nothing to clear.")
+        ctx.screen.say("قفل کار آزاد است؛ چیزی برای پاک‌کردن وجود ندارد.")
         return
     if typed(
         ctx,
         "CLEAR",
-        "Clear the job lock ONLY if it is stale (its job crashed) and you checked what that job "
-        "left half done. A running job's lock is never cleared.",
+        "قفل کار را فقط زمانی پاک کنید که منقضی شده باشد (کار متوقف شده) و نتیجهٔ نیمه‌کارهٔ "
+        "آن را بررسی کرده باشید. قفل کارِ در حال اجرا هرگز پاک نمی‌شود.",
     ):
         execute(ctx, ctx.py("-m", "vienna_daily.core.job_lock", "clear"))
 
@@ -387,11 +538,11 @@ def shortcut_command(root: Path) -> list[str]:
 
 
 def maint_shortcut(ctx: Context) -> None:
-    answer = ctx.screen.ask("Put a 'Vienna Daily' shortcut on the desktop? (y/N): ")
+    answer = ctx.screen.ask("میان‌بر «Vienna Daily» روی دسکتاپ ساخته شود؟ (y/N): ")
     if answer.strip().lower() == "y":
         execute(ctx, shortcut_command(ctx.root))
     else:
-        ctx.screen.say("Cancelled: nothing was run.")
+        ctx.screen.say("لغو شد؛ هیچ کاری اجرا نشد.")
 
 
 def later_stage(module: str) -> Callable[[Context], None]:
@@ -403,43 +554,73 @@ def later_stage(module: str) -> Callable[[Context], None]:
 
 def actions(ctx: Context) -> list[Action]:
     found = [
-        Action("1 Health", "Check the setup (doctor)", health_doctor),
-        Action("1 Health", "Version, branch, commit, flags that are on", health_version),
-        Action("2 Footage", "Scan the footage folder", footage_scan, heavy=True),
-        Action("2 Footage", "List the clips", footage_list),
-        Action("2 Footage", "Build / refresh proxies", footage_proxies, heavy=True),
+        Action("1 سلامت", "بررسی نصب (doctor)", health_doctor),
+        Action("1 سلامت", "نمایش نسخه، شاخه، commit و قابلیت‌های فعال", health_version),
+        Action("2 ویدیوها", "پویش پوشهٔ ویدیوها", footage_scan, heavy=True),
+        Action("2 ویدیوها", "فهرست کلیپ‌ها", footage_list),
+        Action("2 ویدیوها", "ساخت یا به‌روزرسانی proxyها", footage_proxies, heavy=True),
         Action(
-            "3 Daily fact", "Make a fact for a date (Gemini, costs tokens)", fact_make, heavy=True
+            "3 Fact روزانه", "ساخت Fact برای یک تاریخ (Gemini، هزینه‌دار)", fact_make, heavy=True
         ),
-        Action("3 Daily fact", "List facts waiting for review", fact_pending),
-        Action("3 Daily fact", "Approve or reject a fact", fact_review, heavy=True),
+        Action("3 Fact روزانه", "فهرست Factهای منتظر بررسی", fact_pending),
+        Action("3 Fact روزانه", "تأیید یا رد Fact", fact_review, heavy=True),
         Action(
-            "4 Safety",
-            "Back up data/store + databases (and check the copies)",
+            "4 ایمنی",
+            "تهیهٔ نسخهٔ پشتیبان از data/store و پایگاه‌های داده",
             safety_backup,
             heavy=True,
         ),
-        Action("4 Safety", "List backups", safety_list),
-        Action("4 Safety", "Restore a backup into a NEW folder", safety_restore, heavy=True),
-        Action("5 Maintenance", "Run the tests", maint_tests, heavy=True),
+        Action("4 ایمنی", "فهرست نسخه‌های پشتیبان", safety_list),
+        Action("4 ایمنی", "بازیابی نسخهٔ پشتیبان در پوشه‌ای جدید", safety_restore, heavy=True),
+        Action("5 نگهداری", "اجرای تست‌ها", maint_tests, heavy=True),
         Action(
-            "5 Maintenance", "Update (main only: pull, reinstall, doctor)", maint_update, heavy=True
+            "5 نگهداری", "به‌روزرسانی (فقط main: pull، نصب دوباره، doctor)", maint_update, heavy=True
         ),
-        Action("5 Maintenance", "Rollback: show the plan for a release", maint_rollback_plan),
-        Action("5 Maintenance", "Rollback: APPLY (backup first)", maint_rollback_apply, heavy=True),
-        Action("5 Maintenance", "Database migration: show the plan", maint_migrate_plan),
+        Action("5 نگهداری", "نمایش طرح بازگشت به یک انتشار", maint_rollback_plan),
+        Action("5 نگهداری", "اجرای بازگشت (ابتدا پشتیبان‌گیری)", maint_rollback_apply, heavy=True),
+        Action("5 نگهداری", "نمایش طرح مهاجرت پایگاه داده", maint_migrate_plan),
         Action(
-            "5 Maintenance",
-            "Database migration: APPLY (backup first)",
+            "5 نگهداری",
+            "اجرای مهاجرت پایگاه داده (ابتدا پشتیبان‌گیری)",
             maint_migrate_apply,
             heavy=True,
         ),
-        Action("5 Maintenance", "Clear a stale job lock (after a crash)", maint_clear_lock),
-        Action("5 Maintenance", "Create a desktop shortcut", maint_shortcut),
+        Action("5 نگهداری", "پاک‌کردن قفل منقضی‌شدهٔ کار (پس از توقف)", maint_clear_lock),
+        Action("5 نگهداری", "ساخت میان‌بر روی دسکتاپ", maint_shortcut),
     ]
+    if ctx.module_exists(f"{SCENES}.__main__"):
+        found.extend(
+            [
+                Action("6 طرح صحنه", "ساخت طرح نماها یا اجرای dry-run", scene_make, heavy=True),
+                Action(
+                    "6 طرح صحنه",
+                    "تأیید یا رد طرح نماها",
+                    scene_decision,
+                    heavy=True,
+                ),
+                Action("6 طرح صحنه", "بازسازی برگهٔ نماها", scene_sheet, heavy=True),
+                Action(
+                    "6 طرح صحنه",
+                    "رد بازه‌ای از کلیپ",
+                    scene_reject_range,
+                    heavy=True,
+                ),
+                Action("6 طرح صحنه", "ساخت برش آزمایشی 9:16", scene_test_crop, heavy=True),
+            ]
+        )
+    if ctx.module_exists(PROOF):
+        found.append(
+            Action(
+                "7 بررسی حریم خصوصی",
+                "ساخت برگه‌های بررسی حریم خصوصی برای طرح تأییدشده",
+                privacy_proof,
+                heavy=True,
+            )
+        )
     for name, module in LATER_STAGES:
         if ctx.module_exists(f"{module}.__main__"):
-            found.append(Action("6 Later stages", name, later_stage(module), heavy=True))
+            label = {"Render": "رندر"}.get(name, name)
+            found.append(Action("8 مراحل بعدی", label, later_stage(module), heavy=True))
     return found
 
 
@@ -447,16 +628,16 @@ def actions(ctx: Context) -> list[Action]:
 
 
 def render(ctx: Context, items: Sequence[Action]) -> str:
-    branch = ctx.git(["branch", "--show-current"]) or "detached"
+    branch = ctx.git(["branch", "--show-current"]) or "HEAD جداشده"
     commit = ctx.git(["rev-parse", "--short", "HEAD"]) or "?"
-    lines = ["", f"=== Vienna Daily ({branch} @ {commit}) ==="]
+    lines = ["", f"=== منوی Vienna Daily ({branch} @ {commit}) ==="]
     group = ""
     for number, item in enumerate(items, 1):
         if item.group != group:
             group = item.group
             lines.append(f" {group[2:]}")
         lines.append(f"   {number:>2}  {item.label}")
-    lines.append("    0  Exit")
+    lines.append("    0  خروج")
     return "\n".join(lines)
 
 
@@ -478,12 +659,12 @@ def perform(ctx: Context, item: Action) -> None:
         else:
             item.handler(ctx)
     except MenuError as exc:
-        ctx.screen.say(f"Not done: {exc}")
+        ctx.screen.say(f"انجام نشد: {exc}")
     except KeyboardInterrupt:
-        ctx.screen.say("Stopped (Ctrl+C).")
-    except Exception as exc:  # the menu must survive any action's error
+        ctx.screen.say("عملیات با Ctrl+C متوقف شد.")
+    except Exception:  # the menu must survive any action's error
         _log_traceback(ctx.log_file)
-        ctx.screen.say(f"Something went wrong: {exc}. Details are in {ctx.log_file}.")
+        ctx.screen.say(f"خطای پیش‌بینی‌نشده رخ داد؛ جزئیات در {ctx.log_file} ثبت شده است.")
 
 
 def _log_traceback(path: Path) -> None:
@@ -498,12 +679,12 @@ def loop(ctx: Context) -> int:
     while True:
         ctx.screen.say(render(ctx, items))
         try:
-            answer = ctx.screen.ask("Choose a number: ")
+            answer = ctx.screen.ask("شمارهٔ گزینه را وارد کنید: ")
         except (EOFError, KeyboardInterrupt):
             return 0
         number = choose(answer, len(items))
         if number is None:
-            ctx.screen.say(f"Please type a number from 0 to {len(items)}.")
+            ctx.screen.say(f"عددی بین 0 تا {len(items)} وارد کنید.")
             continue
         if number == 0:
             return 0
@@ -511,7 +692,7 @@ def loop(ctx: Context) -> int:
         ctx.screen.say(f"\n--- {item.label} ---")
         perform(ctx, item)
         try:
-            ctx.screen.ask("\nPress Enter to return to the menu...")
+            ctx.screen.ask("\nبرای بازگشت به منو Enter بزنید...")
         except (EOFError, KeyboardInterrupt):
             return 0
 
@@ -521,7 +702,7 @@ def _run_in(root: Path) -> Run:
         try:
             return subprocess.run(list(command), cwd=root, check=False).returncode
         except OSError as exc:
-            raise MenuError(f"could not start {command[0]}: {exc}") from exc
+            raise MenuError(f"اجرای {command[0]} آغاز نشد: {exc}") from exc
 
     return run
 
@@ -572,12 +753,14 @@ def build_context(screen: Screen | None = None) -> Context:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    configure_console()
     screen = Console()
     try:
         ctx = build_context(screen)
-    except Exception as exc:  # shown in plain words, details in the log
-        _log_traceback(PROJECT_ROOT / "data" / "output" / "logs" / "menu.log")
-        screen.say(f"The menu cannot start: {exc}")
+    except Exception:  # shown in plain words, details in the log
+        log_file = PROJECT_ROOT / "data" / "output" / "logs" / "menu.log"
+        _log_traceback(log_file)
+        screen.say(f"منو آغاز نشد؛ جزئیات در {log_file} ثبت شده است.")
         return 1
     return loop(ctx)
 

@@ -14,9 +14,12 @@ from typing import Any
 
 import numpy as np
 import pytest
+from PIL import Image
 from test_scenes_plan import CLIPS, PROFILES, make
 
+from vienna_daily.contracts.overlay import OverlayText
 from vienna_daily.contracts.scenes import Shot, ShotPlan
+from vienna_daily.overlay.brand import load_brand
 from vienna_daily.render import chain
 from vienna_daily.render.chain import (
     ChainError,
@@ -41,6 +44,12 @@ from vienna_daily.scenes.analysis import Tools
 
 S = load_privacy_settings()
 WIDE, TALL = PROFILES["long_16x9"], PROFILES["vertical_9x16"]
+OVERLAY = OverlayText(
+    title="Vienna fact",
+    english="Vienna's trams carry many passengers each year.",
+    persian="ترامواهای وین هر سال مسافران زیادی را جابه‌جا می‌کنند.",
+    source="Source: wien.gv.at",
+)
 
 
 @pytest.fixture(scope="module")
@@ -91,7 +100,10 @@ def synthetic(missing: int = 0) -> Any:
 
 
 def test_the_committed_video_settings() -> None:
-    assert load_video_settings() == VideoSettings(shots_per_section=6, fade_seconds=0.5)
+    settings = load_video_settings()
+    assert settings == VideoSettings(shots_per_section=6, fade_seconds=0.5)
+    assert settings.lut == chain.DEFAULT_LUT
+    assert settings.lut_path.is_file()
 
 
 def test_bad_video_settings_are_refused(tmp_path: Path) -> None:
@@ -101,6 +113,9 @@ def test_bad_video_settings_are_refused(tmp_path: Path) -> None:
         load_video_settings(path)
     path.write_text("profiles: {}\n", encoding="utf-8")
     assert load_video_settings(path) == VideoSettings()
+    path.write_text("profiles: {}\nvideo: {lut: missing.cube}\n", encoding="utf-8")
+    with pytest.raises(ChainError, match="video LUT not found"):
+        load_video_settings(path)
 
 
 # ------------------------------------------------------------------------------------ fades
@@ -120,6 +135,38 @@ def test_gain_ramps_at_faded_ends() -> None:
     assert gain(10, 10, (False, True), 3) == 0.0  # never negative
     assert gain(0, 10, (True, True), 0) == 1.0  # no fade length
     assert gain(5, 10, (False, False), 3) == 1.0
+
+
+def test_overlay_enable_uses_profile_timing_on_joined_timeline() -> None:
+    assert chain._overlay_enable(WIDE.text, 1200, 9000, 30.0) == (
+        "lt(t+40.000000000,30.000000000)+gte(t+40.000000000,280.000000000)"
+    )
+    assert chain._overlay_enable(TALL.text, 0, 9000, 30.0) == "1"
+
+
+def test_profile_overlay_uses_output_size_and_safe_zone(tmp_path: Path) -> None:
+    brand = load_brand()
+    wide_path = chain._profile_overlay(OVERLAY, brand, WIDE, tmp_path / "wide.png")
+    tall_path = chain._profile_overlay(OVERLAY, brand, TALL, tmp_path / "tall.png")
+
+    with Image.open(wide_path) as wide, Image.open(tall_path) as tall:
+        assert wide.size == (WIDE.width, WIDE.height)
+        assert tall.size == (TALL.width, TALL.height)
+        wide_box = wide.getchannel("A").getbbox()
+        tall_box = tall.getchannel("A").getbbox()
+        assert wide_box is not None and tall_box is not None
+        assert (
+            wide_box[0] >= WIDE.safe_zone.left and wide_box[2] <= WIDE.width - WIDE.safe_zone.right
+        )
+        assert (
+            wide_box[1] >= WIDE.safe_zone.top and wide_box[3] <= WIDE.height - WIDE.safe_zone.bottom
+        )
+        assert (
+            tall_box[0] >= TALL.safe_zone.left and tall_box[2] <= TALL.width - TALL.safe_zone.right
+        )
+        assert (
+            tall_box[1] >= TALL.safe_zone.top and tall_box[3] <= TALL.height - TALL.safe_zone.bottom
+        )
 
 
 # ---------------------------------------------------------------------------------- privacy
@@ -219,7 +266,15 @@ class DeadEncoder:
 
 def test_a_dead_encoder_is_reported(tmp_path: Path) -> None:
     tools = Tools("ffmpeg", "ffprobe", popen=DeadEncoder)
-    segment = Segment(tools, WIDE, "libx264", tmp_path / "s.mp4")
+    segment = Segment(
+        tools,
+        WIDE,
+        "libx264",
+        tmp_path / "s.mp4",
+        Path(chain.DEFAULT_LUT),
+        tmp_path / "overlay.png",
+        "1",
+    )
     with pytest.raises(ChainError, match=r"encoding s\.mp4 failed \(exit 1\): Invalid argument"):
         segment.write(np.zeros((2, 2, 3), np.uint8))
 
@@ -231,9 +286,39 @@ def test_a_hung_encoder_is_killed(tmp_path: Path) -> None:
                 raise subprocess.TimeoutExpired("ffmpeg", timeout)
             return self.returncode or 0
 
-    segment = Segment(Tools("ffmpeg", "ffprobe", popen=Hung), WIDE, "libx264", tmp_path / "s.mp4")
+    segment = Segment(
+        Tools("ffmpeg", "ffprobe", popen=Hung),
+        WIDE,
+        "libx264",
+        tmp_path / "s.mp4",
+        Path(chain.DEFAULT_LUT),
+        tmp_path / "overlay.png",
+        "1",
+    )
     with pytest.raises(ChainError, match=r"failed \(exit -1\)"):
         segment.finish()
+
+
+def test_segment_grades_before_compositing_the_bilingual_overlay(tmp_path: Path) -> None:
+    commands: list[list[str]] = []
+
+    def popen(command: list[str], **kwargs: Any) -> DeadEncoder:
+        commands.append(command)
+        return DeadEncoder(command, **kwargs)
+
+    Segment(
+        Tools("ffmpeg", "ffprobe", popen=popen),
+        WIDE,
+        "libx264",
+        tmp_path / "s.mp4",
+        Path(chain.DEFAULT_LUT),
+        tmp_path / "overlay.png",
+        "lt(t,30)",
+    )
+    graph = commands[0][commands[0].index("-filter_complex") + 1]
+    assert graph.index("lut3d=") < graph.index("overlay=")
+    assert "enable='lt(t,30)'" in graph
+    assert "[outv]" in commands[0]
 
 
 def test_a_failed_join_is_reported(tmp_path: Path) -> None:
@@ -255,13 +340,14 @@ def test_hdr_sources_are_refused(plan: ShotPlan) -> None:
                                             *plan.clips[1:])})  # fmt: skip
     with pytest.raises(ChainError, match="is HDR \\(arib-std-b67\\): no tone mapping"):
         render_videos(hdr, PROFILES, synthetic(), NOWHERE, S,
-                      VideoSettings(), Tools.find(), Path("unused"))  # fmt: skip
+                      VideoSettings(), Tools.find(), Path("unused"), overlay=OVERLAY)  # fmt: skip
 
 
 def test_a_profile_missing_from_render_yaml_is_refused(plan: ShotPlan) -> None:
     with pytest.raises(ChainError, match=r"profiles not in render\.yaml: vertical_9x16"):
         render_videos(plan, {"long_16x9": WIDE}, synthetic(), NOWHERE,
-                      S, VideoSettings(), Tools.find(), Path("unused"))  # fmt: skip
+                      S, VideoSettings(), Tools.find(), Path("unused"),
+                      overlay=OVERLAY)  # fmt: skip
 
 
 def test_a_shot_read_only_in_part_is_never_rendered(
@@ -271,7 +357,8 @@ def test_a_shot_read_only_in_part_is_never_rendered(
     with pytest.raises(ChainError, match=r"shot s\d{3}: only 6 of 12 frames were read"):
         render_videos(plan, PROFILES, synthetic(missing=6), store(plan, tmp_path / "m"), S,
                       VideoSettings(), Tools.find(), tmp_path,
-                      {"long_16x9": "libx264", "vertical_9x16": "libx264"})  # fmt: skip
+                      {"long_16x9": "libx264", "vertical_9x16": "libx264"},
+                      overlay=OVERLAY)  # fmt: skip
     assert not list(tmp_path.glob("*-video.mp4"))
 
 
@@ -284,7 +371,7 @@ def test_the_chain_end_to_end(
     tools = Tools.find()
     encoders: Any = {"long_16x9": "libx264", "vertical_9x16": "libx264"}
     result = render_videos(plan, PROFILES, synthetic(), masks, S, v, tools, tmp_path,
-                           encoders)  # fmt: skip
+                           encoders, overlay=OVERLAY)  # fmt: skip
     every = S.detection.every_nth_frame
     assert len(result.shots) == len(plan.shots)  # every shot detected once, for both profiles
     assert all(s.frames == 12 and s.detected == 12 // every for s in result.shots)
@@ -363,7 +450,8 @@ def test_a_joined_video_with_missing_frames_is_refused(
     encoders: Any = {"long_16x9": "libx264", "vertical_9x16": "libx264"}
     with pytest.raises(ChainError, match=r"long_16x9-video\.mp4 holds 1 frames, 360 were encoded"):
         render_videos(plan, PROFILES, synthetic(missing=-1), store(plan, tmp_path / "m"), S,
-                      VideoSettings(), Tools.find(), tmp_path, encoders)  # fmt: skip
+                      VideoSettings(), Tools.find(), tmp_path, encoders,
+                      overlay=OVERLAY)  # fmt: skip
 
 
 def test_the_render_refuses_masks_that_do_not_fit(
@@ -374,7 +462,7 @@ def test_the_render_refuses_masks_that_do_not_fit(
 
     def render(masks: MaskStore) -> None:
         render_videos(plan, PROFILES, synthetic(), masks, S, VideoSettings(), Tools.find(),
-                      tmp_path / "out", encoders)  # fmt: skip
+                      tmp_path / "out", encoders, overlay=OVERLAY)  # fmt: skip
 
     good = store(plan, tmp_path / "masks")
     (good.folder / f"{plan.shots[-1].id}.json").unlink()

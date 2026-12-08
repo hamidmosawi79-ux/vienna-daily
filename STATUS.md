@@ -370,9 +370,19 @@ their own git worktree and log the commit SHA.
   scale -> per-profile H.264 segment -> join; sections and fades from `video:` in
   config/render.yaml. Tested end to end on synthetic frames (libx264 in CI; h264_qsv checked
   locally). HDR sources are refused.
+- Console menu (local validation; GitHub CI pending): guided scene-plan, privacy-proof,
+  maintenance and safety actions; Persian prompts, labels and status messages are shaped with
+  `arabic-reshaper` and `python-bidi`. Standard streams and Python child processes use UTF-8;
+  `vienna.bat` selects code page 65001. Exact commands and child-tool output remain unchanged.
+  Validation: 1,681 passed, 2 skipped, 2 deselected; 99.42% coverage; Ruff, formatting and mypy
+  pass. Actual `vienna.bat` launch and menu exit (`0`) smoke-tested. GitHub CI remains pending.
 
 ## Next
-- Stage 7d-7f: overlay, audio/QA/CLI/manifest, first render (v0.4.0). 7e: the output gate
+- Stage 7d implementation (local validation; GitHub CI pending): `render/chain.py` applies the
+  configured `video.lut` with FFmpeg `lut3d`, then composites a per-profile bilingual overlay
+  within that profile's safe zone and `TextTiming`. Final render remains hidden until its CLI
+  exists.
+- Stage 7e-7f: audio/QA/CLI/manifest, first render (v0.4.0). 7e: the output gate
   (edit/profiles.py check_file) reads x264's rate-control settings, which an h264_qsv file
   does not carry: QA must check QSV output another way (or render with libx264).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).

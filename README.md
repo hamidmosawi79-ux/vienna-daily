@@ -22,14 +22,22 @@ Run tools as `python -m <tool>`: Windows Smart App Control blocks the unsigned
 Double-click `vienna.bat` in the project folder (or a desktop shortcut to it: the menu can make
 one, item "Create a desktop shortcut"). Type a number and press Enter; after each task the menu
 comes back. `0` exits.
+The menu's prompts and status messages are Persian and shaped for right-to-left display;
+`vienna.bat` selects UTF-8 before launch. Exact commands and output from the underlying tools are
+left unchanged.
 
 - Groups: Health (doctor, version), Footage (scan, list, proxies), Daily fact (make, list
   pending, approve/reject), Safety (backup, list, restore), Maintenance (tests, update,
-  rollback, database migration, desktop shortcut). Later stages appear when they exist.
+  rollback, database migration, desktop shortcut), Scene plans (draft/dry-run, approve/reject,
+  contact sheet, reject a clip range, test crop) and Privacy proof (inspect before rendering).
+  Scene and later-stage actions appear only when their command entry points exist.
 - Every task shows the exact command first and its exit code after (`0 (OK)`).
 - Risky tasks ask you to type a word exactly (e.g. `yes`, `RESTORE`, `MIGRATE` or the release
   tag); anything else cancels and nothing runs. Rollback and migration make a fresh backup
   first. Restore only writes into a NEW, empty folder.
+- Shot-plan creation, approval/rejection, clip-range rejection and privacy proof have explicit
+  prompts and confirmations. The menu does not offer a final video render until that stage's
+  command-line workflow exists.
 - The backup item copies the files of data/store and the databases (content.db, publish.db,
   clips.db), and checks every copy.
 - Only one heavy task runs at a time: across two open menus, and against `ingest --scan` or a
