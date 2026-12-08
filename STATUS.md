@@ -337,9 +337,9 @@ their own git worktree and log the commit SHA.
   and fixes the row by hand) -> Stage 8 adds a resolve command.
 - HLG/HDR sources: proxies are HLG-tagged, not tone-mapped; decide HDR->SDR handling in
   Stage 6 render.
-- Face blur recall is 86.7 % (39/45 readable faces on the blind check set, 2026-12-07), not
-  95 %: our models (YuNet, YOLOX) miss faces 10-35 px wide with no person found around them.
-  The gate keeps this as a floor (check.min_recall_face 0.866, no regression). Compensating
+- Face blur recall is 95.6 % with the head fallback (43/45 readable faces on the blind check
+  set, 2026-12-08; 86.7 % before): faces with no person found around them are still missed
+  (a 10 px face, f013/f014). The gate keeps this as a floor (check.min_recall_face 0.955). Compensating
   controls: the lead's proof sheet before any render is accepted (`python -m
   vienna_daily.render.proof --plan <plan>`, rejects via `scenes --reject-range`) and a
   Stage 6 penalty for people close to the camera (config/scenes.yaml `people`: the tallest
@@ -349,6 +349,12 @@ their own git worktree and log the commit SHA.
   PLAN --reason TEXT` writes the replacement as a draft plus a create-only record; the
   old plan counts until the new one is approved through `--approve`.
 
+- Stage 7b follow-up (2026-12-08): head fallback (any person found whose head area is less
+  than half covered gets it pixelated): faces 39/45 -> 43/45 = 95.6 % on the check set,
+  +0.05 points pixelated area; floor 0.955. Proof sheet: summary page first; a person is
+  flagged only when its visible head area is >= 18 output px and still < 50 % covered, one
+  tile per person per shot (privacy.yaml v2). After the fallback such flags are expected to
+  be ~0: the sheet's value is the lead looking at every shot's tiles.
 - Stage 7c video chain (`render/chain.py`): source -> privacy (pixelate first) -> window ->
   scale -> per-profile H.264 segment -> join; sections and fades from `video:` in
   config/render.yaml. Tested end to end on synthetic frames (libx264 in CI; h264_qsv checked
