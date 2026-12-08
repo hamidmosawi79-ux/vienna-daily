@@ -43,7 +43,7 @@ OBJECT_SHA256 = (
 )
 # Bump when detection changes in a way the settings do not show (part of the cache key).
 DETECTOR_VERSION = "6"  # 2: YOLOX tiles; 3: small tiles; 4: faces only; 5: union of passes;
-# 6: LPD input padded (not stretched) to a multiple of 64
+# 6: LPD input padded to a multiple of 64 (the scaled image itself unchanged)
 
 Kind = Literal["face", "plate", "person", "vehicle"]
 PERSON = 0
@@ -149,12 +149,13 @@ def lpd_priors(width: int, height: int) -> np.ndarray[Any, Any]:
 
 def lpd_input(image: np.ndarray[Any, Any], longest: int) -> tuple[np.ndarray[Any, Any], float,
                                                                    float]:  # fmt: skip
-    """`image` scaled so its longest side is `longest` (aspect kept), then padded with black at
-    the right and bottom to a multiple of LPD_PAD: every stride divides the input, so the
-    model's grid and lpd_priors agree for any size. Returns (canvas, x scale, y scale)."""
+    """`image` scaled as before (longest side about `longest`, each side rounded to a multiple
+    of 32), then padded with black at the right and bottom to a multiple of LPD_PAD: every
+    stride divides the input, so the model's grid and lpd_priors agree for any size, and the
+    image the model sees is unchanged. Returns (canvas, x scale, y scale)."""
     h, w = image.shape[:2]
     scale = longest / max(w, h)
-    rw, rh = max(1, round(w * scale)), max(1, round(h * scale))
+    rw, rh = max(32, round(w * scale / 32) * 32), max(32, round(h * scale / 32) * 32)
     pw, ph = math.ceil(rw / LPD_PAD) * LPD_PAD, math.ceil(rh / LPD_PAD) * LPD_PAD
     canvas = np.zeros((ph, pw, 3), np.uint8)
     canvas[:rh, :rw] = cv2.resize(image, (rw, rh))

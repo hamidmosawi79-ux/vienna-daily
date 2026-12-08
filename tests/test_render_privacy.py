@@ -370,7 +370,8 @@ def test_lpd_accepts_any_input_size(detectors: Detectors) -> None:
         for longest in (det.VEHICLE_CROP, 1920):
             canvas, sx, sy = det.lpd_input(np.zeros((h, w, 3), np.uint8), longest)
             assert canvas.shape[0] % det.LPD_PAD == 0 and canvas.shape[1] % det.LPD_PAD == 0
-            assert max(round(w * sx), round(h * sy)) == longest  # scaled, aspect kept
+            rw, rh = round(w * sx), round(h * sy)  # scaled as before: multiples of 32
+            assert rw % 32 == 0 and rh % 32 == 0 and abs(max(rw, rh) - longest) <= 16
         assert detectors._lpd(np.zeros((h, w, 3), np.uint8), det.VEHICLE_CROP) == []
 
 
@@ -405,9 +406,9 @@ def test_padding_keeps_plate_coordinates(
 def test_padding_keeps_coordinates_when_x_and_y_scale_differ(
     detectors: Detectors, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    image = np.zeros((101, 333, 3), np.uint8)  # longest 640: 640 x 194 (rounded), pad to 256
+    image = np.zeros((110, 333, 3), np.uint8)  # longest 640: 640 x 224 (to 32), padded to 256
     canvas, sx, sy = det.lpd_input(image, 640)
-    assert canvas.shape[:2] == (256, 640) and sx == 640 / 333 and sy == 194 / 101 and sx != sy
+    assert canvas.shape[:2] == (256, 640) and sx == 640 / 333 and sy == 224 / 110 and sx != sy
     priors = lpd_priors(640, 256)
     n = len(priors)
     loc, conf, iou = (np.zeros((n, 14), np.float32), np.zeros((n, 2), np.float32),
