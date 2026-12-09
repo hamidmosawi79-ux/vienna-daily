@@ -362,7 +362,9 @@ def test_the_person_detector_reports_load_and_frame_errors(monkeypatch: pytest.M
         PersonDetector(0.5)
 
 
-SIZES = [(w, h) for w in (33, 96, 160, 224, 333, 352, 640, 1190) for h in (32, 96, 101, 160, 480)]
+SIZES = [
+    (w, h) for w in (33, 96, 160, 224, 333, 352, 640, 1190) for h in (32, 96, 101, 160, 480, 1160)
+]
 
 
 def test_lpd_accepts_any_input_size(detectors: Detectors) -> None:
@@ -378,8 +380,12 @@ def test_lpd_accepts_any_input_size(detectors: Detectors) -> None:
 
 
 def test_yunet_accepts_any_input_size(detectors: Detectors) -> None:
-    """YuNet's grid is built inside OpenCV (FaceDetectorYN pads the input itself)."""
+    """YuNet receives explicit 64 px padding for odd and failing model input sizes."""
     for w, h in SIZES:
+        padded = det.yunet_input(np.zeros((h, w, 3), np.uint8))
+        assert padded.shape[0] % det.LPD_PAD == 0
+        assert padded.shape[1] % det.LPD_PAD == 0
+        assert padded[:h, :w].shape == (h, w, 3)
         assert detectors._yunet(np.zeros((h, w, 3), np.uint8), 1.0, 0, 0) == []
 
 
@@ -453,8 +459,8 @@ def test_near_misses_are_found_below_the_thresholds_and_never_pixelated(
             pass
 
         def detect(self, image: Any) -> Any:
-            return 1, np.array([[10, 20, 30, 40] + [0] * 10 + [0.9],
-                                [90, 20, 30, 40] + [0] * 10 + [0.3]], np.float32)  # fmt: skip
+            return 1, np.array([[1, 2, 3, 4] + [0] * 10 + [0.9],
+                                [4, 2, 3, 4] + [0] * 10 + [0.3]], np.float32)  # fmt: skip
 
     monkeypatch.setattr(detectors, "_face", Face())
     assert [b.kind for b in detectors._yunet(np.zeros((8, 8, 3), np.uint8), 1.0, 0, 0)] == [

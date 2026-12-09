@@ -13,6 +13,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "tzdata>=2024.1",  # IANA timezone data for zoneinfo; Windows has none built in
     "pillow>=11.0",  # overlay rendering
+    "rich>=13.9",  # colored, width-aware terminal output for the CLI menu
     "arabic-reshaper>=3.0",  # Persian letter joining (presentation forms)
     "python-bidi>=0.6",  # right-to-left display order per line
     "google-genai>=3.6",  # official Gemini SDK (Daily Fact research + writing)
@@ -57,6 +58,8 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N", "PTH"]
+# These Persian letters are intentional in the localized CLI strings.
+allowed-confusables = ["ا", "ه"]
 
 [tool.mypy]
 python_version = "3.12"

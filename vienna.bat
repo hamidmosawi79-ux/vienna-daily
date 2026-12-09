@@ -2,6 +2,7 @@
 rem Vienna Daily menu. Double-click it (or a desktop shortcut to it). All logic is in
 rem vienna_daily\devtools\menu.py; this file only checks the folder and starts it.
 setlocal
+chcp 65001 >nul
 cd /d "%~dp0"
 if not exist "pyproject.toml" goto wrongplace
 if not exist "vienna_daily\devtools\menu.py" goto wrongplace

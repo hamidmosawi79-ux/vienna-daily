@@ -30,6 +30,7 @@ from types import MappingProxyType
 from typing import Any
 
 from vienna_daily.contracts import ContractError, validate
+from vienna_daily.contracts.publish import PLATFORM_NAME
 from vienna_daily.contracts.render import RenderProfile, rate_bits
 from vienna_daily.core.config import PROJECT_ROOT
 from vienna_daily.core.config_schema import check_keys, read_yaml, upgrade
@@ -52,7 +53,7 @@ def parse_render_profiles(
 ) -> Mapping[str, RenderProfile]:
     data = upgrade("render", data, RenderProfileError, where)
     # video: the chain's settings (render/chain.py VideoSettings, read there)
-    check_keys(data, ("profiles", "video"), "", RenderProfileError, "render.yaml")
+    check_keys(data, ("profiles", "video", "output"), "", RenderProfileError, "render.yaml")
     raw = data.get("profiles")
     if not isinstance(raw, Mapping) or not raw:
         raise RenderProfileError(f"{where}: 'profiles' must map profile names to settings")
@@ -66,12 +67,40 @@ def parse_render_profiles(
             )
         except ContractError as exc:
             raise RenderProfileError(str(exc)) from None
+    _parse_render_platforms(data, where)
     return MappingProxyType(profiles)
+
+
+def _parse_render_platforms(data: Mapping[str, Any], where: str) -> tuple[str, ...]:
+    raw = data.get("output")
+    if not isinstance(raw, Mapping):
+        raise RenderProfileError(f"{where}: 'output' must be a mapping")
+    check_keys(raw, ("platforms",), "output.", RenderProfileError, "render.yaml")
+    platforms = raw.get("platforms")
+    if not isinstance(platforms, list) or not platforms:
+        raise RenderProfileError(f"{where}: 'output.platforms' must be a non-empty list")
+    if any(not isinstance(name, str) or re.fullmatch(PLATFORM_NAME, name) is None
+           for name in platforms):  # fmt: skip
+        raise RenderProfileError(f"{where}: output platform names must match {PLATFORM_NAME}")
+    if len(set(platforms)) != len(platforms):
+        raise RenderProfileError(f"{where}: output.platforms must not contain duplicates")
+    return tuple(platforms)
+
+
+def parse_render_platforms(data: Mapping[str, Any], where: str = "render.yaml") -> tuple[str, ...]:
+    data = upgrade("render", data, RenderProfileError, where)
+    check_keys(data, ("profiles", "video", "output"), "", RenderProfileError, "render.yaml")
+    return _parse_render_platforms(data, where)
 
 
 def load_render_profiles(path: Path | str | None = None) -> Mapping[str, RenderProfile]:
     path = Path(path) if path else DEFAULT_RENDER
     return parse_render_profiles(read_yaml(path, "Render", RenderProfileError), path.name)
+
+
+def load_render_platforms(path: Path | str | None = None) -> tuple[str, ...]:
+    path = Path(path) if path else DEFAULT_RENDER
+    return parse_render_platforms(read_yaml(path, "Render", RenderProfileError), path.name)
 
 
 def encode_args(profile: RenderProfile) -> list[str]:

@@ -42,8 +42,9 @@ OBJECT_SHA256 = (
     "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063"  # pragma: allowlist secret
 )
 # Bump when detection changes in a way the settings do not show (part of the cache key).
-DETECTOR_VERSION = "7"  # 2: YOLOX tiles; 3: small tiles; 4: faces only; 5: union of passes;
-# 6: LPD input padded to a multiple of 64 (the scaled image itself unchanged); 7: near misses
+DETECTOR_VERSION = "8"  # 2: YOLOX tiles; 3: small tiles; 4: faces only; 5: union of passes;
+# 6: LPD input padded to a multiple of 64 (the scaled image itself unchanged); 7: near misses;
+# 8: YuNet input padded to a multiple of 64 too
 
 # near_face / near_person: found with a score between the flag minimum and the threshold. They
 # are never pixelated (masks.py ignores them); the proof flags them when uncovered.
@@ -164,6 +165,16 @@ def lpd_input(image: np.ndarray[Any, Any], longest: int) -> tuple[np.ndarray[Any
     return canvas, rw / w, rh / h
 
 
+def yunet_input(image: np.ndarray[Any, Any]) -> np.ndarray[Any, Any]:
+    """Pad YuNet inputs to its 64 px grid without resizing the original image."""
+    h, w = image.shape[:2]
+    pw = math.ceil(w / LPD_PAD) * LPD_PAD
+    ph = math.ceil(h / LPD_PAD) * LPD_PAD
+    canvas = np.zeros((ph, pw, 3), np.uint8)
+    canvas[:h, :w] = image
+    return canvas
+
+
 def yolox_boxes(net: Any, frame: np.ndarray[Any, Any], threshold: float) -> list[Box]:
     """People and vehicles from one YOLOX pass over `frame` (letterboxed to 640 px), raw:
     no NMS yet."""
@@ -259,17 +270,38 @@ class Detectors:
 
     def _yunet(self, image: np.ndarray[Any, Any], scale: float, x0: int, y0: int) -> list[Box]:
         """Faces in `image` (the frame scaled by `scale`, its origin at x0, y0 of the frame)."""
-        size = (image.shape[1], image.shape[0])
+        ih, iw = image.shape[:2]
+        padded = yunet_input(image)
+        size = (padded.shape[1], padded.shape[0])
         if size != self._face_size:
             self._face.setInputSize(size)
             self._face_size = size
-        _, found = self._face.detect(image)
+        _, found = self._face.detect(padded)
         if found is None:
             return []
         sure = self.settings.face_min_confidence
-        return [Box("face" if f[-1] >= sure else "near_face", f[0] / scale + x0,
-                    f[1] / scale + y0, f[2] / scale, f[3] / scale, float(f[-1]))
-                for f in found]  # fmt: skip
+        boxes = []
+        for f in found:
+            bx0 = max(0.0, f[0])
+            by0 = max(0.0, f[1])
+            bx1 = min(float(iw), f[0] + f[2])
+            by1 = min(float(ih), f[1] + f[3])
+            x = bx0 / scale + x0
+            y = by0 / scale + y0
+            w = max(0.0, bx1 - bx0) / scale
+            h = max(0.0, by1 - by0) / scale
+            if w > 0 and h > 0:
+                boxes.append(
+                    Box(
+                        "face" if f[-1] >= sure else "near_face",
+                        x,
+                        y,
+                        w,
+                        h,
+                        float(f[-1]),
+                    )
+                )
+        return boxes
 
     def objects(self, frame: np.ndarray[Any, Any]) -> list[Box]:
         """People and vehicles: YOLOX on the whole frame and on overlapping tiles (one 640 px

@@ -24,11 +24,14 @@ Output formats are config-driven, defined in `config/render.yaml`:
 
 | Profile | Size | Aspect | Use | Target duration |
 |---|---|---|---|---|
-| `youtube_long` | 1920×1080 | 16:9 | YouTube (long form) | ~3 min |
-| `vertical` | 1080×1920 | 9:16 | Reels / TikTok / Shorts | 45–60 s (configurable) |
+| `long_16x9` | 1920×1080 | 16:9 | Every configured platform | ~3 min |
+| `vertical_9x16` | 1080×1920 | 9:16 | Every configured platform | 45–60 s (configurable) |
 
 - The same approved fact and the same shot selection feed every profile; only the render
   differs.
+- Each configured platform gets every profile under
+  `data/output/<platform>/daily_fact_<date>/<profile>.mp4`. Its manifest and other
+  platform-specific files live beside the video in that clip folder.
 - Adding a profile later must need a config change only, no code changes.
 
 ## Stages
@@ -39,8 +42,8 @@ Output formats are config-driven, defined in `config/render.yaml`:
 | **5.5. Foundation hardening** | Make every future change isolated, tested and reversible. No product features | Existing modules (core, content, overlay, ingest), config, DBs, CI | Versioned contracts, plugin registry, validated + migratable config, DB migrations, adapters + `doctor`, feature flags, run manifests, release process, docs (see Stage 5.5 details) | Every item in the Stage 5.5 checklist is done or explicitly waived by Hamid; coverage ≥ 90%; ruff + mypy clean; CI green |
 | **5.6. Proxy stall timeout** (**done**, 2026-12-06) | Fail a proxy encode only when ffmpeg stops making progress, not after a fixed wall-clock time | ffmpeg `-progress` output; stall limit N minutes in `config/ingest.yaml` | Replaces the wall-clock timeout in `vienna_daily/ingest/proxy.py` | A healthy encode survives a PC sleep (2026-12-02: Windows counted 2 h of sleep and failed a progressing 0010 encode); an encode with no progress for N minutes fails, is recorded and cleaned up; tests with fake progress streams; CI green |
 | **6. Scene detection and selection** | Choose usable shots for one date, shared by all profiles | Clip index and proxies; ffmpeg scene and silence detection; face detection | A per-date shot plan JSON (clip, in/out, score: sharpness, brightness, motion, face penalty; per-shot 9:16 crop window) and a contact-sheet PNG showing 16:9 and 9:16 framing per shot | Same inputs give the same plan; no duplicate shots across recent dates; plan length fits each profile's target duration; CI green |
-| **7. Render the Daily Fact video** | Turn an *approved* fact plus a shot plan into one video per output profile | `FactStore.approved(date)` only (otherwise refuse), shot plan, `config/render.yaml` profiles, brand overlay, LUT, watermark | `data/output/video/daily_fact_<date>_<profile>.mp4` per profile, plus a manifest (fact, shots, sources, checksums, profile) | Refuses unapproved facts; one output per profile at that profile's size (`youtube_long` 1920×1080, `vertical` 1080×1920); never upscales; text only inside each profile's safe zone (tested); faces and plates blurred; loudness normalised; quality checks (duration, audio, no black frames); ffmpeg-based with bounded memory (old project: MoviePy reached 8.2 GB); end-to-end smoke test for both profiles in CI; CI green |
-| **8. Review and publish gate (dry run)** | Prepare uploads per platform; never upload without Hamid's explicit approval | Rendered videos, manifests, captions and sources; official platform APIs only (e.g. YouTube Data API, private upload first) | A review package and a "would upload" plan file per platform and output; a real upload only when `dry_run: false` **and** a confirmation by Hamid for that output on that platform | With the default `dry_run: true`, no network call happens (tested). Each output on each platform needs its own approval. A real upload needs OAuth credentials Hamid sets up. Nothing is ever published automatically |
+| **7. Render the Daily Fact video** | Turn an *approved* fact plus a shot plan into both profiles for every configured platform | `FactStore.approved(date)` only (otherwise refuse), shot plan, `config/render.yaml` profiles and output platforms, brand overlay, LUT, watermark | `data/output/<platform>/daily_fact_<date>/<profile>.mp4` for each platform/profile, plus a manifest beside each video | Refuses unapproved facts; every platform receives each profile (`long_16x9` 1920×1080 and `vertical_9x16` 1080×1920); never upscales; text only inside each profile's safe zone (tested); faces and plates blurred; loudness normalised; quality checks (duration, audio, no black frames); ffmpeg-based with bounded memory (old project: MoviePy reached 8.2 GB); end-to-end smoke test for both profiles in CI; CI green |
+| **8. Review and publish gate (dry run)** | Prepare uploads per platform; never upload without Hamid's explicit approval | Rendered videos, manifests, captions and sources; official platform APIs only (e.g. YouTube Data API, private upload first) | A review package and a "would upload" plan file per platform and output; captions, subtitles and thumbnails stay in that platform's clip folder; a real upload only when `dry_run: false` **and** a confirmation by Hamid for that output on that platform | With the default `dry_run: true`, no network call happens (tested). Each output on each platform needs its own approval. A real upload needs OAuth credentials Hamid sets up. Nothing is ever published automatically |
 
 ## Stage details
 

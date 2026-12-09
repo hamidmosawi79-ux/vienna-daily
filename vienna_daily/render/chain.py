@@ -1,4 +1,4 @@
-"""Stage 7c: the video chain of an approved shot plan, one video-only MP4 per output profile.
+"""Stage 7c-7d: the approved shot plan, cinematic grade and bilingual text per output profile.
 
 Per shot, in plan order:
 
@@ -12,13 +12,14 @@ Per shot, in plan order:
    (plan, models, privacy settings, frame grid) before the first frame is encoded.
 3. For each profile that uses the shot: its window is cut out and scaled to the profile size
    (16:9 never upscales; 9:16 at most `crop.max_upscale_9x16`, as planned), the section fade
-   is applied, and the frames are encoded to one segment (the profile's first working encoder:
-   h264_qsv, then libx264).
+   is applied, then FFmpeg applies the configured 3D LUT and composites the profile-sized
+   bilingual text PNG within that profile's safe zone before encoding one segment.
 
 Each profile's segments are joined by stream copy in the profile's shot order. Sections: every
 `video.shots_per_section` shots (config/render.yaml); hard cuts inside a section, a dip to
 black of `video.fade_seconds` between sections (half out, half in; the length stays the same).
-Audio, text overlay, QA and the manifest follow in Stages 7d/7e.
+Text timing follows the profile's joined-video timeline. Audio, QA and the manifest follow in
+Stages 7e/7f.
 
 HDR sources (HLG / PQ) are refused: there is no tone mapping yet (STATUS.md, known items).
 """
@@ -29,7 +30,7 @@ import subprocess
 import tempfile
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import IO, Any
 
@@ -38,11 +39,21 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from vienna_daily.contracts import ShotPlan
-from vienna_daily.contracts.render import Encoder, RenderProfile
+from vienna_daily.contracts.overlay import OverlayText
+from vienna_daily.contracts.render import Encoder, RenderProfile, TextTiming
 from vienna_daily.contracts.scenes import Shot
+from vienna_daily.core.config import PROJECT_ROOT
 from vienna_daily.core.config_schema import read_yaml
-from vienna_daily.edit.profiles import DEFAULT_RENDER
+from vienna_daily.edit.profiles import DEFAULT_RENDER, RenderProfileError, load_render_platforms
+from vienna_daily.overlay.brand import Brand, BrandError, load_brand
+from vienna_daily.overlay.brand import SafeZone as BrandSafeZone
+from vienna_daily.overlay.render import OverlayError, OverlaySpec, render_overlay, save_png
 from vienna_daily.render.masks import Rect, pixelate
+from vienna_daily.render.outputs import (
+    OutputError,
+    check_platform_destinations,
+    distribute_profile_videos,
+)
 from vienna_daily.render.privacy_masks import MaskError, MaskStore, ShotMasks
 from vienna_daily.render.privacy_settings import PrivacySettings
 from vienna_daily.render.proof import OUTPUT_FPS as OUTPUT_FPS  # tests patch it here
@@ -52,6 +63,7 @@ from vienna_daily.scenes.analysis import Tools
 
 HDR_TRANSFERS = frozenset({"arib-std-b67", "smpte2084"})  # HLG, PQ
 ENCODE_TIMEOUT = 600.0  # seconds for an encoder to finish after its last frame
+DEFAULT_LUT = "assets/luts/cinematic_grade_w0200.cube"
 
 
 class ChainError(Exception):
@@ -65,15 +77,24 @@ class VideoSettings(BaseModel):
 
     shots_per_section: int = Field(default=6, ge=1, le=100)
     fade_seconds: float = Field(default=0.5, ge=0, le=2)
+    lut: str = Field(default=DEFAULT_LUT, min_length=1)
+
+    @property
+    def lut_path(self) -> Path:
+        path = Path(self.lut)
+        return path if path.is_absolute() else PROJECT_ROOT / path
 
 
 def load_video_settings(path: Path | str | None = None) -> VideoSettings:
     path = Path(path) if path else DEFAULT_RENDER
     data = read_yaml(path, "Render", ChainError)
     try:
-        return VideoSettings.model_validate(data.get("video") or {})
+        settings = VideoSettings.model_validate(data.get("video") or {})
     except ValidationError as exc:
         raise ChainError(f"{path.name}: video: {exc}") from None
+    if not settings.lut_path.is_file():
+        raise ChainError(f"{path.name}: video LUT not found: {settings.lut_path}")
+    return settings
 
 
 # ---------------------------------------------------------------------------------- fades
@@ -257,17 +278,37 @@ def pick_encoder(tools: Tools, profile: RenderProfile) -> Encoder:
 class Segment:
     """One shot of one profile: raw BGR frames in, an H.264 MP4 out."""
 
-    def __init__(self, tools: Tools, profile: RenderProfile, encoder: Encoder, path: Path):
+    def __init__(
+        self,
+        tools: Tools,
+        profile: RenderProfile,
+        encoder: Encoder,
+        path: Path,
+        lut: Path,
+        overlay: Path,
+        overlay_enable: str,
+    ):
         self.path = path
         self.size = (profile.width, profile.height)
+        filter_path = _filter_path(lut)
+        filter_graph = (
+            f"[0:v]lut3d=file='{filter_path}'[graded];"
+            f"[graded][1:v]overlay=0:0:shortest=1:enable='{overlay_enable}'[outv]"
+        )
         # lives as long as the encoder (closed in finish / abort): no context manager fits
         self._errors: IO[bytes] = tempfile.TemporaryFile()  # noqa: SIM115
-        self._process = tools.popen(
-            [tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "rawvideo",
-             "-pix_fmt", "bgr24", "-s", f"{profile.width}x{profile.height}",
-             "-r", profile.fps, "-i", "-", *encoder_args(encoder, profile), str(path)],
-            stdin=subprocess.PIPE, stderr=self._errors,
-        )  # fmt: skip
+        try:
+            self._process = tools.popen(
+                [tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "rawvideo",
+                 "-pix_fmt", "bgr24", "-s", f"{profile.width}x{profile.height}",
+                 "-r", profile.fps, "-i", "-", "-loop", "1", "-framerate", profile.fps,
+                 "-i", str(overlay), "-filter_complex", filter_graph, "-map", "[outv]",
+                 *encoder_args(encoder, profile), str(path)],
+                stdin=subprocess.PIPE, stderr=self._errors,
+            )  # fmt: skip
+        except OSError as exc:
+            self._errors.close()
+            raise ChainError(f"cannot start encoding {path.name}: {exc}") from exc
 
     def write(self, frame: np.ndarray[Any, Any]) -> None:
         try:
@@ -277,21 +318,41 @@ class Segment:
             raise ChainError(f"the encoder of {self.path.name} stopped") from None
 
     def finish(self) -> None:
+        close_error: OSError | None = None
         try:
             if not self._process.stdin.closed:
                 self._process.stdin.close()
-            code = self._process.wait(timeout=ENCODE_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            self._process.kill()
-            self._process.wait()
-            code = -1
-        self._errors.seek(0)
-        tail = self._errors.read()[-300:].decode("utf-8", "replace").strip()
-        self._errors.close()
+        except OSError as exc:
+            close_error = exc
+        try:
+            try:
+                code = self._process.wait(timeout=ENCODE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                try:
+                    self._process.kill()
+                    self._process.wait()
+                except OSError as exc:
+                    raise ChainError(
+                        f"cannot stop timed-out encoder for {self.path.name}: {exc}"
+                    ) from exc
+                code = -1
+            except OSError as exc:
+                raise ChainError(f"cannot wait for encoder {self.path.name}: {exc}") from exc
+            self._errors.seek(0)
+            tail = self._errors.read()[-300:].decode("utf-8", "replace").strip()
+        finally:
+            self._errors.close()
         if code != 0:
             raise ChainError(f"encoding {self.path.name} failed (exit {code}): {tail}")
+        if close_error is not None:
+            raise ChainError(f"closing encoder input for {self.path.name} failed: {close_error}")
 
     def abort(self) -> None:
+        try:
+            if not self._process.stdin.closed:
+                self._process.stdin.close()
+        except OSError:
+            pass
         if self._process.poll() is None:
             self._process.kill()
             self._process.wait()
@@ -303,13 +364,71 @@ def quoted(path: Path) -> str:
     return path.resolve().as_posix().replace("'", "'\\''")
 
 
+def _filter_path(path: Path) -> str:
+    """Escape a filesystem path for an FFmpeg filter option (not a shell command)."""
+    return path.resolve().as_posix().replace(":", r"\:").replace("'", r"\'")
+
+
+def _overlay_enable(timing: TextTiming, start_frame: int, total_frames: int,
+                    fps: float) -> str:  # fmt: skip
+    """The profile's text window, expressed against the joined-video timeline."""
+    if timing.whole:
+        return "1"
+    offset = start_frame / fps
+    duration = total_frames / fps
+    terms = []
+    if timing.head_seconds:
+        terms.append(f"lt(t+{offset:.9f},{timing.head_seconds:.9f})")
+    if timing.tail_seconds:
+        terms.append(f"gte(t+{offset:.9f},{duration - timing.tail_seconds:.9f})")
+    return "+".join(terms) or "0"
+
+
+def _profile_overlay(spec: OverlayText, brand: Brand, profile: RenderProfile, path: Path) -> Path:
+    """Render a profile-sized, profile-safe bilingual PNG from the shared brand template."""
+    profile_brand = replace(
+        brand,
+        canvas_width=profile.width,
+        canvas_height=profile.height,
+        safe_zone=BrandSafeZone(
+            top=profile.safe_zone.top,
+            bottom=profile.safe_zone.bottom,
+            left=profile.safe_zone.left,
+            right=profile.safe_zone.right,
+        ),
+    )
+    image = render_overlay(
+        OverlaySpec(
+            english=spec.english,
+            persian=spec.persian,
+            title=spec.title,
+            source=spec.source,
+        ),
+        profile_brand,
+    )
+    if image.size != (profile.width, profile.height):
+        raise ChainError(
+            f"{profile.name}: overlay size is {image.width}x{image.height}, "
+            f"expected {profile.width}x{profile.height}"
+        )
+    return save_png(image, path)
+
+
 def frame_count(tools: Tools, path: Path) -> int:
     """The video frames the MP4 at `path` says it holds."""
-    done = tools.run(
-        [tools.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
-         "stream=nb_frames", "-of", "default=nw=1:nk=1", str(path)],
-        capture_output=True, timeout=120, check=False,
-    )  # fmt: skip
+    try:
+        done = tools.run(
+            [tools.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=nb_frames", "-of", "default=nw=1:nk=1", str(path)],
+            capture_output=True, timeout=120, check=False,
+        )  # fmt: skip
+    except subprocess.TimeoutExpired as exc:
+        raise ChainError(f"ffprobe timed out counting frames in {path.name}") from exc
+    except OSError as exc:
+        raise ChainError(f"cannot run ffprobe for {path.name}: {exc}") from exc
+    if done.returncode != 0:
+        tail = (done.stderr or b"")[-300:].decode("utf-8", "replace").strip()
+        raise ChainError(f"cannot count the frames of {path.name}: {tail}")
     try:
         return int((done.stdout or b"").decode().strip())
     except ValueError:
@@ -319,12 +438,20 @@ def frame_count(tools: Tools, path: Path) -> int:
 def join(tools: Tools, segments: Sequence[Path], target: Path) -> None:
     """The segments one after the other by stream copy (same encoder and settings)."""
     listing = target.with_suffix(".txt")
-    listing.write_text("".join(f"file '{quoted(p)}'\n" for p in segments), encoding="utf-8")
-    done = tools.run(
-        [tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0",
-         "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(target)],
-        capture_output=True, timeout=ENCODE_TIMEOUT, check=False,
-    )  # fmt: skip
+    try:
+        listing.write_text("".join(f"file '{quoted(p)}'\n" for p in segments), encoding="utf-8")
+    except OSError as exc:
+        raise ChainError(f"cannot write the segment list for {target.name}: {exc}") from exc
+    try:
+        done = tools.run(
+            [tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0",
+             "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(target)],
+            capture_output=True, timeout=ENCODE_TIMEOUT, check=False,
+        )  # fmt: skip
+    except subprocess.TimeoutExpired as exc:
+        raise ChainError(f"joining the segments into {target.name} timed out") from exc
+    except OSError as exc:
+        raise ChainError(f"cannot run ffmpeg to join {target.name}: {exc}") from exc
     if done.returncode != 0:
         tail = (done.stderr or b"")[-300:].decode("utf-8", "replace").strip()
         raise ChainError(f"joining the segments into {target.name} failed: {tail}")
@@ -355,6 +482,7 @@ class ProfileVideo:
 class ChainResult:
     videos: dict[str, ProfileVideo]
     shots: list[ShotStats]
+    platform_videos: dict[str, dict[str, Path]] = field(default_factory=dict)
 
 
 def render_videos(
@@ -367,12 +495,70 @@ def render_videos(
     tools: Tools,
     work: Path,
     encoders: Mapping[str, Encoder] | None = None,
+    *,
+    overlay: OverlayText,
+    output_dir: Path,
+    brand: Brand | None = None,
 ) -> ChainResult:
-    """Every profile of `plan` as one video-only MP4 in `work` (see the module docstring)."""
+    """Render every profile and create a copy in each configured platform's clip folder."""
     check_sdr(plan)
     missing = sorted(set(plan.profiles) - set(profiles))
     if missing:
         raise ChainError(f"the plan uses profiles not in render.yaml: {', '.join(missing)}")
+    absent = sorted(set(profiles) - set(plan.profiles))
+    if absent:
+        raise ChainError(f"the plan has no shots for required profiles: {', '.join(absent)}")
+    if not v.lut_path.is_file():
+        raise ChainError(f"video LUT not found: {v.lut_path}")
+    try:
+        platforms = load_render_platforms()
+    except RenderProfileError as exc:
+        raise ChainError(f"invalid render output settings: {exc}") from exc
+    clip_id = f"daily_fact_{plan.date}"
+    try:
+        check_platform_destinations(output_dir, clip_id, platforms)
+    except OutputError as exc:
+        raise ChainError(str(exc)) from exc
+    try:
+        selected_brand = brand if brand is not None else load_brand()
+        with tempfile.TemporaryDirectory(
+            prefix="vienna-daily-overlay-", ignore_cleanup_errors=True
+        ) as folder:
+            overlay_paths = {
+                name: _profile_overlay(
+                    overlay, selected_brand, profiles[name], Path(folder) / f"{name}.png"
+                )
+                for name in plan.profiles
+            }
+            result = _render_videos(
+                plan, profiles, frames, masks, s, v, tools, work, overlay_paths, encoders
+            )
+            platform_videos = distribute_profile_videos(
+                {name: video.path for name, video in result.videos.items()},
+                output_dir,
+                clip_id,
+                platforms,
+            )
+            return replace(result, platform_videos=platform_videos)
+    except OutputError as exc:
+        raise ChainError(str(exc)) from exc
+    except (BrandError, OverlayError) as exc:
+        raise ChainError(f"cannot render the bilingual overlay: {exc}") from exc
+
+
+def _render_videos(
+    plan: ShotPlan,
+    profiles: Mapping[str, RenderProfile],
+    frames: Frames,
+    masks: MaskStore,
+    s: PrivacySettings,
+    v: VideoSettings,
+    tools: Tools,
+    work: Path,
+    overlay_paths: Mapping[str, Path],
+    encoders: Mapping[str, Encoder] | None,
+) -> ChainResult:
+    """Render the profile segments with their grade and timeline-aware text overlay."""
     chosen = dict(encoders or {})
     for name in plan.profiles:
         chosen.setdefault(name, pick_encoder(tools, profiles[name]))
@@ -386,11 +572,17 @@ def render_videos(
     except MaskError as exc:
         raise ChainError(str(exc)) from None
     work.mkdir(parents=True, exist_ok=True)
-    place: dict[str, dict[str, tuple[int, tuple[bool, bool]]]] = {}  # shot -> profile -> ...
+    shot_by_id = {shot.id: shot for shot in plan.shots}
+    place: dict[str, dict[str, tuple[int, tuple[bool, bool], int]]] = {}
+    total_frames: dict[str, int] = {}
     for name, pick in plan.profiles.items():
+        start_frame = 0
         for i, (sid, fade) in enumerate(zip(pick.shots, section_fades(len(pick.shots), v),
                                             strict=True)):  # fmt: skip
-            place.setdefault(sid, {})[name] = (i, fade)
+            place.setdefault(sid, {})[name] = (i, fade, start_frame)
+            shot = shot_by_id[sid]
+            start_frame += round((shot.end - shot.start) * OUTPUT_FPS)
+        total_frames[name] = start_frame
     ramp = round(v.fade_seconds / 2 * OUTPUT_FPS)
     segments: dict[str, list[Path | None]] = {n: [None] * len(p.shots)
                                               for n, p in plan.profiles.items()}  # fmt: skip
@@ -411,7 +603,14 @@ def render_videos(
         try:
             for name in uses:  # one by one: a failed start stops the ones already started
                 writers[name] = Segment(tools, profiles[name], chosen[name],
-                                        work / f"{name}-{shot.id}.mp4")  # fmt: skip
+                                        work / f"{name}-{shot.id}.mp4", v.lut_path,
+                                        overlay_paths[name],
+                                        _overlay_enable(
+                                            profiles[name].text,
+                                            uses[name][2],
+                                            total_frames[name],
+                                            float(profiles[name].frame_rate),
+                                        ))  # fmt: skip
             for i, image in enumerate(privacy_frames(shot, windows, frames, loaded[shot.id], s,
                                                      stat)):  # fmt: skip
                 for name, writer in writers.items():

@@ -126,9 +126,21 @@ def write_all(folder: Path, masks: Iterable[ShotMasks]) -> None:
     fresh.mkdir(parents=True)
     for m in masks:
         (fresh / f"{m.shot}.json").write_text(m.model_dump_json(), encoding="utf-8")
-    if folder.exists():
+    moved_old = folder.exists()
+    if moved_old:
         folder.replace(old)
-    fresh.replace(folder)
+    try:
+        fresh.replace(folder)
+    except OSError as exc:
+        if moved_old and old.exists() and not folder.exists():
+            try:
+                old.replace(folder)
+            except OSError as rollback_exc:
+                raise MaskError(
+                    f"cannot install proof masks at {folder}: {exc}; "
+                    f"cannot restore previous masks from {old}: {rollback_exc}"
+                ) from exc
+        raise MaskError(f"cannot install proof masks at {folder}: {exc}") from exc
     if old.exists():
         shutil.rmtree(old)
 

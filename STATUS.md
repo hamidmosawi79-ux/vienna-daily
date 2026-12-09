@@ -370,9 +370,47 @@ their own git worktree and log the commit SHA.
   scale -> per-profile H.264 segment -> join; sections and fades from `video:` in
   config/render.yaml. Tested end to end on synthetic frames (libx264 in CI; h264_qsv checked
   locally). HDR sources are refused.
+- Persian CLI menu (local validation): hierarchical five-section root, with the existing
+  actions preserved in their submenus; every submenu's `0` returns to the root. The menu is
+  framed; Rich 13.9.4 colors its headings cyan, frame yellow, options green, and exit/back red.
+  Rich styling is applied after `arabic-reshaper` / `python-bidi`; standard streams and Python
+  child processes use UTF-8, and `vienna.bat` selects code page 65001. Publishing platform
+  entries remain explicit non-executing notices until official API integrations exist.
+  The render submenu recursively inventories MP4s under `output_dir`, including test crops;
+  a file is counted as upload-ready only with a valid same-name JSON render manifest, matching
+  path/size/SHA-256 and at least one successful QA check. Current checkout has a test-crop MP4;
+  it is listed but not counted as upload-ready without its QA manifest.
+  Validation: full pytest passes with 99% coverage; all 81 menu tests pass; Ruff, formatting
+  and mypy pass. The full pre-commit run is blocked only by detect-secrets flagging an untracked
+  local config file; that file was not opened or modified. Actual `vienna.bat` inventory and
+  menu exit (`0`) smoke-tested. A later status check found local files staged unexpectedly;
+  staging was removed without changing their working-tree contents. Cause is unverified.
+  GitHub PR #56 checks are red on the Windows runner in the existing
+  `tests/test_render_chain.py::test_a_shot_read_only_in_part_is_never_rendered` test
+  (`PermissionError`, WinError 32 deleting `long_16x9.png`); this occurred in two CI runs.
+  The new menu changes remain local and have not been pushed to the PR.
 
 ## Next
-- Stage 7d-7f: overlay, audio/QA/CLI/manifest, first render (v0.4.0). 7e: the output gate
+- Stage 7d implementation (local validation; GitHub CI pending): `render/chain.py` applies the
+  configured `video.lut` with FFmpeg `lut3d`, then composites a per-profile bilingual overlay
+  within that profile's safe zone and `TextTiming`. Final render remains hidden until its CLI
+  exists.
+- Render output layout: each configured platform receives every profile under
+  `data/output/<platform>/daily_fact_<date>/<profile>.mp4`; the chain creates these copies
+  without overwriting existing clip folders. Existing previews and `test_crops` remain in place.
+  Manifest/QA, captions, subtitles and thumbnails are not yet produced; when implemented they
+  belong beside the video in its platform/clip folder. Layout is covered by the render-chain
+  tests. Render audit fixes (2026-12-08): platform symlink/junction redirection is refused;
+  encoder/ffprobe startup, close and execution failures are surfaced as chain errors; failed
+  check-frame writes stop the check-set command; a failed mask-folder swap restores the prior
+  masks. Regression tests cover each case. The final-render CLI is still pending, so these
+  changes do not yet add a user-facing command to start a render.
+  Local validation: full pytest 1,704 passed, 2 skipped, 2 deselected (99% coverage); Ruff and
+  mypy pass. No push was made, so GitHub CI has not been rerun.
+- Persian menu error-reporting follow-up (2026-12-08): if writing an unexpected action's
+  traceback fails, the menu now reports that failure instead of claiming the traceback was
+  recorded. Regression coverage is in `tests/test_menu.py`.
+- Stage 7e-7f: audio/QA/CLI/manifest, first render (v0.4.0). 7e: the output gate
   (edit/profiles.py check_file) reads x264's rate-control settings, which an h264_qsv file
   does not carry: QA must check QSV output another way (or render with libx264).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).

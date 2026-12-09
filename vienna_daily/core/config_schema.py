@@ -176,6 +176,19 @@ def _render_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "profiles": upgraded}
 
 
+def _render_2_to_3(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 3 adds the platform folders that receive every configured render profile."""
+    output = data.get("output")
+    if not isinstance(output, Mapping):
+        if "output" in data:
+            return data  # the parser reports a bad output section
+        output = {}
+    return {
+        **data,
+        "output": {"platforms": ["youtube", "instagram", "tiktok", "facebook"], **output},
+    }
+
+
 def _content_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     """Version 2: the Gemini API version is a setting (`api_version`), no longer hard-coded.
     Version 1 always used v1beta."""
@@ -237,7 +250,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "topics": Schema("topics.yaml", 1, {0: _unchanged}),
     "brand": Schema("brand.yaml", 1, {0: _unchanged}),
     "plugins": Schema("plugins.yaml", 1, {0: _unchanged}),
-    "render": Schema("render.yaml", 2, {0: _unchanged, 1: _render_1_to_2}),
+    "render": Schema("render.yaml", 3, {0: _unchanged, 1: _render_1_to_2, 2: _render_2_to_3}),
     "flags": Schema("flags.yaml", 1, {0: _unchanged}),
     "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
     "privacy": Schema("privacy.yaml", 3, {0: _unchanged, 1: _privacy_1_to_2, 2: _privacy_2_to_3}),

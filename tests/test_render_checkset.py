@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import cv2
 import numpy as np
 import pytest
 from test_render_inputs import AT, a_plan
@@ -225,6 +226,18 @@ def test_pick_needs_an_approved_plan_then_picks_once(cli: SimpleNamespace, capsy
     assert len(list((cli.folder / "frames").glob("*.jpg"))) == len(frames.frames)
     assert checkset.main(["pick", "--date", date]) == 1
     assert "is picked once" in capsys.readouterr().err
+
+
+def test_pick_fails_if_a_check_frame_cannot_be_written(
+    cli: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> None:
+    plan_module.decide(cli.path, "approved", 30, AT)
+    monkeypatch.setattr(cv2, "imwrite", lambda *args, **kwargs: False)
+
+    assert checkset.main(["pick", "--date", cli.plan.date, "--extra", "0"]) == 1
+
+    assert "cannot write check frame" in capsys.readouterr().err
+    assert not (cli.folder / "frames.json").exists()
 
 
 def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) -> None:
