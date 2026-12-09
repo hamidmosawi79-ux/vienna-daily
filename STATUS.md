@@ -360,6 +360,12 @@ their own git worktree and log the commit SHA.
   shot, 3 sample tiles per shot, summary page first.
 - LPD-YuNet grid fix (2026-12-08): the plate model's input is padded with black to a
   multiple of 64 (the scaled image unchanged); "1190 rows for 1160 priors" stopped a proof.
+- PR #57 (2026-12-09): LPD-YuNet and YuNet inputs are padded to a 64 px grid without
+  resizing or changing the original image coordinates; a 1190 x 1160 failing-size case and
+  the near-miss rule stay covered. Separate privacy review found no high-confidence bugs.
+  The same PR fixed Windows encoder-abort cleanup and temporary overlay cleanup so a real
+  render/stream error is not replaced by a temp-file PermissionError. Local full gates pass
+  and GitHub CI is green.
 - Stage 7c follow-up (2026-12-08): mask reuse. The proof saves every shot's boxes and
   pixelated areas per detected output frame (privacy_proof/<plan>/masks/<shot>.json, keyed
   by plan SHA-256, model versions, the mask-shaping privacy settings, frame grid 30000/1001
@@ -385,10 +391,6 @@ their own git worktree and log the commit SHA.
   local config file; that file was not opened or modified. Actual `vienna.bat` inventory and
   menu exit (`0`) smoke-tested. A later status check found local files staged unexpectedly;
   staging was removed without changing their working-tree contents. Cause is unverified.
-  GitHub PR #56 checks are red on the Windows runner in the existing
-  `tests/test_render_chain.py::test_a_shot_read_only_in_part_is_never_rendered` test
-  (`PermissionError`, WinError 32 deleting `long_16x9.png`); this occurred in two CI runs.
-  The new menu changes remain local and have not been pushed to the PR.
 
 ## Next
 - Stage 7d implementation (local validation; GitHub CI pending): `render/chain.py` applies the
