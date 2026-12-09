@@ -348,6 +348,11 @@ class Segment:
             raise ChainError(f"closing encoder input for {self.path.name} failed: {close_error}")
 
     def abort(self) -> None:
+        try:
+            if not self._process.stdin.closed:
+                self._process.stdin.close()
+        except OSError:
+            pass
         if self._process.poll() is None:
             self._process.kill()
             self._process.wait()
@@ -516,7 +521,9 @@ def render_videos(
         raise ChainError(str(exc)) from exc
     try:
         selected_brand = brand if brand is not None else load_brand()
-        with tempfile.TemporaryDirectory(prefix="vienna-daily-overlay-") as folder:
+        with tempfile.TemporaryDirectory(
+            prefix="vienna-daily-overlay-", ignore_cleanup_errors=True
+        ) as folder:
             overlay_paths = {
                 name: _profile_overlay(
                     overlay, selected_brand, profiles[name], Path(folder) / f"{name}.png"

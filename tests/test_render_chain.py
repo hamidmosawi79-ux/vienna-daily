@@ -334,6 +334,24 @@ def test_a_hung_encoder_is_killed(tmp_path: Path) -> None:
         segment.finish()
 
 
+def test_aborted_encoder_closes_input_before_kill(tmp_path: Path) -> None:
+    class Hung(DeadEncoder):
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+    segment = Segment(
+        Tools("ffmpeg", "ffprobe", popen=Hung),
+        WIDE,
+        "libx264",
+        tmp_path / "s.mp4",
+        Path(chain.DEFAULT_LUT),
+        tmp_path / "overlay.png",
+        "1",
+    )
+    segment.abort()
+    assert segment._process.stdin.closed
+
+
 def test_segment_grades_before_compositing_the_bilingual_overlay(tmp_path: Path) -> None:
     commands: list[list[str]] = []
 
