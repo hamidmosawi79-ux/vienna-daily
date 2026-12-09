@@ -70,6 +70,17 @@ def test_config_loads(project: Path) -> None:
     assert config.project_root == project.resolve()
 
 
+def test_config_can_skip_reading_env_secrets(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def forbidden(_path: Path) -> dict[str, str]:
+        raise AssertionError("this stage must not read .env")
+
+    monkeypatch.setattr("vienna_daily.core.config.dotenv_values", forbidden)
+    config = load_config(settings_of(project), include_secrets=False)
+    assert dict(config.secrets) == {}
+
+
 def test_relative_path_resolves_against_project_root(project: Path) -> None:
     config = load_config(settings_of(project))
     assert config.data_dir == project.resolve() / "data"

@@ -20,9 +20,12 @@ from vienna_daily.contracts.fact import (
 from vienna_daily.contracts.overlay import OverlayText
 from vienna_daily.contracts.publish import (
     PublishJob,
+    PublishPlan,
     PublishReceipt,
     PublishRecord,
     PublishResult,
+    ReviewDecision,
+    ReviewPackage,
     publish_key,
 )
 from vienna_daily.contracts.render import RenderProfile, SafeZone, TextTiming
@@ -54,9 +57,12 @@ CONTRACTS: tuple[type[Contract], ...] = (
     PlanClip,
     ProfilePick,
     PublishJob,
+    PublishPlan,
     PublishReceipt,
     PublishRecord,
     PublishResult,
+    ReviewDecision,
+    ReviewPackage,
     QaCheck,
     RenderManifest,
     RenderProfile,
@@ -92,6 +98,7 @@ __all__ = [
     "PlanClip",
     "ProfilePick",
     "PublishJob",
+    "PublishPlan",
     "PublishReceipt",
     "PublishRecord",
     "PublishResult",
@@ -99,6 +106,8 @@ __all__ = [
     "RenderManifest",
     "RenderProfile",
     "RenderedShot",
+    "ReviewDecision",
+    "ReviewPackage",
     "RunManifest",
     "SafeZone",
     "Shot",

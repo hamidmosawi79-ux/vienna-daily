@@ -9,8 +9,10 @@
    run: it logs what it would do and returns status "dry_run". No publisher is built or
    called, no credential is read, publish.db is not opened.
 3. A real publish takes data/store/publish.lock for the whole run (lock.py: a second run is
-   refused; a lock left by a crash is reported, never removed automatically), then opens
-   data/store/publish.db (created on the first real publish). A key
+   refused; a lock left by a crash is reported, never removed automatically). Before upload,
+   the create-only Stage 8 plan, approval decision, video, caption, fact and render-manifest
+   hashes must still match. Every platform/profile output needs its own approved decision.
+   Core then opens data/store/publish.db (created on the first real publish). A key
    already recorded as succeeded is skipped (status "skipped_duplicate"); a started (aborted)
    or failed attempt runs again.
 4. The publisher's credentials are read from .env or the Windows Credential Manager, the
@@ -32,6 +34,7 @@ that ended.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -41,18 +44,21 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from vienna_daily.contracts import validate
+from vienna_daily.contracts import ContractError, validate
 from vienna_daily.contracts.publish import (
     PublishJob,
+    PublishPlan,
     PublishReceipt,
     PublishRecord,
     PublishResult,
+    ReviewDecision,
     publish_key,
 )
 from vienna_daily.contracts.render import RenderProfile
 from vienna_daily.core.config import Config
 from vienna_daily.core.credentials import CredentialError, Credentials, read_credential
 from vienna_daily.core.flags import Flags
+from vienna_daily.core.run_manifest import file_ref
 from vienna_daily.plugins.registry import Registry
 from vienna_daily.publish.lock import LOCK_NAME, PublishLock
 from vienna_daily.publish.log import (
@@ -116,6 +122,7 @@ def publish(
         )
         return validate(PublishResult, {**result, "status": "dry_run"}, "publish result")
 
+    _require_review_approval(job, video, sha, key)
     with (
         PublishLock(config.store_dir / LOCK_NAME, clock),
         PublishLog(config.store_dir / DATABASE.name) as log,
@@ -126,6 +133,7 @@ def publish(
         if done is not None and done.status == "succeeded":
             logger.info("Already published, skipped: %s (%s)", key, done.remote_id)
             return _skipped(result, done)
+        _require_review_approval(job, video, sha, key)
         publisher = registry.publisher(job.platform)
         try:
             credentials = Credentials({n: read(config, n) for n in publisher.credential_names})
@@ -201,6 +209,67 @@ def publish(
     )
 
 
+def _require_review_approval(job: PublishJob, video: Path, sha: str, key: str) -> None:
+    """Require an unchanged, individually approved Stage 8 plan before a real upload."""
+    plan_path = video.parent / f"publish_plan_{job.profile}.json"
+    decision_path = video.parent / f"review_decision_{job.profile}.json"
+    caption_path = video.parent / f"caption_{job.profile}.txt"
+    if any(
+        path.is_symlink() or path.is_junction() for path in (plan_path, decision_path, caption_path)
+    ):
+        raise PublishError("the review plan, decision and caption must not be links")
+    if not plan_path.is_file() or not decision_path.is_file() or not caption_path.is_file():
+        raise PublishError(
+            f"real publish requires an approved Stage 8 plan, decision and caption for "
+            f"{job.platform}/{job.profile}"
+        )
+    try:
+        plan = validate(
+            PublishPlan,
+            json.loads(plan_path.read_text(encoding="utf-8")),
+            str(plan_path),
+        )
+        decision = validate(
+            ReviewDecision,
+            json.loads(decision_path.read_text(encoding="utf-8")),
+            str(decision_path),
+        )
+        if any(
+            not Path(path).is_absolute()
+            for path in (plan.fact.path, plan.caption.path, plan.render_manifest.path)
+        ):
+            raise PublishError("the Stage 8 plan must reference absolute input paths")
+        current_plan = file_ref("publish_plan", plan_path)
+        current_video = file_ref("video", video)
+        current_fact = file_ref("fact", Path(plan.fact.path))
+        current_caption = file_ref("caption", caption_path)
+        current_manifest = file_ref("render_manifest", Path(plan.render_manifest.path))
+        caption_text = caption_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError, json.JSONDecodeError, ContractError) as exc:
+        raise PublishError(f"the Stage 8 approval could not be verified: {exc}") from exc
+
+    if caption_text != f"{plan.job.title}\n\n{plan.job.description}\n":
+        raise PublishError("the approved caption does not match the publish plan")
+    expected_job = validate(
+        PublishJob,
+        {**job.model_dump(), "video": str(video)},
+        "publish job for Stage 8 approval",
+    )
+    if decision.decision != "approved" or decision.plan != current_plan:
+        raise PublishError("the Stage 8 plan has no matching approval for this output")
+    if (
+        plan.job != expected_job
+        or plan.result.key != key
+        or plan.result.status != "dry_run"
+        or plan.video != current_video
+        or plan.video.sha256 != sha
+        or plan.fact != current_fact
+        or plan.caption != current_caption
+        or plan.render_manifest != current_manifest
+    ):
+        raise PublishError("the Stage 8 plan no longer matches the approved output or caption")
+
+
 MAX_ERROR = 500  # characters of an error kept in publish.db and messages
 
 
@@ -226,7 +295,7 @@ def _review_text(key: str, problem: str) -> str:
     return (
         f"{key} needs review: {problem}. The upload may exist on the platform. Nothing is "
         "published again for this key until a person checks the platform and resolves the "
-        "publish.db row (Stage 8 adds a command for it)."
+        "publish.db row manually."
     )
 
 
