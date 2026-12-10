@@ -122,8 +122,11 @@ def test_a_shot_gives_three_frames_and_one_tile_per_near_miss(
     short = shot.model_copy(update={"end": shot.start + 0.05})  # less than one frame expected
     one = proof.prove_shot(short, [WIDE], frames_of(1), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
     assert len(one.tiles) == 3  # start, middle and end are the same frame
-    with pytest.raises(proof.ProofError, match="only 2 of about 5 frames"):
+    with pytest.raises(proof.ProofError, match="2 frames were read .* the shot needs 5"):
         proof.prove_shot(shot, [WIDE], frames_of(2), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
+    one_short = frames_of(4)  # 4 of 5: the old rule (up to 10 % short) accepted this
+    with pytest.raises(proof.ProofError, match="4 frames were read .* the shot needs 5"):
+        proof.prove_shot(shot, [WIDE], one_short, FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
     assert proof.prove_shot(shot, [], frames_of(3), FakeDetectors([]), S, SIZE).detected == 0  # type: ignore[arg-type]
     with pytest.raises(proof.ProofError, match="no frame could be read"):
         proof.prove_shot(shot, [WIDE], frames_of(0), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]

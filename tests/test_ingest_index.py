@@ -299,3 +299,44 @@ def test_interrupted_probe_is_recorded_and_nothing_is_removed(
         assert (record.status, record.error) == ("error", "interrupted while probing")
         assert index.get("gone.mp4") is not None  # an interrupted scan removes nothing
         assert index.get(files[2]) is None  # not reached
+
+
+
+def test_a_file_that_vanishes_during_the_scan_is_missing_not_an_error(tmp_path: Path) -> None:
+    """Review of 2026-12-08: one unguarded stat() used to end the whole scan."""
+    files = write_sources(tmp_path / "src")
+    gone = files[1]
+    real_stat = Path.stat
+
+    def stat(self: Path, **kwargs: object) -> os.stat_result:
+        if self == gone:
+            raise FileNotFoundError(str(gone))
+        return real_stat(self, **kwargs)  # type: ignore[arg-type]
+
+    with ClipIndex(tmp_path / "clips.db") as index:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Path, "stat", stat)
+            result = scan(index, files, fake_probe(), _clock)
+    assert str(gone) not in result.indexed and result.errors == []
+    assert result.missing == []  # the file was listed, it is not missing from the source
+
+
+def test_every_file_vanishing_during_the_scan_changes_nothing(tmp_path: Path) -> None:
+    """The file list is non-empty, every file is gone by the time it is read: refused as a
+    whole, the index keeps its rows (the guard after the loop, not the empty-list check)."""
+    files = write_sources(tmp_path / "src")
+    with ClipIndex(tmp_path / "clips.db") as index:
+        scan(index, files, fake_probe(), _clock)
+        before = index.all()
+        real_stat = Path.stat
+
+        def stat(self: Path, **kwargs: object) -> os.stat_result:
+            if self in files:
+                raise FileNotFoundError(str(self))
+            return real_stat(self, **kwargs)  # type: ignore[arg-type]
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Path, "stat", stat)
+            with pytest.raises(IngestError, match="No source files to scan"):
+                scan(index, files, fake_probe(), _clock)
+        assert index.all() == before

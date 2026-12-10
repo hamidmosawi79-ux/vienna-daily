@@ -6,8 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- Stage 7d: the loudness measurement ran at `-v error`, which hides loudnorm's JSON (printed at
+  info level), so every real render failed at the sound step. Now `-v info`; a real-ffmpeg test
+  measures a tone.
+- Stage 7: the sound and the mux now run under the heavy-job lock with the encode (they ran
+  outside it, so two renders could run ffmpeg at once).
+- Proof masks: the proof accepts only the exact number of detected frames (it accepted up to
+  10 % fewer, which the render then refused and a re-run repeated).
+- `daily_fact --approve/--reject` no longer creates an empty `content.db` for a date with no fact.
+- `ingest --scan`: a file that vanishes during the scan is not indexed and no longer ends the
+  whole scan; if every file vanished, nothing changes.
+- Render: a shot without the 9:16 window it needs is a plain error, not a `StopIteration`.
+
 ### Added
 
+- Stage 7d (2026-12-09): the sound and the Daily Fact text of every video.
+  `render/audio.py` takes each shot's own audio (silence for a clip without one), joins the
+  shots in the profile's order, dips it where the picture dips to black, measures it once and
+  normalises it to EBU R128 (`audio.target_lufs` -14 LUFS, true peak below -1.5 dB) before
+  muxing it into the picture with the profile's AAC. `render/text.py` lays the overlay out for
+  the profile's own size and safe zone (no text pixel outside it) and blends it on the frames of
+  the profile's `text:` window. config/render.yaml is version 3 (`audio:`).
+- Stage 7 first cut (2026-12-09): `python -m vienna_daily.render --plan PLAN [--dry-run]`
+  renders one video-only MP4 per output profile of an APPROVED shot plan from the lead's proof
+  masks (`data/output/video/daily_fact_<date>_<profile>.mp4`, its SHA-256 printed), under the
+  shared heavy-job lock. A draft plan, an unapproved fact, a changed source or a missing or stale
+  proof is refused before any heavy work; `--dry-run` checks all of them and writes no video.
+  Audio, the Daily Fact text, the QA gate and the render manifest follow (Stage 7d-7f).
 - Stage 7c video chain (`render/chain.py`): per shot the source is read once at 29.97 fps in
   its output windows, pixelated first (detection every 2nd frame, areas held between), then
   cut, scaled and encoded per profile (h264_qsv, else libx264) and joined by stream copy;

@@ -1461,3 +1461,14 @@ def test_cli_pending_never_creates_content_db(
     assert main(["--pending"]) == 0
     assert "Facts waiting for review: 0 (no content.db yet)" in capsys.readouterr().out
     assert not (tmp_path / "data" / "store" / "content.db").exists()
+
+
+
+def test_approve_or_reject_never_creates_an_empty_database(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Review of 2026-12-08: a date with no fact must not create an empty content.db."""
+    assert main(["--approve", "2026-12-02"]) == 1
+    assert "No Daily Fact store at" in capsys.readouterr().err
+    assert main(["--reject", "2026-12-02"]) == 1
+    assert not (tmp_path / "data" / "store" / "content.db").exists()
