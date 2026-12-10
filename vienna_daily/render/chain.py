@@ -12,8 +12,9 @@ Per shot, in plan order:
    (plan, models, privacy settings, frame grid) before the first frame is encoded.
 3. For each profile that uses the shot: its window is cut out and scaled to the profile size
    (16:9 never upscales; 9:16 at most `crop.max_upscale_9x16`, as planned), the section fade
-   is applied, and the frames are encoded to one segment (the profile's first working encoder:
-   h264_qsv, then libx264).
+   is applied, the Daily Fact's text is blended on the frames of its `text:` window
+   (render/text.py, already inside the profile's safe zone) and the frames are encoded to one
+   segment (the profile's first working encoder: h264_qsv, then libx264).
 
 Each profile's segments are joined by stream copy in the profile's shot order. Sections: every
 `video.shots_per_section` shots (config/render.yaml); hard cuts inside a section, a dip to
@@ -47,6 +48,7 @@ from vienna_daily.render.privacy_masks import MaskError, MaskStore, ShotMasks
 from vienna_daily.render.privacy_settings import PrivacySettings
 from vienna_daily.render.proof import OUTPUT_FPS as OUTPUT_FPS  # tests patch it here
 from vienna_daily.render.proof import Frames, ProofError
+from vienna_daily.render.text import TextLayer
 from vienna_daily.render.windows import Window, region, shot_windows
 from vienna_daily.scenes.analysis import Tools
 
@@ -367,6 +369,7 @@ def render_videos(
     tools: Tools,
     work: Path,
     encoders: Mapping[str, Encoder] | None = None,
+    texts: Mapping[str, TextLayer] | None = None,
 ) -> ChainResult:
     """Every profile of `plan` as one video-only MP4 in `work` (see the module docstring)."""
     check_sdr(plan)
@@ -395,6 +398,8 @@ def render_videos(
     segments: dict[str, list[Path | None]] = {n: [None] * len(p.shots)
                                               for n, p in plan.profiles.items()}  # fmt: skip
     counted = dict.fromkeys(plan.profiles, 0)
+    seen = dict.fromkeys(plan.profiles, 0)  # the frames already encoded per profile
+    layers = dict(texts or {})
     stats: list[ShotStats] = []
     for shot in plan.shots:
         uses = place.get(shot.id, {})
@@ -402,7 +407,12 @@ def render_videos(
             continue
         windows = shot_windows(plan, shot.id)
         kind = {name: "9:16" if plan.profiles[name].vertical else "16:9" for name in uses}
-        window = {name: next(w for w in windows if w.profile == kind[name]) for name in uses}
+        window: dict[str, Window] = {}
+        for name in uses:
+            picked = next((w for w in windows if w.profile == kind[name]), None)
+            if picked is None:
+                raise ChainError(f"shot {shot.id} has no {kind[name]} window for {name}")
+            window[name] = picked
         box = region(windows)
         assert box is not None  # shot_windows gives a window for every profile in use
         total = round((shot.end - shot.start) * OUTPUT_FPS)
@@ -419,11 +429,15 @@ def render_videos(
                     g = gain(i, total, uses[name][1], ramp)
                     if g < 1.0:
                         out = cv2.convertScaleAbs(out, alpha=g)
+                    layer = layers.get(name)
+                    if layer is not None and layer.shows(seen[name] + i):
+                        out = layer.paint(out)
                     writer.write(out)
             for name, writer in writers.items():
                 writer.finish()
                 segments[name][uses[name][0]] = writer.path
                 counted[name] += stat.frames
+                seen[name] += stat.frames
         except BaseException:
             for writer in writers.values():
                 writer.abort()

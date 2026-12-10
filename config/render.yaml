@@ -1,7 +1,8 @@
 # Output profiles (contract: vienna_daily/contracts/render.py, RenderProfile v2).
 # Every video is made in each profile. Codec fields accept only what the code can produce and
 # check (H.264 High / yuv420p / AAC / MP4 + faststart); see docs/EXTENDING.md.
-config_version: 2   # see vienna_daily/core/config_schema.py (v1 -> v2: fps fraction, safe zone)
+config_version: 3   # see vienna_daily/core/config_schema.py (v1 -> v2: fps fraction, safe zone;
+                    # v2 -> v3: the sound of every video)
 
 profiles:
   long_16x9:          # YouTube, about 3 minutes
@@ -37,3 +38,8 @@ profiles:
 video:                # the chain (render/chain.py)
   shots_per_section: 6  # hard cuts inside a section
   fade_seconds: 0.5     # between sections: a dip to black (half out, half in)
+
+audio:                # the sound of every video (render/audio.py, Stage 7d)
+  target_lufs: -14.0  # EBU R128 integrated loudness (YouTube's own target)
+  true_peak_db: -1.5  # the true peak stays below this
+  loudness_range: 11.0  # LU; wider dynamics are compressed by loudnorm

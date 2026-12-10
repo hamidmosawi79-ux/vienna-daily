@@ -28,6 +28,10 @@ VERSION_KEY = "config_version"
 DEFAULT_STALL_MINUTES = 10  # ingest proxy.stall_minutes: the default, also for v1 files
 DEFAULT_MAX_FPS = 30  # ingest proxy.max_fps: the default, also for v1/v2 files
 DEFAULT_HWACCEL = "auto"  # ingest proxy.hwaccel: the default, also for v1/v2 files
+# render audio: the lead's loudness decisions (Stage 7d), also for v1/v2 files
+DEFAULT_TARGET_LUFS = -14.0  # EBU R128 integrated loudness (YouTube's target)
+DEFAULT_TRUE_PEAK_DB = -1.5  # the true peak stays below this
+DEFAULT_LOUDNESS_RANGE = 11.0
 log = logging.getLogger("vienna_daily.core.config_schema")
 
 Migration = Callable[[dict[str, Any]], dict[str, Any]]
@@ -176,6 +180,20 @@ def _render_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, "profiles": upgraded}
 
 
+def _render_2_to_3(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 3 (Stage 7d): the sound of every video (`audio`: the EBU R128 target, the
+    true peak and the loudness range); version-2 files get the lead's defaults."""
+    audio = data.get("audio")
+    if audio is not None and not isinstance(audio, Mapping):
+        return data  # the parser reports the problem
+    defaults = {
+        "target_lufs": DEFAULT_TARGET_LUFS,
+        "true_peak_db": DEFAULT_TRUE_PEAK_DB,
+        "loudness_range": DEFAULT_LOUDNESS_RANGE,
+    }
+    return {**data, "audio": {**defaults, **(audio or {})}}
+
+
 def _content_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
     """Version 2: the Gemini API version is a setting (`api_version`), no longer hard-coded.
     Version 1 always used v1beta."""
@@ -237,7 +255,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "topics": Schema("topics.yaml", 1, {0: _unchanged}),
     "brand": Schema("brand.yaml", 1, {0: _unchanged}),
     "plugins": Schema("plugins.yaml", 1, {0: _unchanged}),
-    "render": Schema("render.yaml", 2, {0: _unchanged, 1: _render_1_to_2}),
+    "render": Schema("render.yaml", 3, {0: _unchanged, 1: _render_1_to_2, 2: _render_2_to_3}),
     "flags": Schema("flags.yaml", 1, {0: _unchanged}),
     "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
     "privacy": Schema("privacy.yaml", 3, {0: _unchanged, 1: _privacy_1_to_2, 2: _privacy_2_to_3}),
