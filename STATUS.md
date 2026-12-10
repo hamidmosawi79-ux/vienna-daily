@@ -404,6 +404,13 @@ their own git worktree and log the commit SHA.
   flagging an untracked local config file; that file was not opened or modified. Actual `vienna.bat` inventory and
   menu exit (`0`) smoke-tested. A later status check found local files staged unexpectedly;
   staging was removed without changing their working-tree contents. Cause is unverified.
+- Added `engineering-backend-architect.md` and `testing-api-tester.md` from the downloaded
+  agency-agents collection to `.github/agents/`. The requested `qa-tester.md` and
+  `secrets.baseline` were not present in the source collection.
+- Added four project-relevant agents to `.github/agents/`: minimal-change engineering,
+  privacy engineering (street-footage faces/plates), code review, and research synthesis
+  (grounded Daily Facts). Skipped editing/marketing and browser/API-specialist agents that
+  do not fit the current FFmpeg/Python pipeline.
 
 ## Next
 - Stage 7 final-render implementation is locally validated (2026-12-09): the Persian menu
