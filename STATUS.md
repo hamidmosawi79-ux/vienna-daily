@@ -371,8 +371,32 @@ their own git worktree and log the commit SHA.
   config/render.yaml. Tested end to end on synthetic frames (libx264 in CI; h264_qsv checked
   locally). HDR sources are refused.
 
+- Stage 7d (2026-12-09): the sound and the text of every video.
+  `render/audio.py`: per shot the source's own audio from the same start and length (silence
+  for a clip without one stream), at the profile's rate and channels, joined in the profile's
+  order, dipped to silence at the section borders, measured in its own loudnorm pass and
+  normalised to `audio.target_lufs` (EBU R128, true peak below `audio.true_peak_db`), then
+  muxed into the picture by stream copy (AAC, faststart). `render/text.py`: the overlay laid
+  out for the profile's own size and safe zone (no text pixel outside it, tested for both
+  profiles) and blended on the frames of the profile's `text:` window. render.yaml v3
+  (`audio:`); the render prints the text window per profile and each output's loudness.
+  Tests: tests/test_render_audio.py, tests/test_render_text.py.
+- Stage 7 first cut (2026-12-09): `python -m vienna_daily.render --plan PLAN [--dry-run]`
+  (render/cli.py, render/__main__.py). Every input is checked first (the APPROVED plan, the
+  APPROVED fact of its date, the unchanged sources and the proof's masks by the chain's own
+  rule: a missing proof, another grid or too few detected frames), then every profile is
+  rendered under the shared heavy-job lock and each video is copied to
+  data/output/video/daily_fact_<date>_<profile>.mp4 with its SHA-256 printed; segments stay
+  in data/work/render/<plan stem>. Sound and text included (7d); tests:
+  tests/test_render_cli.py.
+- Review fixes (2026-12-08, PR branch stage7d-render-cli): loudness measurement log level
+  (the first real render would have failed at the sound step); sound and mux under the
+  heavy-job lock; proof accepts exactly the detected frames the render needs; approve/reject
+  creates no content.db; a file vanishing during ingest scan is missing, not an error; a shot
+  without its 9:16 window is a ChainError. Not yet run: CI is the first run of these tests.
+
 ## Next
-- Stage 7d-7f: overlay, audio/QA/CLI/manifest, first render (v0.4.0). 7e: the output gate
+- Stage 7e-7f: the QA gate and the render manifest (v0.4.0). 7e: the output gate
   (edit/profiles.py check_file) reads x264's rate-control settings, which an h264_qsv file
   does not carry: QA must check QSV output another way (or render with libx264).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).

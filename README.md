@@ -66,6 +66,25 @@ Plans are in `data/store/shot_plans/` (never changed); contact sheets in
 `data/output/shot_plans/`. Approving refuses a plan that reuses shots of an approved plan
 within 30 days (before or after its date): make the draft again.
 
+## Render (Stage 7, first cut)
+
+```powershell
+.venv\Scripts\python.exe -m vienna_daily.render.proof --plan shot-plan-2026-12-07-02.json
+.venv\Scripts\python.exe -m vienna_daily.render --plan shot-plan-2026-12-07-02.json --dry-run
+.venv\Scripts\python.exe -m vienna_daily.render --plan shot-plan-2026-12-07-02.json
+```
+
+A render needs the APPROVED plan of a date, the APPROVED Daily Fact of that date, the footage
+unchanged since the plan was made, and the proof sheet of that plan; `--dry-run` checks all four
+and writes no video. The menu offers it too ("6 Later stages" -> Render, once this module exists):
+it asks for the plan file name, since it runs the command with no arguments. Each profile becomes
+`data/output/video/daily_fact_<date>_<profile>.mp4`, with the per-shot segments left in
+`data/work/render/<plan>/`. Each video carries the shots' own sound, dipped to silence where
+the picture dips to black and normalised to -14 LUFS (EBU R128, `audio:` in
+config/render.yaml), and the Daily Fact's English and Persian text inside the profile's own
+safe zone, for the window its `text:` gives (`render/text.py`). The QA gate and the render
+manifest follow in Stage 7e-7f, and nothing is published before Stage 8.
+
 ## Update the lock file
 
 After changing dependencies in `pyproject.toml`, reinstall without the lock and regenerate it.
