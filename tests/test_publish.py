@@ -16,7 +16,15 @@ from keyring.backend import KeyringBackend
 from keyring.errors import KeyringError
 from plugin_dummies.good import DummyPublisher
 
-from vienna_daily.contracts import PublishJob, PublishRecord
+from vienna_daily.contracts import (
+    PublishJob,
+    PublishPlan,
+    PublishRecord,
+    PublishResult,
+    ReviewDecision,
+    publish_key,
+    validate,
+)
 from vienna_daily.core import Config
 from vienna_daily.core.credentials import (
     KEYRING_SERVICE,
@@ -27,6 +35,7 @@ from vienna_daily.core.credentials import (
     secret_forms,
 )
 from vienna_daily.core.flags import Flags, load_flags
+from vienna_daily.core.run_manifest import file_ref
 from vienna_daily.edit.profiles import load_render_profiles
 from vienna_daily.plugins.registry import PluginError, Registry, parse_plugins
 from vienna_daily.publish import core
@@ -114,15 +123,71 @@ def clock() -> datetime:
 
 def run(tmp_path: Path, video: Path, **kwargs: Any) -> Any:
     config = kwargs.pop("config", None) or make_config(tmp_path)
+    selected_job = kwargs.pop("job", None) or job(video)
+    settings = kwargs.pop("settings", ON)
+    selected_registry = kwargs.pop("registry", None) or registry()
+    if is_real(config, settings):
+        resolved_video = Path(selected_job.video)
+        if not resolved_video.is_absolute():
+            resolved_video = config.project_root / resolved_video
+        if resolved_video.is_file():
+            write_approval(config, selected_job, resolved_video)
     return publish(
-        kwargs.pop("job", None) or job(video),
+        selected_job,
         config,
-        kwargs.pop("settings", ON),
-        kwargs.pop("registry", None) or registry(),
+        settings,
+        selected_registry,
         PROFILES,
         clock,
         **kwargs,
     )
+
+
+def write_approval(config: Config, publish_job: PublishJob, video: Path) -> None:
+    fact = config.project_root / "approved_fact.json"
+    fact.write_text('{"status":"approved"}', encoding="utf-8")
+    manifest = video.with_suffix(".json")
+    manifest.write_text('{"qa":"ok"}', encoding="utf-8")
+    caption = video.parent / f"caption_{publish_job.profile}.txt"
+    caption.write_text(
+        f"{publish_job.title}\n\n{publish_job.description}\n",
+        encoding="utf-8",
+    )
+    normalized_job = validate(
+        PublishJob,
+        {**publish_job.model_dump(), "video": str(video)},
+        "test publish job",
+    )
+    result = PublishResult(
+        key=publish_key(
+            file_ref("video", video).sha256 or "",
+            normalized_job.platform,
+            normalized_job.profile,
+        ),
+        video_sha256=file_ref("video", video).sha256 or "",
+        platform=normalized_job.platform,
+        profile=normalized_job.profile,
+        status="dry_run",
+    )
+    plan_path = video.parent / f"publish_plan_{normalized_job.profile}.json"
+    plan = PublishPlan(
+        created_at="2026-12-05T18:00:00+00:00",
+        job=normalized_job,
+        result=result,
+        fact=file_ref("fact", fact),
+        caption=file_ref("caption", caption),
+        video=file_ref("video", video),
+        render_manifest=file_ref("render_manifest", manifest),
+        successful_qa=("profile",),
+    )
+    plan_path.write_text(plan.model_dump_json(), encoding="utf-8")
+    decision = ReviewDecision(
+        plan=file_ref("publish_plan", plan_path),
+        decision="approved",
+        decided_at="2026-12-05T18:00:00+00:00",
+    )
+    decision_path = video.parent / f"review_decision_{normalized_job.profile}.json"
+    decision_path.write_text(decision.model_dump_json(), encoding="utf-8")
 
 
 def db_rows(tmp_path: Path) -> list[dict[str, Any]]:
@@ -177,6 +242,24 @@ def test_publishing_is_off_by_default() -> None:
     assert not is_real(make_config(Path(), dry_run=False), OFF)
     assert not is_real(make_config(Path(), dry_run=True), ON)
     assert is_real(make_config(Path(), dry_run=False), ON)
+
+
+def test_real_publish_needs_an_individual_stage8_approval(tmp_path: Path, video: Path) -> None:
+    config = make_config(tmp_path, dry_run=False)
+    with pytest.raises(PublishError, match="requires an approved Stage 8 plan"):
+        publish(job(video), config, ON, registry(), PROFILES, clock)
+    assert DummyPublisher.calls == []
+    assert not (config.store_dir / "publish.db").exists()
+
+
+def test_changed_render_manifest_invalidates_stage8_approval(tmp_path: Path, video: Path) -> None:
+    config = make_config(tmp_path, dry_run=False)
+    write_approval(config, job(video), video)
+    video.with_suffix(".json").write_text('{"qa":"changed"}', encoding="utf-8")
+    with pytest.raises(PublishError, match="no longer matches"):
+        publish(job(video), config, ON, registry(), PROFILES, clock)
+    assert DummyPublisher.calls == []
+    assert not (config.store_dir / "publish.db").exists()
 
 
 # ------------------------------------------------------------------------ duplicate guard

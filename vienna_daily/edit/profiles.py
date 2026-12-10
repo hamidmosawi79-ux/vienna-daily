@@ -234,7 +234,11 @@ def check_probe(
     return problems
 
 
-def check_file(path: Path, profile: RenderProfile) -> list[str]:
+def check_file(
+    path: Path,
+    profile: RenderProfile,
+    encoder: str | None = None,
+) -> list[str]:
     """What only the file itself shows: the MP4 brand, faststart and the x264 rate control."""
     problems: list[str] = []
     brand = major_brand(path)
@@ -245,15 +249,16 @@ def check_file(path: Path, profile: RenderProfile) -> list[str]:
         problems.append(f"not a complete MP4 (top-level boxes: {boxes})")
     elif boxes.index("moov") > boxes.index("mdat"):
         problems.append("moov is after mdat: not faststart")
-    settings = x264_settings(path)
-    want = {
-        "bitrate": rate_bits(profile.video_bitrate) // 1000,
-        "vbv_maxrate": rate_bits(profile.maxrate) // 1000,
-        "vbv_bufsize": rate_bits(profile.bufsize) // 1000,
-    }
-    for key, value in want.items():
-        if settings.get(key) != value:
-            problems.append(f"x264 {key} is {settings.get(key)}, the profile needs {value}")
+    if encoder != "h264_qsv":
+        settings = x264_settings(path)
+        want = {
+            "bitrate": rate_bits(profile.video_bitrate) // 1000,
+            "vbv_maxrate": rate_bits(profile.maxrate) // 1000,
+            "vbv_bufsize": rate_bits(profile.bufsize) // 1000,
+        }
+        for key, value in want.items():
+            if settings.get(key) != value:
+                problems.append(f"x264 {key} is {settings.get(key)}, the profile needs {value}")
     return problems
 
 
@@ -262,7 +267,10 @@ def verify_output(
     profile: RenderProfile,
     run: Runner = subprocess.run,
     check_duration: bool = True,
+    encoder: str | None = None,
 ) -> list[str]:
     """How the file at `path` differs from `profile` in the properties listed in the module
     docstring; empty when it matches them all."""
-    return check_probe(probe(path, run), profile, check_duration) + check_file(path, profile)
+    return check_probe(probe(path, run), profile, check_duration) + check_file(
+        path, profile, encoder
+    )
