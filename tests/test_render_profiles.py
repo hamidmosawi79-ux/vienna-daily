@@ -17,11 +17,13 @@ from typing import Any
 import pytest
 
 from vienna_daily.contracts import RenderProfile
+from vienna_daily.contracts.render import rate_bits
 from vienna_daily.core.media_tools import ToolError
 from vienna_daily.edit.profiles import (
     RenderProfileError,
     check_file,
     check_probe,
+    check_qsv_rate,
     encode_args,
     load_render_platforms,
     load_render_profiles,
@@ -210,6 +212,46 @@ def good_probe(profile: RenderProfile) -> dict[str, Any]:
         ],
         "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "50.000000"},
     }
+
+
+@pytest.mark.parametrize(
+    ("bit_rate", "problem"),
+    [
+        (None, "unknown"),
+        ("n/a", "unknown"),
+        ("0", "unknown"),
+        ("over", "above the profile's maxrate"),
+        ("limit", None),
+        ("low", None),  # simple pictures need less than the target: allowed
+    ],
+)
+def test_qsv_rate_control_is_checked_by_the_result(
+    bit_rate: str | None, problem: str | None
+) -> None:
+    maxrate = rate_bits(VERTICAL.maxrate)
+    value = {"over": str(int(maxrate * 1.06)), "limit": str(int(maxrate * 1.05)),
+             "low": "1000"}.get(bit_rate or "", bit_rate)  # fmt: skip
+    info = good_probe(VERTICAL)
+    if value is not None:
+        info["streams"][0]["bit_rate"] = value
+    problems = check_qsv_rate(info, VERTICAL)
+    if problem is None:
+        assert problems == []
+    else:
+        assert len(problems) == 1 and problem in problems[0]
+
+
+def test_verify_output_checks_the_qsv_rate_only_for_qsv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import vienna_daily.edit.profiles as profiles
+
+    info = good_probe(VERTICAL)  # no video bit_rate: the QSV check must report it
+    monkeypatch.setattr(profiles, "probe", lambda path, run: info)
+    monkeypatch.setattr(profiles, "check_file", lambda path, profile, encoder: [])
+    qsv = verify_output(tmp_path / "x.mp4", VERTICAL, check_duration=False, encoder="h264_qsv")
+    assert len(qsv) == 1 and "h264_qsv video bitrate is unknown" in qsv[0]
+    assert verify_output(tmp_path / "x.mp4", VERTICAL, check_duration=False) == []
 
 
 def test_a_matching_probe_has_no_problems() -> None:

@@ -59,6 +59,7 @@ from vienna_daily.scenes.analysis import AnalysisError, Tools
 AUDIO_SYNC_SECONDS = 0.1  # audio vs picture length: one frame plus AAC framing, with margin
 LOUDNESS_TOLERANCE_LU = 1.5  # one-pass loudnorm lands within about 1 LU of its target
 LOUDNESS_MAX_PEAK = -1.0  # dBTP: the -1.5 ceiling plus AAC encoding overshoot
+CONFIG_FILES = ("render.yaml", "brand.yaml", "scenes.yaml", "privacy.yaml")
 
 
 class FinalRenderError(Exception):
@@ -66,13 +67,35 @@ class FinalRenderError(Exception):
 
 
 def config_sha256(project_root: Path) -> str:
-    """SHA-256 of the Stage 7 render inputs, ordered by file name."""
+    """SHA-256 of the Stage 7 render inputs, in this fixed order. Every file must exist: a
+    hash that silently skipped one would not describe the configuration actually used."""
     digest = hashlib.sha256()
-    for name in ("render.yaml", "brand.yaml", "scenes.yaml", "privacy.yaml"):
+    for name in CONFIG_FILES:
         path = project_root / "config" / name
-        if path.is_file():
-            digest.update(name.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise FinalRenderError(f"cannot hash render config {path}: {exc}") from exc
+        digest.update(name.encode("utf-8") + b"\0" + data + b"\0")
     return digest.hexdigest()
+
+
+def set_aside(clip_dirs: set[Path], stamp: str) -> list[Path]:
+    """Move each clip folder of a failed run to `<name>.failed-<stamp>` beside it, so the
+    files stay for inspection and a re-render can create the clip folder again. Returns the
+    new paths; a folder that cannot be moved is reported and left where it is."""
+    moved = []
+    for clip_dir in sorted(clip_dirs):
+        target = clip_dir.with_name(f"{clip_dir.name}.failed-{stamp}")
+        try:
+            clip_dir.rename(target)
+        except OSError as exc:
+            print(f"error: cannot set aside {clip_dir}: {exc}; delete it before a re-render",
+                  file=sys.stderr)  # fmt: skip
+            continue
+        moved.append(target)
+        print(f"failed output kept in {target}; a re-render can now run", file=sys.stderr)
+    return moved
 
 
 def qa_output(
@@ -370,6 +393,7 @@ def _final_render(
     try:
         with recorder:
             video_settings = load_video_settings()
+            config_hash = config_sha256(project_root)  # before rendering: fail early
             chain = render_videos(
                 plan,
                 profiles,
@@ -389,54 +413,20 @@ def _final_render(
                 output_dir=paths.output_dir,
                 platforms=(platform,) if platform else None,
             )
-            for _platform, platform_profiles in chain.platform_videos.items():
-                for profile_name, video in platform_profiles.items():
-                    profile = profiles[profile_name]
-                    pick = plan.profiles[profile_name]
-                    shot_by_id = {shot.id: shot for shot in plan.shots}
-                    shots = tuple(shot_by_id[shot_id] for shot_id in pick.shots)
-                    temp = video.with_name(video.stem + ".audio.tmp.mp4")
-                    if temp.exists():
-                        temp.unlink()
-                    mux_audio(tools, video, shots, temp)
-                    temp.replace(video)
-
-                    profile_video = chain.videos[profile_name]
-                    qa = qa_output(
-                        tools,
-                        video,
-                        profile,
-                        profile_video.encoder,
-                        # a section fade is black for a few frames only, never this long
-                        max_black_seconds=max(0.1, video_settings.fade_seconds),
-                        expect_sound=any(shot.audio_lufs is not None for shot in shots),
-                    )
-                    manifest_path = video.with_suffix(".json")
-                    used_shots = tuple(
-                        RenderedShot(id=shot.id, clip=shot.clip, start=shot.start, end=shot.end)
-                        for shot in shots
-                    )
-                    output = file_ref("video", video)
-                    write_render_manifest(
-                        manifest_path,
-                        date=plan.date,
-                        code=code_version(project_root),
-                        config_sha256=config_sha256(project_root),
-                        tools=tools,
-                        profile=profile,
-                        encoder=profile_video.encoder,
-                        plan_ref=plan_ref_value,
-                        fact_ref=fact.file,
-                        sources=tuple(source_refs.values()),
-                        shots=used_shots,
-                        stats=chain.shots,
-                        output=output,
-                        qa=qa,
-                    )
-                    recorder.add_output(output)
-                    failed = [check.name for check in qa if not check.ok]
-                    if failed:
-                        raise FinalRenderError(f"QA failed for {video}: {', '.join(failed)}")
+            try:
+                _finish_outputs(
+                    project_root, tools, profiles, plan, chain, video_settings, config_hash,
+                    plan_ref_value, fact, source_refs, recorder,
+                )  # fmt: skip
+            except Exception:
+                # a silent or failed MP4 must not stay where review looks, nor block a re-run
+                clip_dirs = {
+                    video.parent
+                    for platform_profiles in chain.platform_videos.values()
+                    for video in platform_profiles.values()
+                }
+                set_aside(clip_dirs, datetime.now().strftime("%Y%m%d-%H%M%S"))
+                raise
             for platform, platform_profiles in chain.platform_videos.items():
                 for profile_name, video in platform_profiles.items():
                     print(f"{platform}/{profile_name}: {video}")
@@ -447,3 +437,66 @@ def _final_render(
     except (OSError, AnalysisError) as exc:
         raise FinalRenderError(str(exc)) from exc
     return 0
+
+
+def _finish_outputs(
+    project_root: Path,
+    tools: Tools,
+    profiles: Any,
+    plan: Any,
+    chain: Any,
+    video_settings: Any,
+    config_hash: str,
+    plan_ref_value: Any,
+    fact: Any,
+    source_refs: dict[str, Any],
+    recorder: RunRecorder,
+) -> None:
+    """Mux the normalised audio into every distributed video, run QA and write its manifest;
+    raise FinalRenderError on the first failed QA (its manifest is written first)."""
+    shot_by_id = {shot.id: shot for shot in plan.shots}
+    for platform_profiles in chain.platform_videos.values():
+        for profile_name, video in platform_profiles.items():
+            profile = profiles[profile_name]
+            shots = tuple(shot_by_id[shot_id] for shot_id in plan.profiles[profile_name].shots)
+            temp = video.with_name(video.stem + ".audio.tmp.mp4")
+            if temp.exists():
+                temp.unlink()
+            mux_audio(tools, video, shots, temp)
+            temp.replace(video)
+
+            profile_video = chain.videos[profile_name]
+            qa = qa_output(
+                tools,
+                video,
+                profile,
+                profile_video.encoder,
+                # a section fade is black for a few frames only, never this long
+                max_black_seconds=max(0.1, video_settings.fade_seconds),
+                expect_sound=any(shot.audio_lufs is not None for shot in shots),
+            )
+            used_shots = tuple(
+                RenderedShot(id=shot.id, clip=shot.clip, start=shot.start, end=shot.end)
+                for shot in shots
+            )
+            output = file_ref("video", video)
+            write_render_manifest(
+                video.with_suffix(".json"),
+                date=plan.date,
+                code=code_version(project_root),
+                config_sha256=config_hash,
+                tools=tools,
+                profile=profile,
+                encoder=profile_video.encoder,
+                plan_ref=plan_ref_value,
+                fact_ref=fact.file,
+                sources=tuple(source_refs.values()),
+                shots=used_shots,
+                stats=chain.shots,
+                output=output,
+                qa=qa,
+            )
+            recorder.add_output(output)
+            failed = [check.name for check in qa if not check.ok]
+            if failed:
+                raise FinalRenderError(f"QA failed for {video}: {', '.join(failed)}")

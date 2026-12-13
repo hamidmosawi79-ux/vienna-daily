@@ -433,9 +433,17 @@ their own git worktree and log the commit SHA.
   - found while testing: a profile whose shots are all silent could not be muxed (loudnorm
     turns digital silence into NaN, AAC refuses it); loudnorm now runs only when a shot has
     sound.
-  - Open (should-fix, from the same review): a failed mux/QA leaves a silent MP4 and blocks a
-    re-render with no clean-up hint; `config_sha256` skips missing files; QSV rate checks.
-  - Lead to decide: loudness target is -16 LUFS in code; the Stage 7 note said -14 LUFS.
+  - Should-fix items from the same review, fixed (2026-12-13):
+    - a failed mux/QA moves each platform clip folder of that run to
+      `<clip>.failed-<time>` (files kept for inspection, review never sees them) and prints
+      where; a re-render can then run. A folder that cannot be moved is named with
+      "delete it before a re-render".
+    - `config_sha256` refuses a missing render/brand/scenes/privacy config and is computed
+      once, before rendering (was: silently skipped, computed after the render).
+    - h264_qsv writes no rate settings, so QA now checks its result: the video's average
+      bitrate must be known and at most the profile's maxrate + 5 %.
+  - Lead decision (2026-12-13): loudness target stays -16 LUFS (the Stage 7 note's -14 is
+    superseded).
 
 ## Next
 - Stage 7 final-render implementation is locally validated (2026-12-09): the Persian menu
