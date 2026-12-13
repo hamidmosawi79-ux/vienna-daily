@@ -423,14 +423,20 @@ their own git worktree and log the commit SHA.
   and calls no platform API; real publish remains gated on a matching approved decision and
   current content hashes. Local validation after the five-section menu and privacy-review gate:
   1,726 passed, 2 skipped, 2 deselected; 96.33% coverage; Ruff, Ruff format check, and mypy
-  pass. GitHub CI remains pending; no real render or upload was run.
+  pass. GitHub CI for commit `d088e49` passed; no real render or upload was run.
 - First real render is blocked on human-approved inputs. The available approved plan is
   `shot-plan-2026-12-07-03.json`. After the user rotated the Gemini key and authorized the
   request, a matching `2026-12-07` Fact draft was saved on 2026-12-09
   (`data/store/content/2026-12-07_daily_fact.json`; Gemini verification: SUPPORTED; official
-  source available). The user approved the text in chat, but the CLI `--approve` attempt ended
-  with EOF at its interactive `y/N` confirmation; database approval status has not been
-  verified. Continue only after confirming/recording approval through the interactive CLI.
-  Then the privacy proof sheets must also be reviewed before rendering. No final video has
-  been rendered. GitHub CI has not been rerun for the uncommitted changes.
+  source available). The database still records this Fact as `draft`; chat approval does not
+  satisfy the render gate. Its "up to 180 km" wording also needs a human source review against
+  the City's official pages (the first main is 120 km; the second is over 180 km).
+  For `2026-12-11`, a Gemini Fact draft was created after explicit authorization, but its
+  claim that waiters refill the free water glass is not supported by the linked UNESCO page;
+  verification has `official_source: false`. Do not approve it without correction and
+  re-verification. No `2026-12-11` shot plan was created: detached-worktree config validation
+  stopped after an incorrect helper import, and the temporary worktree was removed clean.
+  The stale proof-job lock (PID 19720) was cleared with the non-force stale-lock command after
+  confirming the process was absent. The `2026-12-07-03` proof is stale (68 sheets, no masks)
+  and needs regeneration and human inspection. No final video or upload has been made.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
