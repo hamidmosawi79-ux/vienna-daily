@@ -49,11 +49,21 @@ def test_set_aside_keeps_the_failed_files_and_frees_the_clip_folder(
 
 
 class _Recorder:
+    last: _Recorder | None = None
+
     def __init__(self, *args: object, **kwargs: object) -> None:
-        pass
+        self.outputs: list[object] = []
+        self.details: dict[str, object] = {}
+        _Recorder.last = self
 
     def add_input(self, ref: object) -> None:
         pass
+
+    def add_output(self, ref: object) -> None:
+        self.outputs.append(ref)
+
+    def detail(self, name: str, value: object) -> None:
+        self.details[name] = value
 
     def __enter__(self) -> _Recorder:
         return self
@@ -62,9 +72,8 @@ class _Recorder:
         return None
 
 
-def test_a_failed_mux_or_qa_sets_the_outputs_aside(
-    tmp_path: Path, monkeypatch: MonkeyPatch
-) -> None:
+def run_finish(tmp_path: Path, monkeypatch: MonkeyPatch, finish: object) -> tuple[Path, Path]:
+    """_final_render with stubs around `finish` (the stand-in for _finish_outputs)."""
     from types import SimpleNamespace
 
     write_configs(tmp_path)
@@ -73,25 +82,47 @@ def test_a_failed_mux_or_qa_sets_the_outputs_aside(
     video = clip / "long_16x9.mp4"
     video.write_bytes(b"silent")
     chain = SimpleNamespace(platform_videos={"youtube": {"long_16x9": video}})
-
-    def fail(*args: object) -> None:
-        raise cli.FinalRenderError("QA failed")
-
     monkeypatch.setattr(cli, "RunRecorder", _Recorder)
     monkeypatch.setattr(cli, "load_video_settings", lambda: None)
     monkeypatch.setattr(cli, "stream", lambda tools: None)
     monkeypatch.setattr(MaskStore, "for_plan", lambda *args: None)
     monkeypatch.setattr(cli, "render_videos", lambda *args, **kwargs: chain)
-    monkeypatch.setattr(cli, "_finish_outputs", fail)
+    monkeypatch.setattr(cli, "_finish_outputs", finish)
     item = SimpleNamespace(plan=None, path=tmp_path / "plan.json", sha256="0" * 64)
     paths = SimpleNamespace(work_dir=tmp_path / "work", output_dir=tmp_path / "out")
     fact = SimpleNamespace(file=None, spec=None)
-    with pytest.raises(cli.FinalRenderError, match="QA failed"):
-        cli._final_render(tmp_path, paths, None, None, {}, item, None, fact, {}, None)  # type: ignore[arg-type]  # stubs stand in for the real objects
+    cli._final_render(tmp_path, paths, None, None, {}, item, None, fact, {}, None)  # type: ignore[arg-type]  # stubs stand in for the real objects
+    return clip, video
+
+
+@pytest.mark.parametrize(
+    "error", [cli.FinalRenderError("QA failed"), KeyboardInterrupt()], ids=["qa", "ctrl-c"]
+)
+def test_a_failed_or_stopped_finish_sets_the_outputs_aside(
+    tmp_path: Path, monkeypatch: MonkeyPatch, error: BaseException
+) -> None:
+    def fail(*args: object) -> None:
+        raise error
+
+    with pytest.raises(type(error)):
+        run_finish(tmp_path, monkeypatch, fail)
+    clip = tmp_path / "out" / "youtube" / "daily_fact_2026-12-07"
     assert not clip.exists()
     (kept,) = (tmp_path / "out" / "youtube").iterdir()
     assert kept.name.startswith("daily_fact_2026-12-07.failed-")
     assert (kept / "long_16x9.mp4").read_bytes() == b"silent"
+    recorder = _Recorder.last
+    assert recorder is not None
+    assert recorder.outputs == []  # the run record never names the moved (now empty) path
+    assert recorder.details == {"set_aside": [str(kept)]}
+
+
+def test_a_finished_run_records_its_outputs(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    clip, _video = run_finish(tmp_path, monkeypatch, lambda *args: ["ref-a", "ref-b"])
+    assert clip.is_dir()
+    recorder = _Recorder.last
+    assert recorder is not None
+    assert recorder.outputs == ["ref-a", "ref-b"] and recorder.details == {}
 
 
 def test_a_missing_config_file_stops_before_rendering(

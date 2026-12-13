@@ -442,6 +442,12 @@ their own git worktree and log the commit SHA.
       once, before rendering (was: silently skipped, computed after the render).
     - h264_qsv writes no rate settings, so QA now checks its result: the video's average
       bitrate must be known and at most the profile's maxrate + 5 %.
+  - Second review (code-reviewer agent, 6b24dff..4e50e6d): no blockers. Fixed: the run
+    record lists outputs only when every QA passed (a failed run records the set-aside
+    folders under details.set_aside); Ctrl+C during mux/QA also sets the folders aside; the
+    set-aside name carries microseconds. Open nits: the black-frame gate (98 % of pixels
+    darker than 10 % for >= fade length) is not yet tried on real night/tunnel footage; a
+    shot with measured loudness whose track is digital silence would still fail the mux.
   - Lead decision (2026-12-13): loudness target stays -16 LUFS (the Stage 7 note's -14 is
     superseded).
 

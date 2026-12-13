@@ -414,19 +414,23 @@ def _final_render(
                 platforms=(platform,) if platform else None,
             )
             try:
-                _finish_outputs(
+                outputs = _finish_outputs(
                     project_root, tools, profiles, plan, chain, video_settings, config_hash,
-                    plan_ref_value, fact, source_refs, recorder,
+                    plan_ref_value, fact, source_refs,
                 )  # fmt: skip
-            except Exception:
-                # a silent or failed MP4 must not stay where review looks, nor block a re-run
+            except BaseException:  # Ctrl+C too: a half-muxed folder must not stay either
+                # a silent or failed MP4 must not stay where review looks, nor block a re-run;
+                # the run record names where the files went, never the old (now empty) paths
                 clip_dirs = {
                     video.parent
                     for platform_profiles in chain.platform_videos.values()
                     for video in platform_profiles.values()
                 }
-                set_aside(clip_dirs, datetime.now().strftime("%Y%m%d-%H%M%S"))
+                moved = set_aside(clip_dirs, datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
+                recorder.detail("set_aside", [str(path) for path in moved])
                 raise
+            for output in outputs:  # only a run whose every output passed QA records them
+                recorder.add_output(output)
             for platform, platform_profiles in chain.platform_videos.items():
                 for profile_name, video in platform_profiles.items():
                     print(f"{platform}/{profile_name}: {video}")
@@ -450,10 +454,11 @@ def _finish_outputs(
     plan_ref_value: Any,
     fact: Any,
     source_refs: dict[str, Any],
-    recorder: RunRecorder,
-) -> None:
+) -> list[Any]:
     """Mux the normalised audio into every distributed video, run QA and write its manifest;
-    raise FinalRenderError on the first failed QA (its manifest is written first)."""
+    raise FinalRenderError on the first failed QA (its manifest is written first). Returns
+    the finished videos' file references."""
+    outputs = []
     shot_by_id = {shot.id: shot for shot in plan.shots}
     for platform_profiles in chain.platform_videos.values():
         for profile_name, video in platform_profiles.items():
@@ -496,7 +501,8 @@ def _finish_outputs(
                 output=output,
                 qa=qa,
             )
-            recorder.add_output(output)
             failed = [check.name for check in qa if not check.ok]
             if failed:
                 raise FinalRenderError(f"QA failed for {video}: {', '.join(failed)}")
+            outputs.append(output)
+    return outputs
