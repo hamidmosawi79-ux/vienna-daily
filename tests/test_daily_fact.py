@@ -1527,7 +1527,7 @@ def test_cli_own_wording_needs_an_official_source_on_screen(
     )
     argv = ["--date", "2026-12-02", "--english", OWN_ENGLISH, "--persian", PERSIAN_RING]
     assert main(argv) == 1
-    _unchanged(path, before, capsys, "no official source to show")
+    _unchanged(path, before, capsys, "reached no official page")
 
 
 def test_cli_own_wording_runs_the_text_rules_before_any_api_call(
@@ -1569,6 +1569,63 @@ def test_cli_own_wording_needs_a_draft(
     assert main(argv) == 1
     assert "make one with --date first" in capsys.readouterr().err
     assert cli.calls == []
+    db_path = tmp_path / "data" / "store" / "content.db"
+    assert db_path.is_file() == (state == "rejected")  # never created just to refuse
+
+
+@pytest.mark.parametrize("status", ["approved", "published"])
+def test_cli_own_wording_never_touches_a_protected_fact(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    path = _draft_in_cli_store(tmp_path)
+    db_path = tmp_path / "data" / "store" / "content.db"
+    force_status(db_path, "2026-12-02", status)
+    before_file, before_db = path.read_bytes(), _store_state(db_path)
+    argv = ["--date", "2026-12-02", "--english", OWN_ENGLISH, "--persian", PERSIAN_RING]
+    assert main(argv) == 1
+    assert "protected" in capsys.readouterr().err
+    assert cli.calls == []  # refused before any API call
+    assert path.read_bytes() == before_file
+    assert _store_state(db_path) == before_db
+
+
+def test_cli_own_wording_unresolved_official_source_is_not_enough(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _draft_in_cli_store(tmp_path)
+    before = path.read_bytes()
+    # titled "wien.gv.at", but its redirect never resolved: no official page was reached
+    cli.research.append(
+        response(SUPPORTED_ANSWER, [("wien.gv.at", REDIRECT + "unresolved")], tokens=(40, 8))
+    )
+    argv = ["--date", "2026-12-02", "--english", OWN_ENGLISH, "--persian", PERSIAN_RING]
+    assert main(argv) == 1
+    _unchanged(path, before, capsys, "reached no official page")
+
+
+@pytest.mark.parametrize(
+    ("english", "error"),
+    [
+        ("The Ringstrasse is about 5.3 kilometres long.", "too similar"),  # 2026-12-01's text
+        ("The Ringstrasse " + "really " * 40 + "is about 5.3 kilometres long.", "chars (max"),
+    ],
+    ids=["repeat", "layout"],
+)
+def test_cli_own_wording_repeat_and_layout_gates(
+    cli: FakeGenerate,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    english: str,
+    error: str,
+) -> None:
+    path = _draft_in_cli_store(tmp_path)
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
+        db.add(stored_fact("2026-12-01", "t", ENGLISH, PERSIAN_RING))
+    before = path.read_bytes()
+    argv = ["--date", "2026-12-02", "--english", english, "--persian", PERSIAN_RING]
+    assert main(argv) == 1
+    _unchanged(path, before, capsys, error)
+    assert cli.calls == []  # both gates run before the verification call
 
 
 def test_own_wording_refuses_a_file_that_differs_from_the_database(

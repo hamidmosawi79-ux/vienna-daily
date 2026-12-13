@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from vienna_daily.content.gemini import (
@@ -688,13 +689,16 @@ def own_wording(
 ) -> FactFile:
     """The date's draft with the lead's own wording, through every content gate again.
 
-    The wording replaces the English and Persian of the existing draft (its topic, research
-    answer and research sources stay, for the audit trail). `recheck` (DailyFactMaker.recheck)
-    runs the text and number rules, the repeat check, the layout fit and a fresh grounded
-    verification, which alone picks the on-screen source; that source must be official
-    (a person's wording is shown only beside an official source). The result is still a
-    draft: approving it is a separate human review. GateError if a gate fails; nothing is
-    saved here.
+    The wording replaces the English and Persian of the existing draft; its topic, research
+    answer and research sources stay. The draft's earlier wording is not kept (drafts are
+    replaced, as with a new --date run; only rejected facts go to facts_history).
+    `recheck` (DailyFactMaker.recheck) runs the text and number rules, the repeat check, the
+    layout fit and a fresh grounded verification, which alone picks the on-screen source;
+    that source must be an official page the verification actually reached (a person's
+    wording is shown only beside an official source). The Persian is checked for its
+    numbers only: its meaning is for the human review. The result is still a draft:
+    approving it is a separate human review. GateError if a gate fails; nothing is saved
+    here.
     """
     stored = store.get(day)
     path = fact_path(content_dir, day)
@@ -720,9 +724,16 @@ def own_wording(
         f"own wording for {day}",
     )
     checked = recheck(edited)  # GateError: nothing changed
-    if not is_official_domain(checked.screen_source, official_domains):
+    # Only a page actually reached counts: an unresolved source's "domain" is just its title.
+    reached = {
+        (urlparse(source.url).hostname or "").removeprefix("www.")
+        for source in checked.verification.sources
+        if source.resolved
+    }
+    official = {host for host in reached if host and is_official_domain(host, official_domains)}
+    if checked.screen_source not in official:
         raise GateError(
-            f"The verification of the own wording for {day} found no official source to show "
+            f"The verification of the own wording for {day} reached no official page to show "
             f"(on-screen source would be {checked.screen_source}); nothing changed"
         )
     return checked
@@ -1037,6 +1048,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     source.recheck,
                 )
                 return 0
+        if args.english is not None and not db_path.is_file():  # never create it to refuse
+            raise StoreError(
+                f"Own wording replaces the text of the draft for {args.date.isoformat()}; "
+                f"there is none (no {db_path.name} yet; make one with --date first)"
+            )
         try:
             recorder = RunRecorder(
                 "daily_fact",
