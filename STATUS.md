@@ -478,4 +478,14 @@ their own git worktree and log the commit SHA.
   The stale proof-job lock (PID 19720) was cleared with the non-force stale-lock command after
   confirming the process was absent. The `2026-12-07-03` proof is stale (68 sheets, no masks)
   and needs regeneration and human inspection. No final video or upload has been made.
+- 2026-12-13: the regenerated `2026-12-07` Fact was checked by the fact-checker agent against
+  wien.gv.at: facts right, wording too strong (exact "65 million" for the official "rund 65
+  Millionen", "energy" for electricity, "only gravity" beyond the trip to the city, wien.info
+  on screen). Gemini rewrote the text twice with such errors, so the lead's own wording is now
+  possible: `daily_fact --date D --english TEXT --persian TEXT` replaces the text of the date's
+  existing draft (topic, research answer and research sources stay), runs every content gate
+  and one fresh verification, needs an official on-screen source, records
+  `models.writing = "human"`, and stays a draft until the lead approves it. A review prompt
+  without a terminal (closed input) now means "no change" instead of a traceback.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
+- Later (optional): a menu entry for the own-wording option (the command line works now).

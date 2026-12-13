@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from vienna_daily.content.gemini import (
@@ -194,8 +195,13 @@ class DailyFact:
 
 def is_official(source: Source, official_domains: Sequence[str]) -> bool:
     """True if the source's domain is an official domain or a subdomain of one."""
-    host = source.domain.lower()
-    return any(host == domain or host.endswith("." + domain) for domain in official_domains)
+    return is_official_domain(source.domain, official_domains)
+
+
+def is_official_domain(domain: str, official_domains: Sequence[str]) -> bool:
+    """True if `domain` is an official domain or a subdomain of one."""
+    host = domain.lower()
+    return any(host == known or host.endswith("." + known) for known in official_domains)
 
 
 def source_domain(
@@ -669,6 +675,70 @@ def save_fact_file(fact_file: FactFile, content_dir: Path, store: FactStore) -> 
     return path
 
 
+HUMAN_WRITER = "human"  # models["writing"] of a draft whose wording a person gave
+
+
+def own_wording(
+    day: str,
+    english: str,
+    persian: str,
+    store: FactStore,
+    content_dir: Path,
+    recheck: Callable[[FactFile], FactFile],
+    official_domains: Sequence[str],
+) -> FactFile:
+    """The date's draft with the lead's own wording, through every content gate again.
+
+    The wording replaces the English and Persian of the existing draft; its topic, research
+    answer and research sources stay. The draft's earlier wording is not kept (drafts are
+    replaced, as with a new --date run; only rejected facts go to facts_history).
+    `recheck` (DailyFactMaker.recheck) runs the text and number rules, the repeat check, the
+    layout fit and a fresh grounded verification, which alone picks the on-screen source;
+    that source must be an official page the verification actually reached (a person's
+    wording is shown only beside an official source). The Persian is checked for its
+    numbers only: its meaning is for the human review. The result is still a draft:
+    approving it is a separate human review. GateError if a gate fails; nothing is saved
+    here.
+    """
+    stored = store.get(day)
+    path = fact_path(content_dir, day)
+    if stored is None or stored.status != STATUS_DRAFT or not path.is_file():
+        raise StoreError(
+            f"Own wording replaces the text of the draft for {day}; there is none "
+            "(make one with --date first)"
+        )
+    fact_file = read_fact_file(path)
+    record = fact_file.model_dump(mode="json")
+    if fact_file.status != STATUS_DRAFT or {k: record[k] for k in ROW_CONTENT_FIELDS} != (
+        stored.model_dump(mode="json", include=set(ROW_CONTENT_FIELDS))
+    ):
+        raise StoreError(f"content.db and {path.name} differ for {day}; nothing changed")
+    edited = validate(
+        FactFile,
+        {
+            **record,
+            "english": _clean(english),
+            "persian": _clean(persian),
+            "models": {**fact_file.models, "writing": HUMAN_WRITER},
+        },
+        f"own wording for {day}",
+    )
+    checked = recheck(edited)  # GateError: nothing changed
+    # Only a page actually reached counts: an unresolved source's "domain" is just its title.
+    reached = {
+        (urlparse(source.url).hostname or "").removeprefix("www.")
+        for source in checked.verification.sources
+        if source.resolved
+    }
+    official = {host for host in reached if host and is_official_domain(host, official_domains)}
+    if checked.screen_source not in official:
+        raise GateError(
+            f"The verification of the own wording for {day} reached no official page to show "
+            f"(on-screen source would be {checked.screen_source}); nothing changed"
+        )
+    return checked
+
+
 def overlay_text(fact: DailyFact | FactFile) -> OverlayText:
     """The text an overlay template draws for `fact`: both languages, the title and the
     on-screen source line."""
@@ -841,7 +911,11 @@ def review(
         print("Content gates passed again (new verification above).")
     if invalid:
         print(f"NOTE: this fact was approved, but the approval is no longer valid: {invalid}")
-    reply = (ask or input)(f"{decision.capitalize()} the Daily Fact for {day}? [y/N]: ")
+    try:
+        reply = (ask or input)(f"{decision.capitalize()} the Daily Fact for {day}? [y/N]: ")
+    except EOFError:  # no terminal (input closed): never a yes
+        print("\nNo answer (input is closed); no change.")
+        return False
     if reply.strip().lower() not in ("y", "yes"):
         print("No change.")
         return False
@@ -910,6 +984,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="list the drafts waiting for review (changes no data)",
     )
+    parser.add_argument(
+        "--english",
+        help="with --date: your own English wording for that date's draft (replaces its text; "
+        "every content gate and a new verification run again; it stays a draft)",
+    )
+    parser.add_argument("--persian", help="with --date and --english: your own Persian wording")
     parser.add_argument("--preview", type=Path, help="video file for a PNG preview (read only)")
     parser.add_argument("--at", type=float, help="preview frame time in seconds")
     args = parser.parse_args(argv)
@@ -917,6 +997,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--preview and --at must be given together")
     if args.preview is not None and args.date is None:
         parser.error("--preview is only used with --date")
+    if (args.english is None) != (args.persian is None):
+        parser.error("--english and --persian must be given together")
+    if args.english is not None and args.date is None:
+        parser.error("--english and --persian are only used with --date")
 
     try:
         config = load_config()
@@ -964,6 +1048,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     source.recheck,
                 )
                 return 0
+        if args.english is not None and not db_path.is_file():  # never create it to refuse
+            raise StoreError(
+                f"Own wording replaces the text of the draft for {args.date.isoformat()}; "
+                f"there is none (no {db_path.name} yet; make one with --date first)"
+            )
         try:
             recorder = RunRecorder(
                 "daily_fact",
@@ -991,7 +1080,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
                     # Refuse before any API call (no tokens spent) if the date is protected.
                     store.check_replaceable(args.date.isoformat())
-                    fact = source.make(args.date)
+                    if args.english is None:
+                        fact = source.make(args.date)
+                    else:  # the lead's wording for the existing draft (one verify call)
+                        fact = own_wording(
+                            args.date.isoformat(),
+                            args.english,
+                            args.persian,
+                            store,
+                            content_dir,
+                            source.recheck,
+                            settings.official_domains,
+                        )
                     json_path = save_fact_file(fact, content_dir, store)
                 try:  # after closing the store: content.db is complete
                     run.add_output(file_ref("fact_json", json_path))

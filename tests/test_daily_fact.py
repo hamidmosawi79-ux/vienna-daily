@@ -40,6 +40,7 @@ from vienna_daily.content.daily_fact import (
     is_official,
     main,
     numbers,
+    own_wording,
     parse_verdict,
     pick_topic,
     ranking_pattern,
@@ -1471,3 +1472,201 @@ def test_approve_or_reject_never_creates_an_empty_database(
     assert "No Daily Fact store at" in capsys.readouterr().err
     assert main(["--reject", "2026-12-02"]) == 1
     assert not (tmp_path / "data" / "store" / "content.db").exists()
+
+
+# ------------------------------------------------------------------- own wording (--english)
+
+OWN_ENGLISH = "Vienna's Ringstrasse is about 5.3 kilometres long."
+
+
+def _draft_in_cli_store(tmp_path: Path) -> Path:
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
+        return save_fact(_fact(), tmp_path / "data" / "store" / "content", db)
+
+
+def test_cli_own_wording_replaces_the_draft_text_after_every_gate(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _draft_in_cli_store(tmp_path)
+    before = json.loads(path.read_text(encoding="utf-8"))
+    cli.research.append(_supported())  # the fresh verification: one call, nothing else
+
+    argv = ["--date", "2026-12-02", "--english", f"  {OWN_ENGLISH} ", "--persian", PERSIAN_RING]
+    assert main(argv) == 0
+
+    assert len(cli.calls) == 1
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert (data["english"], data["persian"], data["status"]) == (
+        OWN_ENGLISH,
+        PERSIAN_RING,
+        "draft",
+    )
+    assert data["models"]["writing"] == "human"
+    assert data["screen_source"] == "wienerlinien.at"  # chosen by the fresh verification only
+    assert data["verification"]["answer"] == SUPPORTED_ANSWER
+    assert (data["topic"], data["research_answer"]) == (before["topic"], before["research_answer"])
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
+        row = db.get("2026-12-02")
+        assert db.approved("2026-12-02", tmp_path / "data" / "store" / "content") is None
+    assert row is not None and (row.english, row.status) == (OWN_ENGLISH, "draft")
+    assert str(path.resolve()) in capsys.readouterr().out
+
+
+def _unchanged(path: Path, before: bytes, capsys: pytest.CaptureFixture[str], error: str) -> None:
+    assert path.read_bytes() == before
+    assert error in capsys.readouterr().err
+
+
+def test_cli_own_wording_needs_an_official_source_on_screen(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _draft_in_cli_store(tmp_path)
+    before = path.read_bytes()
+    cli.research.append(
+        response(SUPPORTED_ANSWER, [("tasteguide.at", REDIRECT + "t")], tokens=(40, 8))
+    )
+    argv = ["--date", "2026-12-02", "--english", OWN_ENGLISH, "--persian", PERSIAN_RING]
+    assert main(argv) == 1
+    _unchanged(path, before, capsys, "reached no official page")
+
+
+def test_cli_own_wording_runs_the_text_rules_before_any_api_call(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _draft_in_cli_store(tmp_path)
+    before = path.read_bytes()
+    argv = ["--date", "2026-12-02", "--english", "It is 7 km long.", "--persian", PERSIAN_RING]
+    assert main(argv) == 1
+    _unchanged(path, before, capsys, "Persian numbers differ from English")
+    assert cli.calls == []
+
+
+def test_cli_own_wording_is_refused_when_verification_is_not_supported(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _draft_in_cli_store(tmp_path)
+    before = path.read_bytes()
+    cli.research.append(_supported("UNCLEAR\nThe sources give other figures."))
+    argv = ["--date", "2026-12-02", "--english", OWN_ENGLISH, "--persian", PERSIAN_RING]
+    assert main(argv) == 1
+    _unchanged(path, before, capsys, "verification is not SUPPORTED")
+
+
+@pytest.mark.parametrize("state", ["none", "rejected"])
+def test_cli_own_wording_needs_a_draft(
+    cli: FakeGenerate,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    state: str,
+) -> None:
+    if state == "rejected":
+        _draft_in_cli_store(tmp_path)
+        monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+        assert main(["--reject", "2026-12-02"]) == 0
+        capsys.readouterr()
+    argv = ["--date", "2026-12-02", "--english", OWN_ENGLISH, "--persian", PERSIAN_RING]
+    assert main(argv) == 1
+    assert "make one with --date first" in capsys.readouterr().err
+    assert cli.calls == []
+    db_path = tmp_path / "data" / "store" / "content.db"
+    assert db_path.is_file() == (state == "rejected")  # never created just to refuse
+
+
+@pytest.mark.parametrize("status", ["approved", "published"])
+def test_cli_own_wording_never_touches_a_protected_fact(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str], status: str
+) -> None:
+    path = _draft_in_cli_store(tmp_path)
+    db_path = tmp_path / "data" / "store" / "content.db"
+    force_status(db_path, "2026-12-02", status)
+    before_file, before_db = path.read_bytes(), _store_state(db_path)
+    argv = ["--date", "2026-12-02", "--english", OWN_ENGLISH, "--persian", PERSIAN_RING]
+    assert main(argv) == 1
+    assert "protected" in capsys.readouterr().err
+    assert cli.calls == []  # refused before any API call
+    assert path.read_bytes() == before_file
+    assert _store_state(db_path) == before_db
+
+
+def test_cli_own_wording_unresolved_official_source_is_not_enough(
+    cli: FakeGenerate, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _draft_in_cli_store(tmp_path)
+    before = path.read_bytes()
+    # titled "wien.gv.at", but its redirect never resolved: no official page was reached
+    cli.research.append(
+        response(SUPPORTED_ANSWER, [("wien.gv.at", REDIRECT + "unresolved")], tokens=(40, 8))
+    )
+    argv = ["--date", "2026-12-02", "--english", OWN_ENGLISH, "--persian", PERSIAN_RING]
+    assert main(argv) == 1
+    _unchanged(path, before, capsys, "reached no official page")
+
+
+@pytest.mark.parametrize(
+    ("english", "error"),
+    [
+        ("The Ringstrasse is about 5.3 kilometres long.", "too similar"),  # 2026-12-01's text
+        ("The Ringstrasse " + "really " * 40 + "is about 5.3 kilometres long.", "chars (max"),
+    ],
+    ids=["repeat", "layout"],
+)
+def test_cli_own_wording_repeat_and_layout_gates(
+    cli: FakeGenerate,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    english: str,
+    error: str,
+) -> None:
+    path = _draft_in_cli_store(tmp_path)
+    with FactStore(tmp_path / "data" / "store" / "content.db", 0.6) as db:
+        db.add(stored_fact("2026-12-01", "t", ENGLISH, PERSIAN_RING))
+    before = path.read_bytes()
+    argv = ["--date", "2026-12-02", "--english", english, "--persian", PERSIAN_RING]
+    assert main(argv) == 1
+    _unchanged(path, before, capsys, error)
+    assert cli.calls == []  # both gates run before the verification call
+
+
+def test_own_wording_refuses_a_file_that_differs_from_the_database(
+    tmp_path: Path, store: FactStore
+) -> None:
+    path = _saved_draft(tmp_path, store)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "english": "Edited by hand."}), encoding="utf-8")
+
+    def never(fact: Any) -> Any:
+        raise AssertionError("no gate may run")
+
+    with pytest.raises(StoreError, match="differ"):
+        own_wording("2026-12-02", OWN_ENGLISH, PERSIAN_RING, store, tmp_path / "content", never, ())
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--date", "2026-12-02", "--english", OWN_ENGLISH],
+        ["--date", "2026-12-02", "--persian", PERSIAN_RING],
+        ["--approve", "2026-12-02", "--english", OWN_ENGLISH, "--persian", PERSIAN_RING],
+    ],
+)
+def test_cli_own_wording_arguments(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(argv)
+    assert exc.value.code == 2
+
+
+def test_review_without_a_terminal_changes_nothing(
+    tmp_path: Path, store: FactStore, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = _saved_draft(tmp_path, store)
+    before = path.read_bytes()
+
+    def closed(prompt: str) -> str:
+        raise EOFError
+
+    assert not review("2026-12-02", "reject", store, tmp_path / "content", lambda: NOW, closed)
+    assert path.read_bytes() == before
+    assert "input is closed" in capsys.readouterr().out
+    row = store.get("2026-12-02")
+    assert row is not None and row.status == "draft"
