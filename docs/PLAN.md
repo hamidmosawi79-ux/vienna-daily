@@ -42,8 +42,8 @@ Output formats are config-driven, defined in `config/render.yaml`:
 | **5.5. Foundation hardening** | Make every future change isolated, tested and reversible. No product features | Existing modules (core, content, overlay, ingest), config, DBs, CI | Versioned contracts, plugin registry, validated + migratable config, DB migrations, adapters + `doctor`, feature flags, run manifests, release process, docs (see Stage 5.5 details) | Every item in the Stage 5.5 checklist is done or explicitly waived by Hamid; coverage ≥ 90%; ruff + mypy clean; CI green |
 | **5.6. Proxy stall timeout** (**done**, 2026-12-06) | Fail a proxy encode only when ffmpeg stops making progress, not after a fixed wall-clock time | ffmpeg `-progress` output; stall limit N minutes in `config/ingest.yaml` | Replaces the wall-clock timeout in `vienna_daily/ingest/proxy.py` | A healthy encode survives a PC sleep (2026-12-02: Windows counted 2 h of sleep and failed a progressing 0010 encode); an encode with no progress for N minutes fails, is recorded and cleaned up; tests with fake progress streams; CI green |
 | **6. Scene detection and selection** | Choose usable shots for one date, shared by all profiles | Clip index and proxies; ffmpeg scene and silence detection; face detection | A per-date shot plan JSON (clip, in/out, score: sharpness, brightness, motion, face penalty; per-shot 9:16 crop window) and a contact-sheet PNG showing 16:9 and 9:16 framing per shot | Same inputs give the same plan; no duplicate shots across recent dates; plan length fits each profile's target duration; CI green |
-| **7. Render the Daily Fact video** | Turn an *approved* fact plus a shot plan into both profiles for every configured platform | `FactStore.approved(date)` only (otherwise refuse), shot plan, `config/render.yaml` profiles and output platforms, brand overlay, LUT, watermark | `data/output/<platform>/daily_fact_<date>/<profile>.mp4` for each platform/profile, plus a manifest beside each video | Refuses unapproved facts; every platform receives each profile (`long_16x9` 1920×1080 and `vertical_9x16` 1080×1920); never upscales; text only inside each profile's safe zone (tested); faces and plates blurred; loudness normalised; quality checks (duration, audio, no black frames); ffmpeg-based with bounded memory (old project: MoviePy reached 8.2 GB); end-to-end smoke test for both profiles in CI; CI green |
-| **8. Review and publish gate (dry run)** | Prepare uploads per platform; never upload without Hamid's explicit approval | Rendered videos, manifests, captions and sources; official platform APIs only (e.g. YouTube Data API, private upload first) | A review package and a "would upload" plan file per platform and output; captions, subtitles and thumbnails stay in that platform's clip folder; a real upload only when `dry_run: false` **and** a confirmation by Hamid for that output on that platform | With the default `dry_run: true`, no network call happens (tested). Each output on each platform needs its own approval. A real upload needs OAuth credentials Hamid sets up. Nothing is ever published automatically |
+| **7. Render the Daily Fact video** | Turn an *approved* fact plus a shot plan into both profiles for every configured platform | `FactStore.approved(date)` only (otherwise refuse), approved shot plan, reviewed privacy proof sheets, `config/render.yaml` profiles and output platforms, brand overlay, LUT, watermark | `data/output/<platform>/daily_fact_<date>/<profile>.mp4` for each platform/profile, plus a manifest beside each video | Refuses unapproved facts and requires explicit `--privacy-proof-reviewed` attestation after a person reviews every proof sheet; every platform receives each profile (`long_16x9` 1920×1080 and `vertical_9x16` 1080×1920); never upscales; text only inside each profile's safe zone (tested); faces and plates blurred; loudness normalised; quality checks (duration, audio, no black frames); ffmpeg-based with bounded memory (old project: MoviePy reached 8.2 GB); end-to-end smoke test for both profiles in CI; CI green |
+| **8. Review and publish gate (dry run)** | Prepare a per-platform review package and require an independent decision for every output; never upload automatically | Approved Daily Fact, rendered video and manifest for each configured platform/profile | `review_package.json`, `review.md`, `publish_plan_<profile>.json`, and `caption_<profile>.txt` beside each platform's clip; a create-only `review_decision_<profile>.json` for an explicit approval or rejection | Refuses unapproved facts, changed video/manifest/caption, and failed or missing QA. Package generation reads no `.env` credentials and makes no network call. Real `publish()` also requires the matching approved decision, `dry_run: false`, `real_publish: true`, and an enabled official publisher. SRT subtitles, thumbnails and platform API adapters remain future work |
 
 ## Stage details
 
@@ -94,6 +94,9 @@ Rules: coverage ≥ 90%, ruff + mypy clean, CI green, small logical commits.
 - **Never upscale:** fail if the crop source is smaller than the profile's target size.
 - **Privacy:** face and licence-plate blur at render. Detection runs on the SOURCE resolution,
   never the 540p proxies (small faces and plates are missed at 540p; lead, 2026-12-06).
+- **Privacy proof review:** `python -m vienna_daily.render.proof --plan PLAN` writes proof sheets
+  and masks; a person must inspect every sheet before final render, which requires the explicit
+  `--privacy-proof-reviewed` flag. The menu asks for the same confirmation before invoking it.
 - **Persian text:** RTL shaping test.
 - **Audio:** loudness normalisation.
 - **End-to-end smoke test in CI** on a tiny fixture clip, for both profiles: key frames
@@ -101,8 +104,14 @@ Rules: coverage ≥ 90%, ruff + mypy clean, CI green, small logical commits.
 
 ### Stage 8 additions
 
-- Publishing is per platform; each output needs separate approval.
-- `dry_run` stays the default.
+- `python -m vienna_daily.review --date YYYY-MM-DD [--platform NAME]` prepares only a local
+  dry-run package; `--approve PLAN --confirm APPROVE` or `--reject PLAN --confirm REJECT`
+  records a decision for exactly one platform/profile output. Decisions and plans are
+  create-only.
+- Real publishing stays behind all existing switches and requires the plan's matching
+  approval record. Platform API adapters are not included in this stage; captions are generated
+  as text files, while SRT subtitles and thumbnails remain in `docs/BACKLOG.md`.
+- `dry_run` stays the default, and review preparation never reads `.env` or calls a platform.
 
 ## Open items
 
@@ -112,5 +121,5 @@ Rules: coverage ≥ 90%, ruff + mypy clean, CI green, small logical commits.
 - **Raw footage location:** ingest reads the folders in `config/ingest.yaml` (read only).
   `paths.raw_dir` was removed in Stage 5.5 item 3.
 - **Platform credentials:** none survived from the old project
-  (`docs/old_project_inventory.md`, section 4). Each platform needs new credentials from
-  Hamid before Stage 8 can do anything beyond a dry run.
+  (`docs/old_project_inventory.md`, section 4). Each platform needs official OAuth credentials
+  from Hamid before a future API adapter can upload; review package generation needs none.

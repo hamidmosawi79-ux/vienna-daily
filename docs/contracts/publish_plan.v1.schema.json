@@ -1,0 +1,214 @@
+{
+  "$defs": {
+    "FileRef": {
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fingerprint"
+        },
+        "path": {
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "role": {
+          "minLength": 1,
+          "title": "Role",
+          "type": "string"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256"
+        },
+        "size": {
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "role",
+        "path",
+        "size"
+      ],
+      "title": "FileRef",
+      "type": "object"
+    },
+    "PublishJob": {
+      "additionalProperties": false,
+      "properties": {
+        "fact_date": {
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "title": "Fact Date",
+          "type": "string"
+        },
+        "platform": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Platform",
+          "type": "string"
+        },
+        "profile": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Profile",
+          "type": "string"
+        },
+        "tags": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "video": {
+          "minLength": 1,
+          "title": "Video",
+          "type": "string"
+        }
+      },
+      "required": [
+        "fact_date",
+        "video",
+        "platform",
+        "profile",
+        "title"
+      ],
+      "title": "PublishJob",
+      "type": "object"
+    },
+    "PublishResult": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "platform": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Platform",
+          "type": "string"
+        },
+        "profile": {
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "title": "Profile",
+          "type": "string"
+        },
+        "remote_id": {
+          "default": "",
+          "title": "Remote Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "dry_run",
+            "published",
+            "skipped_duplicate"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "url": {
+          "default": "",
+          "title": "Url",
+          "type": "string"
+        },
+        "video_sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Video Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "video_sha256",
+        "platform",
+        "profile",
+        "status"
+      ],
+      "title": "PublishResult",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "approval_status": {
+      "const": "pending",
+      "default": "pending",
+      "title": "Approval Status",
+      "type": "string"
+    },
+    "caption": {
+      "$ref": "#/$defs/FileRef"
+    },
+    "created_at": {
+      "minLength": 1,
+      "title": "Created At",
+      "type": "string"
+    },
+    "fact": {
+      "$ref": "#/$defs/FileRef"
+    },
+    "job": {
+      "$ref": "#/$defs/PublishJob"
+    },
+    "render_manifest": {
+      "$ref": "#/$defs/FileRef"
+    },
+    "result": {
+      "$ref": "#/$defs/PublishResult"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "successful_qa": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Successful Qa",
+      "type": "array"
+    },
+    "video": {
+      "$ref": "#/$defs/FileRef"
+    }
+  },
+  "required": [
+    "created_at",
+    "job",
+    "result",
+    "fact",
+    "caption",
+    "video",
+    "render_manifest",
+    "successful_qa"
+  ],
+  "title": "PublishPlan",
+  "type": "object"
+}

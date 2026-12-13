@@ -64,7 +64,9 @@ TAG = re.compile(r"^v\d+\.\d+\.\d+$")
 # Later stages: shown only when their `python -m` entry point exists.
 SCENES = "vienna_daily.scenes"
 PROOF = "vienna_daily.render.proof"
-LATER_STAGES = (("Render", "vienna_daily.render"),)
+RENDER = "vienna_daily.render"
+REVIEW = "vienna_daily.review"
+LATER_STAGES = ()
 
 
 class MenuError(Exception):
@@ -360,13 +362,13 @@ def rendered_video_list(ctx: Context) -> None:
     ctx.screen.say("مسیر پوشهٔ خروجی:")
     ctx.screen.say(str(ctx.output_dir))
     ctx.screen.say(f"تعداد ویدیوهای رندرشده: {len(videos)}")
-    ctx.screen.say(f"آمادهٔ بارگذاری با گزارش و QA موفق: {ready}")
+    ctx.screen.say(f"آمادهٔ بازبینی با گزارش و QA موفق: {ready}")
     if not videos:
         ctx.screen.say("هنوز فایل MP4 رندرشده‌ای در پوشهٔ خروجی وجود ندارد.")
         return
     for video, is_ready, detail in statuses:
         ctx.screen.say(video.relative_to(ctx.output_dir).as_posix())
-        state = "آمادهٔ بارگذاری" if is_ready else "نیازمند بررسی"
+        state = "آمادهٔ بازبینی" if is_ready else "نیازمند بررسی"
         ctx.screen.say(f"وضعیت: {state} — {detail}")
 
 
@@ -484,6 +486,87 @@ def privacy_proof(ctx: Context) -> None:
         f"تحلیل طرح تأییدشدهٔ {plan}؛ پیش از رندر، همهٔ برگه‌های بررسی را بازبینی کنید.",
     ):
         execute(ctx, ctx.py("-m", PROOF, "--plan", plan))
+
+
+def final_render(ctx: Context, platform: str | None = None) -> None:
+    plan = required(ctx, "نام فایل طرح تأییدشده: ", "نام فایل طرح")
+    target = f" پلتفرم {platform}" if platform else " همهٔ پلتفرم‌ها"
+    if not typed(
+        ctx,
+        "REVIEWED",
+        "همهٔ برگه‌های privacy proof این طرح را شخصاً بازبینی کرده‌اید؟",
+    ):
+        return
+    if typed(
+        ctx,
+        "RENDER",
+        f"رندر نهایی برای{target} از طرح تأییدشدهٔ {plan}. خروجی‌های قبلی جایگزین نمی‌شوند.",
+    ):
+        command = ctx.py("-m", RENDER, "--plan", plan, "--privacy-proof-reviewed")
+        if platform:
+            command.extend(["--platform", platform])
+        execute(ctx, command)
+
+
+def final_render_platform(platform: str | None) -> Callable[[Context], None]:
+    def run(ctx: Context) -> None:
+        final_render(ctx, platform)
+
+    return run
+
+
+def review_prepare(ctx: Context, platform: str | None = None) -> None:
+    day = ask_date(ctx, ctx.today())
+    target = f" پلتفرم {platform}" if platform else " همهٔ پلتفرم‌های پیکربندی‌شده"
+    if typed(
+        ctx,
+        "PREPARE",
+        f"بستهٔ بازبینی Stage 8 برای {day} و{target} ساخته می‌شود؛ "
+        "فقط ویدیوهای دارای Manifest معتبر و QA موفق پذیرفته می‌شوند. "
+        "هیچ API یا کلیدی خوانده نمی‌شود و چیزی آپلود نخواهد شد.",
+    ):
+        command = ctx.py("-m", REVIEW, "--date", day)
+        if platform:
+            command.extend(["--platform", platform])
+        execute(ctx, command)
+
+
+def review_prepare_platform(platform: str | None) -> Callable[[Context], None]:
+    def run(ctx: Context) -> None:
+        review_prepare(ctx, platform)
+
+    return run
+
+
+def review_decide(ctx: Context, platform: str | None = None) -> None:
+    plan = required(ctx, "مسیر فایل publish_plan_*.json: ", "فایل طرح انتشار")
+    choice = ctx.screen.ask("a = تأیید همین خروجی، r = رد همین خروجی؛ هر ورودی دیگری لغو می‌کند: ")
+    flag, confirmation = {
+        "a": ("--approve", "APPROVE"),
+        "r": ("--reject", "REJECT"),
+    }.get(choice.strip().lower(), (None, None))
+    if flag is None or confirmation is None:
+        ctx.screen.say("لغو شد؛ هیچ کاری اجرا نشد.")
+        return
+    action = "تأیید" if flag == "--approve" else "رد"
+    target = f"پلتفرم {platform}" if platform else "پلتفرم درج‌شده در طرح"
+    if typed(
+        ctx,
+        confirmation,
+        f"{action} فقط همین خروجی {target}؛ تصمیم جداگانه برای هر پروفایل ثبت می‌شود. "
+        "هیچ چیزی آپلود نخواهد شد.",
+    ):
+        command = ctx.py("-m", REVIEW, flag, plan, "--confirm", confirmation)
+        if platform:
+            command.extend(["--platform", platform])
+        execute(ctx, command)
+
+
+def review_decide_platform(platform: str | None) -> Callable[[Context], None]:
+    def run(ctx: Context) -> None:
+        review_decide(ctx, platform)
+
+    return run
 
 
 def backup_commands(ctx: Context) -> list[list[str]]:
@@ -684,7 +767,7 @@ def actions(ctx: Context) -> list[Action]:
         Action("1 سلامت", "نمایش نسخه، شاخه، commit و قابلیت‌های فعال", health_version),
         Action(
             "9 ویدیوهای آماده",
-            "فهرست ویدیوهای رندرشده و آمادهٔ بارگذاری",
+            "فهرست ویدیوهای رندرشده و آمادهٔ بازبینی",
             rendered_video_list,
         ),
         Action("2 ویدیوها", "پویش پوشهٔ ویدیوها", footage_scan, heavy=True),
@@ -748,10 +831,75 @@ def actions(ctx: Context) -> list[Action]:
                 heavy=True,
             )
         )
-    for name, module in LATER_STAGES:
-        if ctx.module_exists(f"{module}.__main__"):
-            label = {"Render": "رندر"}.get(name, name)
-            found.append(Action("8 مراحل بعدی", label, later_stage(module), heavy=True))
+    if ctx.module_exists(f"{RENDER}.__main__"):
+        found.extend(
+            [
+                Action(
+                    "8 مراحل بعدی",
+                    "رندر جداگانه — یوتیوب",
+                    final_render_platform("youtube"),
+                    heavy=True,
+                ),
+                Action(
+                    "8 مراحل بعدی",
+                    "رندر جداگانه — اینستاگرام",
+                    final_render_platform("instagram"),
+                    heavy=True,
+                ),
+                Action(
+                    "8 مراحل بعدی",
+                    "رندر جداگانه — تیک‌تاک",
+                    final_render_platform("tiktok"),
+                    heavy=True,
+                ),
+                Action(
+                    "8 مراحل بعدی",
+                    "رندر جداگانه — فیسبوک",
+                    final_render_platform("facebook"),
+                    heavy=True,
+                ),
+                Action(
+                    "8 مراحل بعدی",
+                    "رندر برای همهٔ پلتفرم‌ها",
+                    final_render_platform(None),
+                    heavy=True,
+                ),
+            ]
+        )
+    if ctx.module_exists(f"{REVIEW}.__main__"):
+        for platform in ("youtube", "instagram", "tiktok", "facebook"):
+            found.append(
+                Action(
+                    f"10 بررسی انتشار {platform}",
+                    "ساخت بستهٔ بازبینی (بدون آپلود)",
+                    review_prepare_platform(platform),
+                    heavy=True,
+                )
+            )
+            found.append(
+                Action(
+                    f"10 بررسی انتشار {platform}",
+                    "تأیید یا رد یک خروجی به‌صورت مستقل",
+                    review_decide_platform(platform),
+                    heavy=True,
+                )
+            )
+        found.append(
+            Action(
+                "10 بررسی انتشار all",
+                "ساخت بستهٔ بازبینی برای همهٔ پلتفرم‌ها",
+                review_prepare_platform(None),
+                heavy=True,
+            )
+        )
+        found.append(
+            Action(
+                "10 بررسی انتشار all",
+                "تأیید یا رد یک خروجی مشخص",
+                review_decide_platform(None),
+                heavy=True,
+            )
+        )
     return found
 
 
@@ -760,25 +908,42 @@ def menu_tree(ctx: Context) -> MenuPage:
     for action in actions(ctx):
         grouped.setdefault(action.group, []).append(action)
 
-    def action_submenu(group: str, label: str) -> Submenu | None:
-        entries = tuple(grouped.get(group, ()))
+    def action_submenu(
+        group: str, label: str, selected_entries: Sequence[MenuEntry] | None = None
+    ) -> Submenu | None:
+        entries = tuple(grouped.get(group, ()) if selected_entries is None else selected_entries)
         return Submenu(label, entries) if entries else None
 
-    def platform_submenu(label: str, platform: str) -> Submenu:
-        return Submenu(
-            label,
-            (
-                Notice(
-                    "این قابلیت هنوز پیاده‌سازی نشده است",
-                    f"انتشار در {platform} هنوز از طریق API رسمی پیاده‌سازی نشده؛ "
-                    "هیچ چیزی منتشر نشد.",
+    def platform_submenu(label: str, platform: str) -> Submenu | Notice:
+        group = f"10 بررسی انتشار {platform}"
+        entries = tuple(grouped.get(group, ()))
+        if entries:
+            return Submenu(
+                label,
+                (
+                    *entries,
+                    Notice(
+                        "انتشار واقعی هنوز فعال نیست",
+                        "اتصال API رسمی این پلتفرم پیاده‌سازی نشده است؛ "
+                        "این بخش فقط بستهٔ بازبینی Stage 8 را می‌سازد و چیزی آپلود نمی‌کند.",
+                    ),
                 ),
-            ),
+            )
+        return Notice(
+            "فرمان بازبینی Stage 8 در دسترس نیست",
+            "بستهٔ بازبینی بدون آپلود اجرا نمی‌شود.",
         )
 
+    scene_actions = tuple(grouped.get("6 طرح صحنه", ()))
+    plan_handlers = {scene_make, scene_decision}
+    plan_actions = tuple(action for action in scene_actions if action.handler in plan_handlers)
+    analysis_actions = tuple(
+        action for action in scene_actions if action.handler not in plan_handlers
+    )
     ingest_entries = [
         action_submenu("2 ویدیوها", "ویدیوهای خام و پروکسی‌ها"),
-        action_submenu("6 طرح صحنه", "تحلیل صحنه‌ها و طرح نماها"),
+        action_submenu("6 طرح صحنه", "تحلیل صحنه‌ها", analysis_actions),
+        action_submenu("7 بررسی حریم خصوصی", "ساخت برگه‌های بررسی حریم خصوصی"),
     ]
     render_actions = tuple(grouped.get("8 مراحل بعدی", ()))
     video_entries = tuple(grouped.get("9 ویدیوهای آماده", ()))
@@ -787,47 +952,44 @@ def menu_tree(ctx: Context) -> MenuPage:
         if render_actions
         else (Notice("فرمان رندر در دسترس نیست", "رندر تا زمان آماده‌شدن فرمان CLI اجرا نمی‌شود."),)
     )
-    render_submenus = [
-        Submenu("رندر و تدوین", render_entries),
-        action_submenu("7 بررسی حریم خصوصی", "بررسی حریم خصوصی پیش از رندر"),
-    ]
-    report_submenus = (
-        action_submenu("1 سلامت", "سلامت، نسخه و قابلیت‌ها"),
-        action_submenu("3 Fact روزانه", "Factهای روزانه"),
+    content_submenus = (
+        action_submenu("3 Fact روزانه", "تولید و تأیید Fact روزانه"),
+        action_submenu("6 طرح صحنه", "ساخت و تأیید پلان نماها", plan_actions),
     )
-    tool_submenus = (
+    status_submenus = (
+        action_submenu("1 سلامت", "سلامت، وضعیت و نسخه"),
         action_submenu("4 ایمنی", "پشتیبان‌گیری و بازیابی"),
-        action_submenu("5 نگهداری", "ابزارهای نگهداری"),
+        action_submenu("5 نگهداری", "تنظیمات و ابزارهای نگهداری"),
     )
 
     return MenuPage(
         "منوی اصلی",
         (
             Submenu(
-                "اسکن و تحلیل صحنه‌ها (Ingest & Analysis)",
+                "اسکن و حریم خصوصی (Ingest, Scene Analysis & Privacy Proofs Review)",
                 tuple(entry for entry in ingest_entries if entry is not None),
             ),
             Submenu(
-                "رندر و تدوین ویدیو (Render & Stage 7d)",
-                tuple(entry for entry in render_submenus if entry is not None),
+                "مدیریت محتوا و پلان (Content Fact Approval & Shot Plans)",
+                tuple(entry for entry in content_submenus if entry is not None),
+            ),
+            Submenu(
+                "رندر و تدوین نهایی (Render Chain Stage 7d, Final Render & QA)",
+                (Submenu("رندر نهایی و QA", render_entries),),
             ),
             Submenu(
                 "آپلود و انتشار (Upload & Publish)",
                 (
-                    platform_submenu("یوتیوب (YouTube)", "YouTube"),
-                    platform_submenu("اینستاگرام (Instagram)", "Instagram"),
-                    platform_submenu("تیک‌تاک (TikTok)", "TikTok"),
-                    platform_submenu("فیسبوک (Facebook)", "Facebook"),
-                    platform_submenu("انتشار هم‌زمان", "چند پلتفرم"),
+                    platform_submenu("یوتیوب (YouTube)", "youtube"),
+                    platform_submenu("اینستاگرام (Instagram)", "instagram"),
+                    platform_submenu("تیک‌تاک (TikTok)", "tiktok"),
+                    platform_submenu("فیسبوک (Facebook)", "facebook"),
+                    platform_submenu("بستهٔ بازبینی Stage 8 / would-upload", "all"),
                 ),
             ),
             Submenu(
-                "وضعیت و گزارش‌ها (Status & Reports)",
-                tuple(entry for entry in report_submenus if entry is not None),
-            ),
-            Submenu(
-                "تنظیمات و نگهداری (Settings & Tools)",
-                tuple(entry for entry in tool_submenus if entry is not None),
+                "وضعیت و تنظیمات (Status, Reports & Settings)",
+                tuple(entry for entry in status_submenus if entry is not None),
             ),
         ),
         is_root=True,

@@ -126,8 +126,10 @@ def _load_secrets(env_path: Path) -> Mapping[str, str]:
 def load_config(
     settings_path: Path | str | None = None,
     env_path: Path | str | None = None,
+    *,
+    include_secrets: bool = True,
 ) -> Config:
-    """Read settings.yaml (required) and .env (optional) and return a Config."""
+    """Read settings.yaml (required) and optionally read .env secrets into Config."""
     settings_path = Path(settings_path) if settings_path else DEFAULT_SETTINGS
     env_path = Path(env_path) if env_path else settings_path.parent.parent / ".env"
 
@@ -171,5 +173,5 @@ def load_config(
         timezone=timezone,
         dry_run=dry_run,
         backup_dir=backup_dir,
-        secrets=_load_secrets(env_path),
+        secrets=_load_secrets(env_path) if include_secrets else _empty_secrets(),
     )

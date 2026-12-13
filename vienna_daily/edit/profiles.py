@@ -10,7 +10,8 @@ upscale; Stage 7 composes them). verify_output() is the gate after every render.
 exactly these properties:
 - video: codec and H.264 profile, pixel format, size, square pixels (SAR 1:1), constant
   frame rate, and the x264 rate control actually used (bitrate / maxrate / bufsize, read
-  from the encoder settings x264 writes into the stream);
+  from the encoder settings x264 writes into the stream; h264_qsv writes none, so its
+  average video bitrate must stay under maxrate);
 - audio: AAC, sample rate, channels, and the whole file's average bitrate within 15 % of the
   target (AAC varies with the content: a track that is silent throughout fails, which a
   finished video should not have);
@@ -40,6 +41,7 @@ DEFAULT_RENDER = PROJECT_ROOT / "config" / "render.yaml"
 PROBE_TIMEOUT = 60.0  # seconds
 RATE_TOLERANCE = 0.0005  # relative; 30/1 vs 30000/1001 differ by 0.1 %: still told apart
 AUDIO_BITRATE_TOLERANCE = 0.15  # AAC is not exactly constant: +-15 % of the target
+QSV_MAXRATE_TOLERANCE = 0.05  # QSV writes no settings: its average may not pass maxrate + 5 %
 MP4_BRANDS = frozenset({"isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42"})
 _X264_SETTING = re.compile(rb"\b(bitrate|vbv_maxrate|vbv_bufsize)=(\d+)")
 
@@ -234,7 +236,29 @@ def check_probe(
     return problems
 
 
-def check_file(path: Path, profile: RenderProfile) -> list[str]:
+def check_qsv_rate(info: Mapping[str, Any], profile: RenderProfile) -> list[str]:
+    """QSV writes no rate settings into the stream (x264 does), so its rate control is checked
+    by the result: the video's average bitrate must be known and stay under the profile's
+    maxrate (+ QSV_MAXRATE_TOLERANCE). A lower average is allowed: simple pictures need less."""
+    video = _stream(info, "video")
+    try:
+        got = int((video or {}).get("bit_rate") or 0)
+    except (TypeError, ValueError):
+        got = 0
+    if got <= 0:
+        return ["h264_qsv video bitrate is unknown: rate control cannot be checked"]
+    limit = rate_bits(profile.maxrate) * (1 + QSV_MAXRATE_TOLERANCE)
+    if got > limit:
+        return [f"h264_qsv video bitrate is {got} bit/s, above the profile's maxrate "
+                f"{profile.maxrate} (+{QSV_MAXRATE_TOLERANCE:.0%})"]  # fmt: skip
+    return []
+
+
+def check_file(
+    path: Path,
+    profile: RenderProfile,
+    encoder: str | None = None,
+) -> list[str]:
     """What only the file itself shows: the MP4 brand, faststart and the x264 rate control."""
     problems: list[str] = []
     brand = major_brand(path)
@@ -245,15 +269,16 @@ def check_file(path: Path, profile: RenderProfile) -> list[str]:
         problems.append(f"not a complete MP4 (top-level boxes: {boxes})")
     elif boxes.index("moov") > boxes.index("mdat"):
         problems.append("moov is after mdat: not faststart")
-    settings = x264_settings(path)
-    want = {
-        "bitrate": rate_bits(profile.video_bitrate) // 1000,
-        "vbv_maxrate": rate_bits(profile.maxrate) // 1000,
-        "vbv_bufsize": rate_bits(profile.bufsize) // 1000,
-    }
-    for key, value in want.items():
-        if settings.get(key) != value:
-            problems.append(f"x264 {key} is {settings.get(key)}, the profile needs {value}")
+    if encoder != "h264_qsv":
+        settings = x264_settings(path)
+        want = {
+            "bitrate": rate_bits(profile.video_bitrate) // 1000,
+            "vbv_maxrate": rate_bits(profile.maxrate) // 1000,
+            "vbv_bufsize": rate_bits(profile.bufsize) // 1000,
+        }
+        for key, value in want.items():
+            if settings.get(key) != value:
+                problems.append(f"x264 {key} is {settings.get(key)}, the profile needs {value}")
     return problems
 
 
@@ -262,7 +287,12 @@ def verify_output(
     profile: RenderProfile,
     run: Runner = subprocess.run,
     check_duration: bool = True,
+    encoder: str | None = None,
 ) -> list[str]:
     """How the file at `path` differs from `profile` in the properties listed in the module
     docstring; empty when it matches them all."""
-    return check_probe(probe(path, run), profile, check_duration) + check_file(path, profile)
+    info = probe(path, run)
+    problems = check_probe(info, profile, check_duration) + check_file(path, profile, encoder)
+    if encoder == "h264_qsv":
+        problems += check_qsv_rate(info, profile)
+    return problems

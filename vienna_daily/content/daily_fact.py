@@ -940,6 +940,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"  {draft.date}  {draft.topic}: {_one_line(draft.english, 90)}")
             return 0
         if args.date is None:
+            if not db_path.is_file():  # never create content.db just to review a fact
+                raise StoreError(
+                    f"No Daily Fact store at {db_path}: no fact to review for "
+                    f"{(args.approve or args.reject).isoformat()}"
+                )
             with FactStore(db_path, settings.repeat_similarity_threshold) as store:
                 source = plugins.fact_source(
                     FactSourceContext(config, store, lambda: datetime.now(zone))

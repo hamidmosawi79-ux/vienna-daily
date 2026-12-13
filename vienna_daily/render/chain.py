@@ -499,6 +499,7 @@ def render_videos(
     overlay: OverlayText,
     output_dir: Path,
     brand: Brand | None = None,
+    platforms: Sequence[str] | None = None,
 ) -> ChainResult:
     """Render every profile and create a copy in each configured platform's clip folder."""
     check_sdr(plan)
@@ -511,9 +512,13 @@ def render_videos(
     if not v.lut_path.is_file():
         raise ChainError(f"video LUT not found: {v.lut_path}")
     try:
-        platforms = load_render_platforms()
+        configured = load_render_platforms()
     except RenderProfileError as exc:
         raise ChainError(f"invalid render output settings: {exc}") from exc
+    platforms = tuple(platforms) if platforms is not None else configured
+    missing_platforms = sorted(set(platforms) - set(configured))
+    if missing_platforms:
+        raise ChainError(f"platform not configured in render.yaml: {', '.join(missing_platforms)}")
     clip_id = f"daily_fact_{plan.date}"
     try:
         check_platform_destinations(output_dir, clip_id, platforms)
@@ -594,7 +599,12 @@ def _render_videos(
             continue
         windows = shot_windows(plan, shot.id)
         kind = {name: "9:16" if plan.profiles[name].vertical else "16:9" for name in uses}
-        window = {name: next(w for w in windows if w.profile == kind[name]) for name in uses}
+        window: dict[str, Window] = {}
+        for name in uses:
+            picked = next((w for w in windows if w.profile == kind[name]), None)
+            if picked is None:  # a plan without this shot's window: an error, not StopIteration
+                raise ChainError(f"shot {shot.id} has no {kind[name]} window for {name}")
+            window[name] = picked
         box = region(windows)
         assert box is not None  # shot_windows gives a window for every profile in use
         total = round((shot.end - shot.start) * OUTPUT_FPS)

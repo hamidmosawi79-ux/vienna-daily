@@ -112,27 +112,47 @@ def test_choose_accepts_only_listed_numbers() -> None:
 
 def test_the_menu_is_grouped_and_numbered(tmp_path: Path) -> None:
     ctx, _, _ = context(tmp_path)
+    available = {
+        "vienna_daily.scenes.__main__",
+        "vienna_daily.render.proof",
+        "vienna_daily.render.__main__",
+        "vienna_daily.review.__main__",
+    }
+    ctx.module_exists = lambda name: name in available
     page = menu.menu_tree(ctx)
     text = menu.render(ctx, page)
     expected = [
-        "اسکن و تحلیل صحنه‌ها (Ingest & Analysis)",
-        "رندر و تدوین ویدیو (Render & Stage 7d)",
+        "اسکن و حریم خصوصی (Ingest, Scene Analysis & Privacy Proofs Review)",
+        "مدیریت محتوا و پلان (Content Fact Approval & Shot Plans)",
+        "رندر و تدوین نهایی (Render Chain Stage 7d, Final Render & QA)",
         "آپلود و انتشار (Upload & Publish)",
-        "وضعیت و گزارش‌ها (Status & Reports)",
-        "تنظیمات و نگهداری (Settings & Tools)",
+        "وضعیت و تنظیمات (Status, Reports & Settings)",
     ]
     assert "=== منوی Vienna Daily (main @ abc1234) ===" in text
     assert len(page.entries) == 5
     assert [entry.label for entry in page.entries] == expected
     assert all(isinstance(entry, menu.Submenu) for entry in page.entries)
-    publish = page.entries[2]
+    scan, content, render, publish, _ = page.entries
+    assert isinstance(scan, menu.Submenu)
+    assert "ساخت برگه‌های بررسی حریم خصوصی" in [
+        entry.label for entry in scan.entries if isinstance(entry, menu.Submenu)
+    ]
+    assert isinstance(content, menu.Submenu)
+    assert [entry.label for entry in content.entries if isinstance(entry, menu.Submenu)] == [
+        "تولید و تأیید Fact روزانه",
+        "ساخت و تأیید پلان نماها",
+    ]
+    assert isinstance(render, menu.Submenu)
+    assert [entry.label for entry in render.entries if isinstance(entry, menu.Submenu)] == [
+        "رندر نهایی و QA"
+    ]
     assert isinstance(publish, menu.Submenu)
     assert [entry.label for entry in publish.entries if isinstance(entry, menu.Submenu)] == [
         "یوتیوب (YouTube)",
         "اینستاگرام (Instagram)",
         "تیک‌تاک (TikTok)",
         "فیسبوک (Facebook)",
-        "انتشار هم‌زمان",
+        "بستهٔ بازبینی Stage 8 / would-upload",
     ]
     assert "    0. خروج" in text
     assert "doctor" not in text and "proxy" not in text
@@ -171,6 +191,7 @@ def test_every_existing_action_is_in_exactly_one_submenu(tmp_path: Path) -> None
             "vienna_daily.scenes.__main__",
             "vienna_daily.render.proof",
             "vienna_daily.render.__main__",
+            "vienna_daily.review.__main__",
         }
     )
     tree = menu.menu_tree(ctx)
@@ -189,14 +210,52 @@ def test_every_existing_action_is_in_exactly_one_submenu(tmp_path: Path) -> None
     assert placed == expected
 
 
-def test_publish_platform_menu_is_clear_but_does_not_run_a_command(tmp_path: Path) -> None:
-    ctx, screen, fake = context(tmp_path, ["3", "1", "1", "", "0", "0"])
+def test_publish_platform_menu_requires_confirmation_and_never_uploads(
+    tmp_path: Path,
+) -> None:
+    ctx, screen, fake = context(tmp_path, ["4", "1", "1", "2026-12-07", "no", "", "0"])
+    ctx.module_exists = lambda name: name == "vienna_daily.review.__main__"
     assert menu.loop(ctx) == 0
     assert fake.ran == []
     assert screen.text.count("=== منوی Vienna Daily") == 2
     assert "یوتیوب (YouTube)" in screen.text
-    assert "از طریق API رسمی پیاده‌سازی نشده" in screen.text
-    assert "0. بازگشت به منوی اصلی" in screen.text
+    assert "هیچ API یا کلیدی خوانده نمی‌شود" in screen.text
+    assert "لغو شد؛ هیچ کاری اجرا نشد." in screen.text
+
+
+def test_review_menu_prepares_and_decides_one_platform_output(tmp_path: Path) -> None:
+    ctx, _, fake = context(tmp_path, ["2026-12-07", "PREPARE"])
+    ctx.module_exists = lambda name: name == "vienna_daily.review.__main__"
+    prepare = next(
+        action
+        for action in menu.actions(ctx)
+        if action.group == "10 بررسی انتشار youtube"
+        and action.label == "ساخت بستهٔ بازبینی (بدون آپلود)"
+    )
+    menu.perform(ctx, prepare)
+    assert fake.modules() == ["-m vienna_daily.review --date 2026-12-07 --platform youtube"]
+
+    ctx, _, fake = context(
+        tmp_path,
+        [
+            "data/output/youtube/daily_fact_2026-12-07/publish_plan_long_16x9.json",
+            "a",
+            "APPROVE",
+        ],
+    )
+    ctx.module_exists = lambda name: name == "vienna_daily.review.__main__"
+    decide = next(
+        action
+        for action in menu.actions(ctx)
+        if action.group == "10 بررسی انتشار youtube"
+        and action.label == "تأیید یا رد یک خروجی به‌صورت مستقل"
+    )
+    menu.perform(ctx, decide)
+    assert fake.modules() == [
+        "-m vienna_daily.review --approve "
+        "data/output/youtube/daily_fact_2026-12-07/publish_plan_long_16x9.json "
+        "--confirm APPROVE --platform youtube"
+    ]
 
 
 def test_rendered_video_list_counts_only_outputs_with_matching_successful_qa(
@@ -271,7 +330,7 @@ def test_rendered_video_list_counts_only_outputs_with_matching_successful_qa(
     menu.rendered_video_list(ctx)
 
     assert "تعداد ویدیوهای رندرشده: 4" in screen.text
-    assert "آمادهٔ بارگذاری با گزارش و QA موفق: 1" in screen.text
+    assert "آمادهٔ بازبینی با گزارش و QA موفق: 1" in screen.text
     assert (
         ready.name in screen.text
         and unverified.name in screen.text
@@ -290,7 +349,7 @@ def test_rendered_video_list_reports_zero_without_output_directory(tmp_path: Pat
     menu.rendered_video_list(ctx)
 
     assert "تعداد ویدیوهای رندرشده: 0" in screen.text
-    assert "آمادهٔ بارگذاری با گزارش و QA موفق: 0" in screen.text
+    assert "آمادهٔ بازبینی با گزارش و QA موفق: 0" in screen.text
 
 
 def test_later_stages_appear_only_when_their_command_exists(tmp_path: Path) -> None:
@@ -311,20 +370,34 @@ def test_later_stages_appear_only_when_their_command_exists(tmp_path: Path) -> N
 def test_privacy_proof_and_render_appear_only_when_their_entry_points_exist(
     tmp_path: Path,
 ) -> None:
-    ctx, _, fake = context(tmp_path)
+    ctx, _, fake = context(tmp_path, answers=("plan.json", "REVIEWED", "RENDER"))
     available = {
         "vienna_daily.scenes.__main__",
         "vienna_daily.render.proof",
         "vienna_daily.render.__main__",
+        "vienna_daily.review.__main__",
     }
     ctx.module_exists = lambda name: name in available
     items = menu.actions(ctx)
     assert [i.label for i in items if i.group == "7 بررسی حریم خصوصی"] == [
         "ساخت برگه‌های بررسی حریم خصوصی برای طرح تأییدشده"
     ]
-    assert [i.label for i in items if i.group == "8 مراحل بعدی"] == ["رندر"]
-    menu.perform(ctx, items[-1])
-    assert fake.modules() == ["-m vienna_daily.render"]
+    assert [i.label for i in items if i.group == "8 مراحل بعدی"] == [
+        "رندر جداگانه — یوتیوب",
+        "رندر جداگانه — اینستاگرام",
+        "رندر جداگانه — تیک‌تاک",
+        "رندر جداگانه — فیسبوک",
+        "رندر برای همهٔ پلتفرم‌ها",
+    ]
+    youtube = next(item for item in items if item.label == "رندر جداگانه — یوتیوب")
+    menu.perform(ctx, youtube)
+    assert fake.modules() == [
+        "-m vienna_daily.render --plan plan.json --privacy-proof-reviewed --platform youtube"
+    ]
+    assert [i.label for i in items if i.group == "10 بررسی انتشار youtube"] == [
+        "ساخت بستهٔ بازبینی (بدون آپلود)",
+        "تأیید یا رد یک خروجی به‌صورت مستقل",
+    ]
 
 
 def scene_context(ctx: menu.Context, modules: set[str] | None = None) -> menu.Context:
@@ -734,7 +807,7 @@ def test_the_real_context_builds_from_the_project_config() -> None:
     ctx = menu.build_context(Screen())
     assert ctx.python == sys.executable and ctx.log_file.name == "menu.log"
     assert ctx.module_exists("vienna_daily.ingest.__main__")
-    assert not ctx.module_exists("vienna_daily.render.__main__")  # no parent package yet
+    assert ctx.module_exists("vienna_daily.render.__main__")
     assert not ctx.module_exists("vienna_daily.ingest.nothing")
     assert isinstance(ctx.flags_on(), tuple)
 
@@ -859,7 +932,7 @@ def test_ctrl_c_or_end_of_input_at_the_pause_leaves_quietly(
             return super().ask(prompt)
 
     ctx, _, fake = context(tmp_path)
-    ctx.screen = PauseFails(["4", "1", "1"])
+    ctx.screen = PauseFails(["5", "1", "1"])
     assert menu.loop(ctx) == 0
     assert fake.modules() == ["-m vienna_daily.devtools.doctor"]
 

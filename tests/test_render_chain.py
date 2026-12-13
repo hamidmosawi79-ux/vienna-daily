@@ -448,6 +448,20 @@ def test_a_shot_read_only_in_part_is_never_rendered(
     assert not list(tmp_path.glob("*-video.mp4"))
 
 
+def test_a_shot_without_its_window_is_a_chain_error(
+    plan: ShotPlan, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of 2026-12-08: a missing 9:16 window raised a bare StopIteration."""
+    monkeypatch.setattr(chain, "OUTPUT_FPS", 2.0)
+    wide_only = [w for w in shot_windows(plan, plan.shots[0].id) if w.profile == "16:9"]
+    monkeypatch.setattr(chain, "shot_windows", lambda _plan, _id: wide_only)
+    with pytest.raises(ChainError, match=r"shot s\d{3} has no 9:16 window for vertical_9x16"):
+        render_videos(plan, PROFILES, synthetic(), store(plan, tmp_path / "m"), S,
+                      VideoSettings(), Tools.find(), tmp_path,
+                      {"long_16x9": "libx264", "vertical_9x16": "libx264"},
+                      overlay=OVERLAY, output_dir=tmp_path / "platforms")  # fmt: skip
+
+
 def test_the_chain_end_to_end(
     plan: ShotPlan, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
