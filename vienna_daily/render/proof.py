@@ -224,9 +224,9 @@ def prove_shot(
             middle = last
     if first is None or last is None:
         raise ProofError(f"shot {shot.id}: no frame could be read from {shot.clip}")
-    if proof.detected < 0.9 * expected - 1:  # a shot only partly read is no proof
-        raise ProofError(f"shot {shot.id}: only {proof.detected} of about {expected} "
-                         f"frames were read from {shot.clip}")  # fmt: skip
+    if proof.detected != expected:  # the render's masks need exactly these frames (privacy_masks)
+        raise ProofError(f"shot {shot.id}: {proof.detected} frames were read from {shot.clip}, "
+                         f"the shot needs {expected}")  # fmt: skip
     reject = f"reject: {shot.id} {name} {shot.start:.0f} {shot.end:.0f}"
     for label, pick in (("start", first), ("middle", middle or last), ("end", last)):
         at, image, areas, people = pick

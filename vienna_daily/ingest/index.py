@@ -257,18 +257,24 @@ def scan(
     files = list(files)
     if not files:
         raise IngestError("No source files to scan; the clip index was not changed")
+    present: list[Path] = []  # the files that were there when read (see mark_missing below)
     for path in files:
-        stat = path.stat()
+        try:
+            stat = path.stat()
+            digest = fingerprint(path, stat.st_size)
+        except FileNotFoundError:  # gone since it was listed: missing, not an error
+            log.warning("Vanished during the scan, not indexed: %s", path)
+            continue
+        present.append(path)
         existing = index.get(path)
         if (
             existing is not None
             and existing.status == STATUS_OK
             and (existing.size, existing.mtime_ns) == (stat.st_size, stat.st_mtime_ns)
-            and existing.fingerprint == fingerprint(path, stat.st_size)
+            and existing.fingerprint == digest
         ):
             result.skipped.append(str(path))
             continue
-        digest = fingerprint(path, stat.st_size)
         # Any change (size, mtime or fingerprint) means the old proxy no longer applies.
         keep_proxy = (
             existing is not None
@@ -300,7 +306,9 @@ def scan(
             raise
         index.put(_record({**common, "status": STATUS_OK, "info": info}))
         result.indexed.append(str(path))
-    result.missing = index.mark_missing(files)
+    if not present:  # every file vanished during the scan: changes nothing (as an empty list)
+        raise IngestError("No source files to scan; the clip index was not changed")
+    result.missing = index.mark_missing(present)
     for name in result.missing:
         log.warning("No longer in the source (marked missing, row kept): %s", name)
     return result

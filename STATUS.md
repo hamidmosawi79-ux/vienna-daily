@@ -411,6 +411,18 @@ their own git worktree and log the commit SHA.
   privacy engineering (street-footage faces/plates), code review, and research synthesis
   (grounded Daily Facts). Skipped editing/marketing and browser/API-specialist agents that
   do not fit the current FFmpeg/Python pipeline.
+- Claude Code subagents in `.claude/agents/` (code-reviewer, privacy-engineer,
+  minimal-change-engineer, fact-checker), project-scoped wrappers over the `.github/agents`
+  personas. Backend-architect and API-tester are not activated (no backend/API work yet).
+- PR #61's review fixes ported to PR #60 (2026-12-13): the proof refuses any shot whose
+  detected frame count differs from what the render's masks need (it accepted up to 10 %
+  fewer); `daily_fact --approve/--reject` never creates an empty content.db; a source file
+  that vanishes during `ingest --scan` is skipped, not an error (all vanished: nothing
+  changes); a shot without its 9:16 window is a ChainError, not StopIteration. PR #61's
+  loudness `-v error` fix does not apply here (single-pass loudnorm). PR #61 is superseded.
+- Independent review of PR #60 (2026-12-13), open blockers for the first real render:
+  the black-frame QA check runs ffmpeg at `-v error`, which hides blackdetect's lines, so it
+  can never fail; loudness and audio/video duration are never measured after the mux.
 
 ## Next
 - Stage 7 final-render implementation is locally validated (2026-12-09): the Persian menu

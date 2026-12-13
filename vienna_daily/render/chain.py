@@ -599,7 +599,12 @@ def _render_videos(
             continue
         windows = shot_windows(plan, shot.id)
         kind = {name: "9:16" if plan.profiles[name].vertical else "16:9" for name in uses}
-        window = {name: next(w for w in windows if w.profile == kind[name]) for name in uses}
+        window: dict[str, Window] = {}
+        for name in uses:
+            picked = next((w for w in windows if w.profile == kind[name]), None)
+            if picked is None:  # a plan without this shot's window: an error, not StopIteration
+                raise ChainError(f"shot {shot.id} has no {kind[name]} window for {name}")
+            window[name] = picked
         box = region(windows)
         assert box is not None  # shot_windows gives a window for every profile in use
         total = round((shot.end - shot.start) * OUTPUT_FPS)
