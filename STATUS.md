@@ -420,9 +420,22 @@ their own git worktree and log the commit SHA.
   that vanishes during `ingest --scan` is skipped, not an error (all vanished: nothing
   changes); a shot without its 9:16 window is a ChainError, not StopIteration. PR #61's
   loudness `-v error` fix does not apply here (single-pass loudnorm). PR #61 is superseded.
-- Independent review of PR #60 (2026-12-13), open blockers for the first real render:
-  the black-frame QA check runs ffmpeg at `-v error`, which hides blackdetect's lines, so it
-  can never fail; loudness and audio/video duration are never measured after the mux.
+- Independent review of PR #60 (2026-12-13), both blockers fixed (tests on real ffmpeg
+  encodes, tests/test_render_qa.py):
+  - black frames: blackdetect ran at `-v error` (its lines are info level), so the check
+    never failed; it also had `pix_th=0.98` (nearly every pixel "black") instead of
+    `pic_th=0.98`. Now info level, pix_th 0.10 / pic_th 0.98, and a black stretch of
+    `video.fade_seconds` (0.5 s) or longer fails (a section fade is black a few frames only).
+  - audio: QA now requires one AAC 48 kHz stereo stream within 0.1 s of the video length
+    and measures integrated loudness / true peak after the mux (-16 +/- 1.5 LUFS, <= -1.0
+    dBTP); silent-only renders are not measured. The mux pads each shot's audio to the shot
+    length (a short source track used to shift every later shot earlier).
+  - found while testing: a profile whose shots are all silent could not be muxed (loudnorm
+    turns digital silence into NaN, AAC refuses it); loudnorm now runs only when a shot has
+    sound.
+  - Open (should-fix, from the same review): a failed mux/QA leaves a silent MP4 and blocks a
+    re-render with no clean-up hint; `config_sha256` skips missing files; QSV rate checks.
+  - Lead to decide: loudness target is -16 LUFS in code; the Stage 7 note said -14 LUFS.
 
 ## Next
 - Stage 7 final-render implementation is locally validated (2026-12-09): the Persian menu

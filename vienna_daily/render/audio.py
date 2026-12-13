@@ -9,6 +9,11 @@ from pathlib import Path
 from vienna_daily.contracts.scenes import Shot
 from vienna_daily.scenes.analysis import Tools
 
+LOUDNESS_I = -16.0  # integrated loudness target (LUFS), used by the mux and by QA
+LOUDNESS_TP = -1.5  # true-peak ceiling (dBTP)
+LOUDNESS_LRA = 11.0
+LOUDNORM = f"loudnorm=I={LOUDNESS_I:g}:TP={LOUDNESS_TP:g}:LRA={LOUDNESS_LRA:g}"
+
 
 class AudioError(Exception):
     """The final audio track could not be created."""
@@ -39,12 +44,17 @@ def mux_audio(
         filters.append(
             f"[{source_index}:a]atrim=start={shot.start:.6f}:"
             f"duration={shot.end - shot.start:.6f},asetpts=PTS-STARTPTS,"
-            f"aresample=48000,aformat=channel_layouts=stereo[a{index}]"
+            f"aresample=48000,aformat=channel_layouts=stereo,"
+            # a source whose audio ends early is padded with silence to the shot's length,
+            # so every later shot keeps its place against the picture
+            f"apad=whole_dur={shot.end - shot.start:.6f}[a{index}]"
         )
         source_index += 1
 
     labels = "".join(f"[a{i}]" for i in range(len(shots)))
-    filters.append(f"{labels}concat=n={len(shots)}:v=0:a=1,loudnorm=I=-16:TP=-1.5:LRA=11[aout]")
+    # loudnorm turns pure digital silence into NaN, which the AAC encoder refuses
+    level = f",{LOUDNORM}" if any(shot.audio_lufs is not None for shot in shots) else ""
+    filters.append(f"{labels}concat=n={len(shots)}:v=0:a=1{level}[aout]")
     command.extend(
         [
             "-filter_complex",

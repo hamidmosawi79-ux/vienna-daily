@@ -36,7 +36,12 @@ from vienna_daily.edit.profiles import (
 )
 from vienna_daily.ingest.errors import IngestConfigError
 from vienna_daily.ingest.settings import load_ingest_settings
-from vienna_daily.render.audio import AudioError, mux_audio
+from vienna_daily.render.audio import (
+    LOUDNESS_I,
+    LOUDNORM,
+    AudioError,
+    mux_audio,
+)
 from vienna_daily.render.chain import ChainError, load_video_settings, render_videos
 from vienna_daily.render.detectors import versions
 from vienna_daily.render.inputs import (
@@ -50,6 +55,10 @@ from vienna_daily.render.privacy_masks import MaskStore
 from vienna_daily.render.privacy_settings import PrivacyConfigError, load_privacy_settings
 from vienna_daily.render.proof import stream
 from vienna_daily.scenes.analysis import AnalysisError, Tools
+
+AUDIO_SYNC_SECONDS = 0.1  # audio vs picture length: one frame plus AAC framing, with margin
+LOUDNESS_TOLERANCE_LU = 1.5  # one-pass loudnorm lands within about 1 LU of its target
+LOUDNESS_MAX_PEAK = -1.0  # dBTP: the -1.5 ceiling plus AAC encoding overshoot
 
 
 class FinalRenderError(Exception):
@@ -71,11 +80,18 @@ def qa_output(
     path: Path,
     profile: Any,
     encoder: Encoder,
+    *,
+    max_black_seconds: float,
+    expect_sound: bool,
 ) -> tuple[QaCheck, ...]:
-    """Run the profile, audio and black-frame gates for one finished video."""
+    """Run the profile, audio, loudness and black-frame gates for one finished video.
+
+    `max_black_seconds`: a black stretch this long or longer fails (a section fade dips to
+    black for a few frames only). `expect_sound`: False when every shot has a silent track,
+    so the loudness of silence is not measured.
+    """
     problems = verify_output(path, profile, tools.run, True, encoder)
     profile_check = QaCheck(name="profile", ok=not problems, detail="; ".join(problems))
-
     duration_check = QaCheck(
         name="duration",
         ok=not any(problem.startswith("duration ") for problem in problems),
@@ -84,65 +100,100 @@ def qa_output(
             "within configured range",
         ),
     )
+    return (
+        profile_check,
+        duration_check,
+        _audio_check(tools, path),
+        _loudness_check(tools, path, expect_sound),
+        _black_check(tools, path, max_black_seconds),
+    )
 
+
+def _audio_check(tools: Tools, path: Path) -> QaCheck:
+    """One AAC 48 kHz stereo stream, as long as the picture (within AUDIO_SYNC_SECONDS)."""
     try:
         done = tools.run(
-            [
-                tools.ffprobe,
-                "-v",
-                "error",
-                "-select_streams",
-                "a:0",
-                "-show_entries",
-                "stream=codec_name,sample_rate,channels",
-                "-of",
-                "json",
-                str(path),
-            ],
-            capture_output=True,
-            timeout=120,
-            check=False,
-        )
-        audio_data = json.loads(done.stdout) if done.returncode == 0 else {}
-        streams = audio_data.get("streams", []) if isinstance(audio_data, dict) else []
-        audio_ok = len(streams) == 1
-        audio_detail = "AAC audio stream present" if audio_ok else "no usable AAC audio stream"
+            [tools.ffprobe, "-v", "error", "-show_entries",
+             "stream=codec_type,codec_name,sample_rate,channels,duration",
+             "-of", "json", str(path)],
+            capture_output=True, timeout=120, check=False,
+        )  # fmt: skip
+        data = json.loads(done.stdout) if done.returncode == 0 else {}
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
-        audio_ok = False
-        audio_detail = str(exc)
-    audio_check = QaCheck(name="audio", ok=audio_ok, detail=audio_detail)
+        return QaCheck(name="audio", ok=False, detail=f"ffprobe failed: {exc}")
+    streams = data.get("streams", []) if isinstance(data, dict) else []
+    audio = [s for s in streams if s.get("codec_type") == "audio"]
+    video = [s for s in streams if s.get("codec_type") == "video"]
+    if len(audio) != 1 or len(video) != 1:
+        detail = f"{len(audio)} audio and {len(video)} video streams, need 1 each"
+        return QaCheck(name="audio", ok=False, detail=detail)
+    a = audio[0]
+    found = (a.get("codec_name"), str(a.get("sample_rate")), a.get("channels"))
+    if found != ("aac", "48000", 2):
+        return QaCheck(name="audio", ok=False,
+                       detail=f"audio is {found[0]} {found[1]} Hz {found[2]} ch, "
+                              "need aac 48000 Hz 2 ch")  # fmt: skip
+    try:
+        gap = abs(float(a["duration"]) - float(video[0]["duration"]))
+    except (KeyError, TypeError, ValueError):
+        return QaCheck(name="audio", ok=False, detail="audio or video duration unknown")
+    if gap > AUDIO_SYNC_SECONDS:
+        return QaCheck(name="audio", ok=False,
+                       detail=f"audio and video lengths differ by {gap:.3f} s")  # fmt: skip
+    return QaCheck(name="audio", ok=True,
+                   detail=f"aac 48000 Hz stereo, {gap:.3f} s from the video length")  # fmt: skip
 
+
+def _loudness_check(tools: Tools, path: Path, expect_sound: bool) -> QaCheck:
+    """Measure the finished track: integrated loudness and true peak against the mux target."""
+    if not expect_sound:
+        return QaCheck(name="loudness", ok=True, detail="silent track (no shot has sound)")
+    try:  # loudnorm prints its JSON at info level: -v error would hide it
+        done = tools.run(
+            [tools.ffmpeg, "-hide_banner", "-nostats", "-v", "info", "-nostdin", "-i",
+             str(path), "-map", "0:a:0", "-af", f"{LOUDNORM}:print_format=json",
+             "-f", "null", "-"],
+            capture_output=True, timeout=600, check=False,
+        )  # fmt: skip
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return QaCheck(name="loudness", ok=False, detail=f"cannot measure loudness: {exc}")
+    stderr = (done.stderr or b"").decode("utf-8", "replace")
+    start, end = stderr.rfind("{"), stderr.rfind("}")
+    try:
+        if done.returncode != 0 or start < 0 or end < start:
+            raise ValueError("no loudnorm measurement in the ffmpeg output")
+        measured = json.loads(stderr[start : end + 1])
+        lufs, peak = float(measured["input_i"]), float(measured["input_tp"])
+    except (KeyError, TypeError, ValueError) as exc:
+        return QaCheck(name="loudness", ok=False, detail=f"{exc}: {stderr[-200:].strip()}")
+    ok = abs(lufs - LOUDNESS_I) <= LOUDNESS_TOLERANCE_LU and peak <= LOUDNESS_MAX_PEAK
+    return QaCheck(name="loudness", ok=ok,
+                   detail=f"{lufs:.1f} LUFS (target {LOUDNESS_I:g} +/- "
+                          f"{LOUDNESS_TOLERANCE_LU:g}), true peak {peak:.1f} dBTP "
+                          f"(max {LOUDNESS_MAX_PEAK:g})")  # fmt: skip
+
+
+def _black_check(tools: Tools, path: Path, max_black_seconds: float) -> QaCheck:
+    """blackdetect at info level (its lines are not logged at -v error). pix_th: a pixel
+    darker than 10 % is black; pic_th: a frame is black when 98 % of its pixels are."""
     try:
         done = tools.run(
-            [
-                tools.ffmpeg,
-                "-v",
-                "error",
-                "-nostdin",
-                "-i",
-                str(path),
-                "-vf",
-                "blackdetect=d=0.1:pix_th=0.98",
-                "-an",
-                "-f",
-                "null",
-                "-",
-            ],
-            capture_output=True,
-            timeout=120,
-            check=False,
-        )
-        stderr = (done.stderr or b"").decode("utf-8", "replace")
-        no_black = done.returncode == 0 and "black_start:" not in stderr
-        black_check = QaCheck(
-            name="no_black_frames",
-            ok=no_black,
-            detail="no black frame sequence detected" if no_black else stderr[-300:].strip(),
-        )
+            [tools.ffmpeg, "-hide_banner", "-nostats", "-v", "info", "-nostdin", "-i",
+             str(path), "-vf", f"blackdetect=d={max_black_seconds:g}:pix_th=0.10:pic_th=0.98",
+             "-an", "-f", "null", "-"],
+            capture_output=True, timeout=600, check=False,
+        )  # fmt: skip
     except (OSError, subprocess.TimeoutExpired) as exc:
-        black_check = QaCheck(name="no_black_frames", ok=False, detail=str(exc))
-
-    return profile_check, duration_check, audio_check, black_check
+        return QaCheck(name="no_black_frames", ok=False, detail=str(exc))
+    stderr = (done.stderr or b"").decode("utf-8", "replace")
+    if done.returncode != 0:
+        return QaCheck(name="no_black_frames", ok=False,
+                       detail=f"ffmpeg failed: {stderr[-300:].strip()}")  # fmt: skip
+    black = [line.strip() for line in stderr.splitlines() if "black_start:" in line]
+    if black:
+        return QaCheck(name="no_black_frames", ok=False, detail="; ".join(black)[:300])
+    return QaCheck(name="no_black_frames", ok=True,
+                   detail=f"no black stretch of {max_black_seconds:g} s or longer")  # fmt: skip
 
 
 def write_render_manifest(
@@ -318,6 +369,7 @@ def _final_render(
 
     try:
         with recorder:
+            video_settings = load_video_settings()
             chain = render_videos(
                 plan,
                 profiles,
@@ -330,7 +382,7 @@ def _final_render(
                     tools,
                 ),
                 privacy,
-                load_video_settings(),
+                video_settings,
                 tools,
                 paths.work_dir / "render" / item.path.stem,
                 overlay=fact.spec,
@@ -350,7 +402,15 @@ def _final_render(
                     temp.replace(video)
 
                     profile_video = chain.videos[profile_name]
-                    qa = qa_output(tools, video, profile, profile_video.encoder)
+                    qa = qa_output(
+                        tools,
+                        video,
+                        profile,
+                        profile_video.encoder,
+                        # a section fade is black for a few frames only, never this long
+                        max_black_seconds=max(0.1, video_settings.fade_seconds),
+                        expect_sound=any(shot.audio_lufs is not None for shot in shots),
+                    )
                     manifest_path = video.with_suffix(".json")
                     used_shots = tuple(
                         RenderedShot(id=shot.id, clip=shot.clip, start=shot.start, end=shot.end)
