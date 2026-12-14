@@ -510,6 +510,16 @@ their own git worktree and log the commit SHA.
     misses at the labelled frames 575 -> 223; uncovered labelled faces 3, flagged old 1
     (f008), new 1 (f008): no labelled face loses its flag (f013/f014, a 10 px face, were
     flagged by neither, as before).
+  - privacy-engineer review of PR #66 (masks unchanged; mask_key does not hash `proof`), all
+    fixed: a distance match now needs the same kind and widths within 2x, measured in the
+    NARROWER box's width (a wide person box took over a stranger's small face); a box joins a
+    group only via its first (largest) box (a queue chained into one group); near misses
+    seen in < min_seen frames are counted (summary page, proof.json `near_misses_not_shown`),
+    never dropped silently; tiles numbered 1, 2, 3 as shown.
+  - A bypass (show short near misses when large or high-scoring) was measured on s014/s015:
+    face >= 24 px would add 177/133 tiles per shot, score >= 0.32 would add 45/35 (about
+    1,200 over the plan): the flood again. Lead decision 2026-12-14: no bypass. Shown after
+    the fixes: s014 31, s015 10. Known limit, as before: a face never found is never flagged.
 - 2026-12-14: the corrected 2026-12-07 wording was saved as a draft (verification SUPPORTED,
   writer "human"), but the screen showed wien.info, the tourism board, because it came first
   in the verify sources. Lead decision: prefer wien.gv.at. The on-screen source is now the

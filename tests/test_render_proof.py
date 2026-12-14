@@ -123,6 +123,58 @@ def test_a_small_jittering_box_stays_one_track() -> None:
     assert proof.distance(far, tracks[0].last) > S.proof.track_reach
 
 
+def test_a_stranger_never_takes_over_a_wide_track() -> None:
+    """Review of PR #66: a 400 px person box once reached a small face 300 px away."""
+    tracks: list[proof.Track] = []
+    wide = Box("near_person", 100, 100, 400, 800, 0.25)
+    proof.follow(tracks, [wide], 1, S)
+    stranger = Box("near_face", 400, 120, 20, 20, 0.3)  # inside one person-width, not the face
+    proof.follow(tracks, [stranger], 2, S)  # the person's box dropped out this frame
+    assert len(tracks) == 2
+    big_face = Box("near_face", 410, 120, 60, 60, 0.3)  # same kind, 3x as wide, close by
+    proof.follow(tracks, [big_face], 3, S)
+    assert len(tracks) == 3
+    assert not proof.alike(stranger, big_face)
+    assert proof.alike(stranger, Box("near_face", 0, 0, 39, 39, 0.3))
+
+
+def test_a_queue_of_people_never_chains_into_one_group() -> None:
+    queue = [Box("near_person", 100 + 30 * i, 100, 50 - i, 200, 0.25) for i in range(3)]
+    groups = proof.group(queue, S)  # each lies 0.4 inside the one before: no group
+    assert len(groups) == 3
+    chain = [Box("near_person", x, 100, w, 200, 0.25) for x, w in ((100, 50), (120, 49), (145, 48))]
+    # B lies 0.6 inside A; C lies 0.5 inside B but only 0.1 inside A: C is someone else
+    assert sorted(len(g) for g in proof.group(chain, S)) == [1, 2]
+
+
+def test_short_near_misses_are_counted_and_the_shown_ones_numbered(tmp_path: Path) -> None:
+    long = a_plan(tmp_path).shots[0]
+    shot = long.model_copy(update={"end": long.start + 0.4})  # 6 detected frames
+    steady = Box("near_face", 3000, 100, 40, 40, 0.3)
+    flicker = Box("near_face", 200, 900, 40, 40, 0.3)  # far away: its own track
+
+    class Mixed(FakeDetectors):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.n = 0
+
+        def detect(self, image: Any) -> list[Box]:
+            self.n += 1
+            return [flicker, steady] if self.n == 1 else [steady]
+
+    result = proof.prove_shot(shot, [WIDE], frames_of(), Mixed(), S, SIZE)  # type: ignore[arg-type]
+    assert (len(result.people), result.hidden) == (1, 1)
+    shown = result.people[0]
+    assert shown.last == steady and shown.tile is not None
+    assert f"NEAR FACE {proof.NUMBER} " in shown.caption  # the number: drawn once known
+    numbered = np.zeros_like(shown.tile)
+    proof.caption(numbered, shown.caption.replace(proof.NUMBER, "1"))  # what the tile shows
+    bar = slice(proof.TILE[1] - 22, proof.TILE[1])
+    assert np.array_equal(numbered[bar], shown.tile[bar])  # numbered 1, not 2 (the hidden one)
+    assert any(line.startswith("1 short near miss(es) NOT shown")
+               for line in proof.summary_lines([result]))  # fmt: skip
+
+
 def test_grouping_changes_only_the_flags_never_the_masks(tmp_path: Path) -> None:
     long = a_plan(tmp_path).shots[0]
     shot = long.model_copy(update={"end": long.start + 0.3})
