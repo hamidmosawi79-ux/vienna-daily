@@ -499,5 +499,10 @@ their own git worktree and log the commit SHA.
     boxes are never pixelated, so fixing this changes only what the proof shows. Proposed:
     group near boxes per frame + size-relative tracking, measured on 2-3 plan shots; lead to
     decide.
+- 2026-12-14: the corrected 2026-12-07 wording was saved as a draft (verification SUPPORTED,
+  writer "human"), but the screen showed wien.info, the tourism board, because it came first
+  in the verify sources. Lead decision: prefer wien.gv.at. The on-screen source is now the
+  resolved official source listed FIRST in `official_domains` (config order: wien.gv.at,
+  wienerlinien.at, ..., wien.info last).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).
