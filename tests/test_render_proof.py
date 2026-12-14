@@ -138,6 +138,62 @@ def test_pages_hold_twelve_tiles() -> None:
     assert len(sheets) == 2 and sheets[0].shape == (3 * 360, 4 * 640, 3)
 
 
+def test_the_page_spool_writes_each_page_as_soon_as_it_is_full(tmp_path: Path) -> None:
+    folder = tmp_path / proof.SPOOL
+    folder.mkdir()
+    (folder / "page-00009.png").write_bytes(b"stale")  # from a run that stopped
+    spool = proof.PageSpool(folder)
+    assert list(folder.iterdir()) == []
+    tile = np.zeros((proof.TILE[1], proof.TILE[0], 3), np.uint8)
+    spool.add([tile] * (proof.COLUMNS * proof.ROWS))
+    assert [p.name for p in folder.iterdir()] == ["page-00001.png"]  # on disk at once
+    spool.add([tile])
+    assert len(list(folder.iterdir())) == 1  # a partly filled page waits
+    assert [p.name for p in spool.close()] == ["page-00001.png", "page-00002.png"]
+    assert spool.close() == spool.files  # nothing left to write
+
+
+def test_prove_keeps_no_tile_in_memory_and_puts_the_summary_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = a_plan(tmp_path / "used")
+    near = Box("near_person", 2000, 100, 40, 200, 0.25)  # one flagged near miss per shot
+    folder = tmp_path / "proof"
+    folder.mkdir()
+    (folder / "proof-99.png").write_bytes(b"old")  # a re-run replaces the sheets
+    proved: list[proof.ShotProof] = []
+    real = proof.prove_shot
+
+    def keep(*args: Any) -> proof.ShotProof:
+        proved.append(real(*args))
+        return proved[-1]
+
+    monkeypatch.setattr(proof, "prove_shot", keep)
+    key = privacy_masks.mask_key("0" * 64, S, "ffmpeg version test")
+    summary = proof.prove(plan, key, frames_of(), FakeDetectors([near]), S, folder)  # type: ignore[arg-type]  # the fake has detect() only
+    assert len(proved) == len(plan.shots)
+    assert all(p.tiles == [] and all(t.tile is None for t in p.people) for p in proved)
+    first = len(proof.summary_pages(proved))
+    expected = first + math.ceil(len(plan.shots) * (3 + 1) / (proof.COLUMNS * proof.ROWS))
+    names = sorted(p.name for p in folder.glob("proof-*.png"))
+    assert names == [f"proof-{i:02d}.png" for i in range(1, expected + 1)]
+    assert summary["sheets"] == expected and summary["near_misses"] == len(plan.shots)
+    assert not (folder / proof.SPOOL).exists() and not (folder / "proof-99.png").exists()
+
+
+def test_over_99_sheets_are_named_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = a_plan(tmp_path / "used")
+    crowd = [Box("near_person", 100 + 120 * i, 100, 40, 200, 0.25) for i in range(30)]
+    monkeypatch.setattr(proof, "COLUMNS", 1)  # one tile per sheet
+    monkeypatch.setattr(proof, "ROWS", 1)
+    key = privacy_masks.mask_key("0" * 64, S, "ffmpeg version test")
+    summary = proof.prove(plan, key, frames_of(), FakeDetectors(crowd), S, tmp_path / "proof")  # type: ignore[arg-type]  # the fake has detect() only
+    count = summary["sheets"]
+    assert count >= 100
+    names = sorted(p.name for p in (tmp_path / "proof").glob("proof-*.png"))
+    assert names == [f"proof-{i:0{len(str(count))}d}.png" for i in range(1, count + 1)]
+
+
 def test_frames_are_streamed_from_the_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

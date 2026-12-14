@@ -286,6 +286,42 @@ def stream(tools: Tools) -> Frames:
     return frames
 
 
+SPOOL = ".pages"  # tile pages written while detecting, numbered after the summary at the end
+
+
+class PageSpool:
+    """Tile pages written to disk as soon as COLUMNS x ROWS tiles are ready, so memory holds
+    at most one shot's tiles and one page, never the whole proof (a 30-shot plan with
+    thousands of near misses ran out of memory building every page at once)."""
+
+    def __init__(self, folder: Path) -> None:
+        if folder.exists():
+            shutil.rmtree(folder)  # pages of an earlier run that stopped: rebuildable work data
+        folder.mkdir(parents=True)
+        self.folder = folder
+        self.files: list[Path] = []
+        self._tiles: list[np.ndarray[Any, Any]] = []
+
+    def add(self, tiles: Sequence[np.ndarray[Any, Any]]) -> None:
+        for tile in tiles:
+            self._tiles.append(tile)
+            if len(self._tiles) == COLUMNS * ROWS:
+                self._write()
+
+    def close(self) -> list[Path]:
+        """Write the last, partly filled page; the page files in order."""
+        if self._tiles:
+            self._write()
+        return self.files
+
+    def _write(self) -> None:
+        (page,) = pages(self._tiles)
+        path = self.folder / f"page-{len(self.files) + 1:05d}.png"
+        write_png(path, page)
+        self.files.append(path)
+        self._tiles = []
+
+
 def pages(tiles: Sequence[np.ndarray[Any, Any]]) -> list[np.ndarray[Any, Any]]:
     out = []
     per = COLUMNS * ROWS
@@ -335,21 +371,32 @@ def prove(
     """Detect every shot, write the sheets, the masks and proof.json; returns the summary."""
     sizes = {c.path: (c.upright_width, c.upright_height) for c in plan.clips}
     shots: list[ShotProof] = []
+    spool = PageSpool(folder / SPOOL)
     started = time.perf_counter()
     for shot in plan.shots:
-        shots.append(prove_shot(shot, shot_windows(plan, shot.id), frames, detectors, s,
-                                sizes[shot.clip]))  # fmt: skip
-        print(f"{shot.id}: {shots[-1].detected} frames, {len(shots[-1].people)} near misses "
-              f"({len(shots[-1].flagged_frames)} frames)", flush=True)  # fmt: skip
+        done = prove_shot(shot, shot_windows(plan, shot.id), frames, detectors, s,
+                          sizes[shot.clip])  # fmt: skip
+        spool.add(done.tiles)  # on disk now: drop the shot's images from memory
+        done.tiles = []
+        for track in done.people:
+            track.tile = None
+        shots.append(done)
+        print(f"{shot.id}: {done.detected} frames, {len(done.people)} near misses "
+              f"({len(done.flagged_frames)} frames)", flush=True)  # fmt: skip
     seconds = time.perf_counter() - started
-    folder.mkdir(parents=True, exist_ok=True)
+    tile_pages = spool.close()
     for old in folder.glob("proof-*.png"):
         old.unlink()  # a re-run replaces the sheets (rebuildable work data)
     if (folder / MASKS).exists():  # the old masks go first: never beside new sheets
         shutil.rmtree(folder / MASKS)
-    sheets = summary_pages(shots) + pages([t for p in shots for t in p.tiles])
-    for i, page in enumerate(sheets, 1):
-        write_png(folder / f"proof-{i:02d}.png", page)
+    first_pages = summary_pages(shots)
+    count = len(first_pages) + len(tile_pages)
+    width = max(2, len(str(count)))  # 850 sheets: proof-001 ... proof-850, in order by name
+    for i, page in enumerate(first_pages, 1):
+        write_png(folder / f"proof-{i:0{width}d}.png", page)
+    for i, path in enumerate(tile_pages, len(first_pages) + 1):
+        path.replace(folder / f"proof-{i:0{width}d}.png")
+    shutil.rmtree(folder / SPOOL)
     detected = sum(p.detected for p in shots)
     summary: dict[str, Any] = {
         "plan": plan.date,
@@ -359,7 +406,7 @@ def prove(
         "mask_key": key,
         "frames_detected": detected,
         "seconds_per_frame": seconds / detected if detected else 0.0,
-        "sheets": len(sheets),
+        "sheets": count,
         "near_misses": sum(len(p.people) for p in shots),
         "flagged_frames": sum(len(p.flagged_frames) for p in shots),
         "shots": [{"shot": p.shot, "clip": p.clip, "start": p.start, "end": p.end,
