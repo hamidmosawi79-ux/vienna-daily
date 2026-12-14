@@ -65,5 +65,10 @@ proof:                        # the lead's proof sheet (render/proof.py) before 
   min_head_cover: 0.5         # a near miss (a face, or a person's head area) is flagged when
                               # less of it is pixelated and its face could be readable
                               # (fallback.margin x need.min_face_px)
-  track_iou: 0.3              # one tile per near miss per shot: a box overlapping this much
-  track_gap: 4                # is the same one up to this many detected frames later
+  track_iou: 0.3              # one tile per near miss per shot: a box overlapping this much,
+  track_reach: 1.0            # or whose centre is within this many box widths, is the same
+  track_gap: 15               # one up to this many detected frames later (about 1 s)
+  group_overlap: 0.5          # near boxes of one frame are one near miss when this share of
+                              # the smaller lies inside the other (13 face / 7 person passes)
+  min_seen: 5                 # shown only when seen in at least this many detected frames
+                              # (lead 2026-12-14; about 1/3 s at every_nth_frame 2)

@@ -499,5 +499,16 @@ their own git worktree and log the commit SHA.
     boxes are never pixelated, so fixing this changes only what the proof shows. Proposed:
     group near boxes per frame + size-relative tracking, measured on 2-3 plan shots; lead to
     decide.
+  - Built (lead 2026-12-14): near boxes of one frame that lie mostly inside each other are one
+    near miss (`proof.group_overlap` 0.5); tracks match on overlap OR centre within
+    `proof.track_reach` (1.0) box widths, gap `track_gap` 15 (was 4); a near miss is shown
+    only when seen in >= `proof.min_seen` (5) detected frames. Masks unchanged (test).
+  - Measured on the 3 busiest plan shots (s014/s015/s020, old rule reproduced exactly:
+    622/645/665): grouping + tracking 320/418/395; 99.9 % are weak FACES, 60-80 % seen in one
+    frame only, ~60 % score 0.20-0.25; seen in >= 5 frames: 38/22/37.
+  - Check set (100 labelled frames, +-0.67 s around each detected as the proof does): near
+    misses at the labelled frames 575 -> 223; uncovered labelled faces 3, flagged old 1
+    (f008), new 1 (f008): no labelled face loses its flag (f013/f014, a 10 px face, were
+    flagged by neither, as before).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).
