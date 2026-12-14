@@ -62,9 +62,11 @@ ranking_words:
 
 # Official sources. Recorded per fact (verification.official_source) for the human review,
 # and preferred for the on-screen "Source:". Subdomains count (www.wien.gv.at).
+# ORDER MATTERS: among the official sources a fact has, the one listed first here is shown
+# (lead 2026-12-13: the city's own sites before the tourism board wien.info).
 official_domains:
-  - wienerlinien.at
   - wien.gv.at
+  - wienerlinien.at
   - statistik.at
   - oesterreich.gv.at
   - parlament.gv.at

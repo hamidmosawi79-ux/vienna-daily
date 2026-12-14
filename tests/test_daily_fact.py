@@ -726,6 +726,27 @@ def test_source_domain_prefers_resolved_official() -> None:
     assert source_domain([unresolved_official, wiki], [wiki], ()) == "en.wikipedia.org"
 
 
+def test_the_official_source_listed_first_in_the_config_is_shown() -> None:
+    """The 2026-12-07 case: wien.info came before wien.gv.at in the verify sources."""
+    tourism = Source("wien.info", "https://www.wien.info/en/water", True)
+    city = Source("wien.gv.at", "https://www.wien.gv.at/umwelt/wasserkraftwerke", True)
+    other_city = Source("wien.gv.at", "https://www.wien.gv.at/other", True)
+    domains = ("wien.gv.at", "statistik.at", "wien.info")
+    assert source_domain([], [tourism, city], domains) == "wien.gv.at"
+    assert source_domain([tourism], [city], domains) == "wien.gv.at"  # verify may win
+    assert source_domain([tourism], [], domains) == "wien.info"  # official, if nothing better
+    assert source_domain([city], [other_city], domains) == "wien.gv.at"
+    sub = Source("wasser.wien.gv.at", "https://wasser.wien.gv.at/x", True)
+    assert source_domain([tourism, sub], [], domains) == "wasser.wien.gv.at"  # subdomains count
+    unresolved_city = Source("wien.gv.at", REDIRECT + "u", False)
+    assert source_domain([unresolved_city, tourism], [], domains) == "wien.info"
+
+
+def test_the_config_lists_the_city_before_the_tourism_board() -> None:
+    domains = load_content_settings().official_domains
+    assert domains.index("wien.gv.at") < domains.index("wien.info")
+
+
 def test_official_verify_source_is_shown_and_flagged(store: FactStore, brand: Brand) -> None:
     research_sources = [("wikipedia.org", REDIRECT + "w")]
     opener = redirect_opener(

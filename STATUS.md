@@ -487,5 +487,10 @@ their own git worktree and log the commit SHA.
   and one fresh verification, needs an official on-screen source, records
   `models.writing = "human"`, and stays a draft until the lead approves it. A review prompt
   without a terminal (closed input) now means "no change" instead of a traceback.
+- 2026-12-14: the corrected 2026-12-07 wording was saved as a draft (verification SUPPORTED,
+  writer "human"), but the screen showed wien.info, the tourism board, because it came first
+  in the verify sources. Lead decision: prefer wien.gv.at. The on-screen source is now the
+  resolved official source listed FIRST in `official_domains` (config order: wien.gv.at,
+  wienerlinien.at, ..., wien.info last).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).

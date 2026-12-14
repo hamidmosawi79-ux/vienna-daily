@@ -200,8 +200,18 @@ def is_official(source: Source, official_domains: Sequence[str]) -> bool:
 
 def is_official_domain(domain: str, official_domains: Sequence[str]) -> bool:
     """True if `domain` is an official domain or a subdomain of one."""
+    return official_rank(domain, official_domains) is not None
+
+
+def official_rank(domain: str, official_domains: Sequence[str]) -> int | None:
+    """The position in `official_domains` of the first entry `domain` is (or is a subdomain
+    of); None if it is not official. A lower rank is preferred on screen."""
     host = domain.lower()
-    return any(host == known or host.endswith("." + known) for known in official_domains)
+    return next(
+        (i for i, known in enumerate(official_domains)
+         if host == known or host.endswith("." + known)),
+        None,
+    )  # fmt: skip
 
 
 def source_domain(
@@ -211,15 +221,18 @@ def source_domain(
 ) -> str:
     """Domain for the on-screen "Source:".
 
-    The first resolved official source (research first, then verify); otherwise the first
-    resolved research source; otherwise the first research source's title.
+    The resolved official source whose domain comes first in `official_domains` (the config
+    lists the city's own sites before e.g. the tourism board wien.info), research before
+    verify among equals; otherwise the first resolved research source; otherwise the first
+    research source's title.
     """
-    official = next(
-        (s for s in (*research, *verify) if s.resolved and is_official(s, official_domains)),
-        None,
-    )
-    if official is not None:
-        return official.domain
+    ranked = [
+        (rank, s)
+        for s in (*research, *verify)
+        if s.resolved and (rank := official_rank(s.domain, official_domains)) is not None
+    ]
+    if ranked:
+        return min(ranked, key=lambda pair: pair[0])[1].domain  # min keeps the first of equals
     resolved = next((s for s in research if s.resolved), research[0])
     return resolved.domain
 
