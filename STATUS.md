@@ -510,5 +510,10 @@ their own git worktree and log the commit SHA.
     misses at the labelled frames 575 -> 223; uncovered labelled faces 3, flagged old 1
     (f008), new 1 (f008): no labelled face loses its flag (f013/f014, a 10 px face, were
     flagged by neither, as before).
+- 2026-12-14: the corrected 2026-12-07 wording was saved as a draft (verification SUPPORTED,
+  writer "human"), but the screen showed wien.info, the tourism board, because it came first
+  in the verify sources. Lead decision: prefer wien.gv.at. The on-screen source is now the
+  resolved official source listed FIRST in `official_domains` (config order: wien.gv.at,
+  wienerlinien.at, ..., wien.info last).
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).

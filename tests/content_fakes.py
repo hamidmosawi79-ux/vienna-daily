@@ -48,7 +48,7 @@ def make_settings(**overrides: Any) -> ContentSettings:
         "same_topic_facts_in_prompt": 3,
         "flow_retries": 3,
         "ranking_words": ("largest", "biggest", "oldest", "best", "first"),
-        "official_domains": ("wienerlinien.at", "wien.gv.at", "statistik.at"),
+        "official_domains": ("wien.gv.at", "wienerlinien.at", "statistik.at"),  # config order
     }
     values.update(overrides)
     return ContentSettings(**values)
