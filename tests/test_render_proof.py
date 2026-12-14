@@ -26,6 +26,7 @@ from vienna_daily.render.windows import Window, shot_windows
 from vienna_daily.scenes import plan as plan_module
 from vienna_daily.scenes.analysis import Tools
 from vienna_daily.scenes.plan import write_plan
+from vienna_daily.scenes.sheet import write_png
 
 S = load_privacy_settings()
 SIZE = (3840, 2160)
@@ -179,6 +180,43 @@ def test_prove_keeps_no_tile_in_memory_and_puts_the_summary_first(
     assert names == [f"proof-{i:02d}.png" for i in range(1, expected + 1)]
     assert summary["sheets"] == expected and summary["near_misses"] == len(plan.shots)
     assert not (folder / proof.SPOOL).exists() and not (folder / "proof-99.png").exists()
+    reference = tmp_path / "summary.png"
+    write_png(reference, proof.summary_pages(proved)[0])
+    assert (folder / names[0]).read_bytes() == reference.read_bytes()  # the summary is first
+
+
+class StopAfter(FakeDetectors):
+    """Detects like FakeDetectors, then fails (a crash or Ctrl+C mid-run)."""
+
+    def __init__(self, boxes: list[Box], calls: int, error: BaseException) -> None:
+        super().__init__(boxes)
+        self.calls, self.error = calls, error
+
+    def detect(self, image: Any) -> list[Box]:
+        self.calls -= 1
+        if self.calls < 0:
+            raise self.error
+        return super().detect(image)
+
+
+@pytest.mark.parametrize("error", [RuntimeError("crash"), KeyboardInterrupt()])
+def test_a_stopped_run_leaves_the_last_proof_exactly_as_it_was(
+    tmp_path: Path, error: BaseException
+) -> None:
+    plan = a_plan(tmp_path / "used")
+    crowd = [Box("near_person", 100 + 120 * i, 100, 40, 200, 0.25) for i in range(30)]
+    key = privacy_masks.mask_key("0" * 64, S, "ffmpeg version test")
+    folder = tmp_path / "proof"
+    proof.prove(plan, key, frames_of(), FakeDetectors(crowd), S, folder)  # type: ignore[arg-type]  # the fake has detect() only
+    before = {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    assert any(p.parts[0] == "masks" for p in before) and Path("proof.json") in before
+    first_shot = detected(plan.shots[0], S.detection.every_nth_frame)
+    stop = StopAfter(crowd, first_shot + 1, error)  # fails in the 2nd shot: pages are spooled
+    with pytest.raises(type(error)):
+        proof.prove(plan, key, frames_of(), stop, S, folder)  # type: ignore[arg-type]  # the fake has detect() only
+    after = {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    assert after == before  # the old sheets, masks and proof.json, together and unchanged
+    assert not (folder / proof.SPOOL).exists()
 
 
 def test_over_99_sheets_are_named_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

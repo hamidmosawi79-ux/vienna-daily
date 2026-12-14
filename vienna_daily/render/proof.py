@@ -17,7 +17,8 @@ pixelated areas (cyan) and the flagged near misses (magenta):
   is the same flag, not a new tile.
 
 Each shot's tiles name the clip and time range for `scenes --reject-range CLIP START END`.
-Written to <work_dir>/privacy_proof/<plan stem>/proof-NN.png and proof.json (nothing in git),
+Written to <work_dir>/privacy_proof/<plan stem>/proof-NN.png (more digits past 99 sheets;
+tile pages are spooled in .pages while detecting) and proof.json (nothing in git),
 with the masks the render reuses (render/privacy_masks.py: masks/<shot id>.json), so the
 render pixelates exactly what the sheet shows.
 """
@@ -373,22 +374,31 @@ def prove(
     shots: list[ShotProof] = []
     spool = PageSpool(folder / SPOOL)
     started = time.perf_counter()
-    for shot in plan.shots:
-        done = prove_shot(shot, shot_windows(plan, shot.id), frames, detectors, s,
-                          sizes[shot.clip])  # fmt: skip
-        spool.add(done.tiles)  # on disk now: drop the shot's images from memory
-        done.tiles = []
-        for track in done.people:
-            track.tile = None
-        shots.append(done)
-        print(f"{shot.id}: {done.detected} frames, {len(done.people)} near misses "
-              f"({len(done.flagged_frames)} frames)", flush=True)  # fmt: skip
+    try:
+        for shot in plan.shots:
+            done = prove_shot(shot, shot_windows(plan, shot.id), frames, detectors, s,
+                              sizes[shot.clip])  # fmt: skip
+            spool.add(done.tiles)  # on disk now: drop the shot's images from memory
+            done.tiles = []
+            for track in done.people:
+                track.tile = None
+            shots.append(done)
+            print(f"{shot.id}: {done.detected} frames, {len(done.people)} near misses "
+                  f"({len(done.flagged_frames)} frames)", flush=True)  # fmt: skip
+        tile_pages = spool.close()
+    except BaseException:  # Ctrl+C too: a stopped run's pages never sit beside the old sheets
+        shutil.rmtree(spool.folder, ignore_errors=True)
+        raise
     seconds = time.perf_counter() - started
-    tile_pages = spool.close()
+    # The old run goes in this order: its masks (and write_all's leftovers) and proof.json
+    # first, then its sheets. A stop in between leaves no masks: the render refuses, never
+    # uses masks beside sheets that do not show them (e.g. a sheet locked by a viewer).
+    for name in (MASKS, f"{MASKS}-new", f"{MASKS}-old"):
+        if (folder / name).exists():
+            shutil.rmtree(folder / name)
+    (folder / "proof.json").unlink(missing_ok=True)
     for old in folder.glob("proof-*.png"):
         old.unlink()  # a re-run replaces the sheets (rebuildable work data)
-    if (folder / MASKS).exists():  # the old masks go first: never beside new sheets
-        shutil.rmtree(folder / MASKS)
     first_pages = summary_pages(shots)
     count = len(first_pages) + len(tile_pages)
     width = max(2, len(str(count)))  # 850 sheets: proof-001 ... proof-850, in order by name
