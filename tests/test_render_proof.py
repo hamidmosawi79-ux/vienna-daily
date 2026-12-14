@@ -19,7 +19,7 @@ from test_render_inputs import AT, a_plan
 from vienna_daily.contracts.scenes import Shot
 from vienna_daily.render import privacy_masks, proof
 from vienna_daily.render.detectors import Box
-from vienna_daily.render.masks import output_areas
+from vienna_daily.render.masks import near_face_px, output_areas
 from vienna_daily.render.privacy_masks import MaskStore
 from vienna_daily.render.privacy_settings import load_privacy_settings
 from vienna_daily.render.windows import Window, shot_windows
@@ -89,6 +89,131 @@ def test_the_same_person_is_one_track() -> None:
     twins = proof.follow(tracks, [moved, moved], 2 + S.proof.track_gap, S)
     assert {id(t) for t in twins} == {id(tracks[0]), id(tracks[3])}  # one person per track
     assert proof.iou(a, b) == 0.0
+
+
+def test_near_boxes_of_one_frame_are_grouped() -> None:
+    person = Box("near_person", 100, 100, 40, 200, 0.25)
+    face = Box("near_face", 110, 105, 20, 20, 0.3)  # inside the person: the same one
+    twin = Box("near_person", 102, 101, 40, 198, 0.22)  # the same person from another pass
+    neighbour = Box("near_person", 150, 100, 40, 200, 0.25)  # side by side: someone else
+    groups = proof.group([face, person, twin, neighbour], S)
+    assert sorted(len(g) for g in groups) == [1, 3]
+    assert [neighbour] in groups
+    merged = proof.union(next(g for g in groups if len(g) == 3), S, 0.5)
+    assert (merged.x, merged.y, merged.x1, merged.y1) == (100, 100, 142, 300)
+    best = max([person, face, twin], key=lambda b: near_face_px(b, S, 0.5))
+    assert (merged.kind, merged.score) == (best.kind, best.score)
+    assert proof.group([], S) == []
+    assert proof.inside_share(person, neighbour) == 0.0
+
+
+def test_a_small_jittering_box_stays_one_track() -> None:
+    """The proof of -03 split such boxes into a new track every few frames (IoU < 0.3)."""
+    rng = np.random.default_rng(7)
+    tracks: list[proof.Track] = []
+    for index in range(1, 91):
+        if index % 7 == 0:
+            continue  # missed in some frames (score flicker)
+        dx, dy = rng.uniform(-0.25, 0.25, 2) * 12  # +-25 % of a 12 px box
+        proof.follow(tracks, [Box("near_face", 500 + dx, 300 + dy, 12, 12, 0.3)], index, S)
+    assert len(tracks) == 1
+    far = Box("near_face", 900, 300, 12, 12, 0.3)  # 33 widths away: someone else
+    proof.follow(tracks, [far], 91, S)
+    assert len(tracks) == 2
+    assert proof.distance(far, tracks[0].last) > S.proof.track_reach
+
+
+def test_a_stranger_never_takes_over_a_wide_track() -> None:
+    """Review of PR #66: a 400 px person box once reached a small face 300 px away."""
+    tracks: list[proof.Track] = []
+    wide = Box("near_person", 100, 100, 400, 800, 0.25)
+    proof.follow(tracks, [wide], 1, S)
+    stranger = Box("near_face", 400, 120, 20, 20, 0.3)  # inside one person-width, not the face
+    proof.follow(tracks, [stranger], 2, S)  # the person's box dropped out this frame
+    assert len(tracks) == 2
+    big_face = Box("near_face", 410, 120, 60, 60, 0.3)  # same kind, 3x as wide, close by
+    proof.follow(tracks, [big_face], 3, S)
+    assert len(tracks) == 3
+    assert not proof.alike(stranger, big_face)
+    assert proof.alike(stranger, Box("near_face", 0, 0, 39, 39, 0.3))
+
+
+def test_a_queue_of_people_never_chains_into_one_group() -> None:
+    queue = [Box("near_person", 100 + 30 * i, 100, 50 - i, 200, 0.25) for i in range(3)]
+    groups = proof.group(queue, S)  # each lies 0.4 inside the one before: no group
+    assert len(groups) == 3
+    chain = [Box("near_person", x, 100, w, 200, 0.25) for x, w in ((100, 50), (120, 49), (145, 48))]
+    # B lies 0.6 inside A; C lies 0.5 inside B but only 0.1 inside A: C is someone else
+    assert sorted(len(g) for g in proof.group(chain, S)) == [1, 2]
+
+
+def test_short_near_misses_are_counted_and_the_shown_ones_numbered(tmp_path: Path) -> None:
+    long = a_plan(tmp_path).shots[0]
+    shot = long.model_copy(update={"end": long.start + 0.4})  # 6 detected frames
+    steady = Box("near_face", 3000, 100, 40, 40, 0.3)
+    flicker = Box("near_face", 200, 900, 40, 40, 0.3)  # far away: its own track
+
+    class Mixed(FakeDetectors):
+        def __init__(self) -> None:
+            super().__init__([])
+            self.n = 0
+
+        def detect(self, image: Any) -> list[Box]:
+            self.n += 1
+            return [flicker, steady] if self.n == 1 else [steady]
+
+    result = proof.prove_shot(shot, [WIDE], frames_of(), Mixed(), S, SIZE)  # type: ignore[arg-type]
+    assert (len(result.people), result.hidden) == (1, 1)
+    shown = result.people[0]
+    assert shown.last == steady and shown.tile is not None
+    assert f"NEAR FACE {proof.NUMBER} " in shown.caption  # the number: drawn once known
+    numbered = np.zeros_like(shown.tile)
+    proof.caption(numbered, shown.caption.replace(proof.NUMBER, "1"))  # what the tile shows
+    bar = slice(proof.TILE[1] - 22, proof.TILE[1])
+    assert np.array_equal(numbered[bar], shown.tile[bar])  # numbered 1, not 2 (the hidden one)
+    assert any(line.startswith("1 short near miss(es) NOT shown")
+               for line in proof.summary_lines([result]))  # fmt: skip
+
+
+def test_grouping_changes_only_the_flags_never_the_masks(tmp_path: Path) -> None:
+    long = a_plan(tmp_path).shots[0]
+    shot = long.model_copy(update={"end": long.start + 0.3})
+    crowd = [
+        Box("near_person", 2000, 100, 40, 200, 0.25),
+        Box("near_person", 2002, 101, 40, 198, 0.22),  # a second pass of the same person
+        Box("near_face", 2010, 105, 20, 20, 0.3),
+        Box("person", 100, 100, 40, 200, 0.9),  # found: pixelated
+    ]
+    grouped = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors(crowd), S, SIZE)  # type: ignore[arg-type]
+    loose = S.model_copy(update={"proof": S.proof.model_copy(update={"group_overlap": 1.0})})
+    apart = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors(crowd), loose, SIZE)  # type: ignore[arg-type]
+    assert len(grouped.people) == 1 and len(apart.people) >= 2  # one tile, not one per box
+    assert grouped.boxes == apart.boxes and grouped.areas == apart.areas  # masks identical
+
+
+class FirstFrames(FakeDetectors):
+    """Gives its boxes in the first `frames` detected frames only (a flicker)."""
+
+    def __init__(self, boxes: list[Box], frames: int) -> None:
+        super().__init__(boxes)
+        self.left = frames
+
+    def detect(self, image: Any) -> list[Box]:
+        self.left -= 1
+        return list(self.boxes) if self.left >= 0 else []
+
+
+@pytest.mark.parametrize("seen", [S.proof.min_seen - 1, S.proof.min_seen])
+def test_a_near_miss_is_shown_only_when_seen_often_enough(tmp_path: Path, seen: int) -> None:
+    long = a_plan(tmp_path).shots[0]
+    shot = long.model_copy(update={"end": long.start + 0.4})  # 12 output frames: 6 detected
+    near = Box("near_face", 3000, 100, 40, 40, 0.3)
+    result = proof.prove_shot(shot, [WIDE], frames_of(), FirstFrames([near], seen), S, SIZE)  # type: ignore[arg-type]
+    shown = seen >= S.proof.min_seen
+    assert len(result.people) == int(shown)
+    assert len(result.tiles) == 3 + int(shown)  # the 3 sample frames always
+    assert len(result.flagged_frames) == (seen if shown else 0)
+    assert len(result.boxes) == result.detected  # the masks keep every detected frame
 
 
 def test_the_summary_page_ranks_shots_by_flagged_people() -> None:

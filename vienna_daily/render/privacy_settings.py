@@ -93,6 +93,15 @@ class Proof(_Strict):
     min_head_cover: float = Field(gt=0, le=1)  # a near miss is flagged below this cover
     track_iou: float = Field(gt=0, lt=1)  # the same person in the next detected frame ...
     track_gap: int = Field(ge=1, le=30)  # ... at most this many detected frames later
+    # the same person also when its centre is within this many box widths (small boxes
+    # jitter by a few pixels, far below any IoU threshold)
+    track_reach: float = Field(default=1.0, gt=0, le=3)
+    # near boxes of ONE frame are one near miss when this share of the smaller lies inside
+    # the other (the detector passes on tiles and scales are never merged)
+    group_overlap: float = Field(default=0.5, gt=0, le=1)
+    # a near miss is shown only when its track is seen in at least this many detected frames
+    # (lead 2026-12-14: most weak face flags last one frame: texture, not people)
+    min_seen: int = Field(default=5, ge=1, le=30)
 
 
 class PrivacySettings(_Strict):

@@ -12,9 +12,15 @@ pixelated areas (cyan) and the flagged near misses (magenta):
 - one tile per FLAGGED NEAR MISS per shot, at the detected frame where its face is largest: a
   face or person found just below its threshold (from `detection.face_flag_min` /
   `person_flag_min`; never pixelated) whose face could be readable and whose face or head
-  area is not covered (render/masks.near_misses). A face there may be visible. The same one in
-  later frames (box overlap `proof.track_iou`, at most `proof.track_gap` detected frames later)
-  is the same flag, not a new tile.
+  area is not covered (render/masks.near_misses). A face there may be visible. Near boxes of
+  one frame that lie mostly inside each other (`proof.group_overlap`: the detector's passes
+  on tiles and scales are never merged) are ONE near miss, drawn with all its boxes. The same
+  one in later frames (box overlap `proof.track_iou`, or its centre within `proof.track_reach`
+  box widths; at most `proof.track_gap` detected frames later) is the same flag, not a new
+  tile. A near miss is shown only when seen in at least `proof.min_seen` detected frames
+  (most weak face flags last one frame: texture, not people). Grouping, tracking and that
+  rule change only what the sheet shows: near boxes are never pixelated, so the masks are
+  the same either way.
 
 Each shot's tiles name the clip and time range for `scenes --reject-range CLIP START END`.
 Written to <work_dir>/privacy_proof/<plan stem>/proof-NN.png (more digits past 99 sheets;
@@ -108,20 +114,46 @@ class Track:
     head_px: float  # largest (estimated) face width in the output so far
     at: float  # source seconds of that frame
     tile: np.ndarray[Any, Any] | None = None
+    seen_at: list[float] = field(default_factory=list)  # source seconds of every sighting
+    caption: str = ""  # the tile's caption, NUMBER where its number goes
+
+
+SIZE_RATIO = 2.0  # a distance match needs widths within this factor (same kind, like size)
+
+
+def distance(a: Box, b: Box) -> float:
+    """Centre distance in box widths (the NARROWER of the two: a wide box must not reach a
+    stranger's small face far away): small boxes that jitter by a few pixels stay close,
+    though their overlap falls below any IoU threshold."""
+    dx = (a.x + a.w / 2) - (b.x + b.w / 2)
+    dy = (a.y + a.h / 2) - (b.y + b.h / 2)
+    return math.hypot(dx, dy) / max(min(a.w, b.w), 1e-9)
+
+
+def alike(a: Box, b: Box) -> bool:
+    """Same kind and a similar size: the only pairs a distance match may join."""
+    small, large = sorted((a.w, b.w))
+    return a.kind == b.kind and large <= SIZE_RATIO * max(small, 1e-9)
 
 
 def follow(tracks: list[Track], people: Sequence[Box], index: int, s: PrivacySettings
            ) -> list[Track]:  # fmt: skip
     """The track of each flagged person of detected frame `index` (a new one when no recent
-    track overlaps it enough). Pairs are matched by overlap, best first; each track takes at
-    most one person per frame."""
-    pairs = sorted(((iou(p, t.last), i, j) for i, p in enumerate(people)
-                    for j, t in enumerate(tracks) if index - t.seen <= s.proof.track_gap),
-                   reverse=True)  # fmt: skip
+    track is close enough: overlap `track_iou`, or, for the same kind and a similar size,
+    centres within `track_reach` widths of the narrower box). Pairs are matched best first:
+    any overlap match before any distance match (a 0.31 IoU pair beats a centre-exact one),
+    then by nearness; each track takes at most one person per frame."""
+    pairs = sorted(
+        ((-iou(p, t.last), distance(p, t.last), i, j) for i, p in enumerate(people)
+         for j, t in enumerate(tracks) if index - t.seen <= s.proof.track_gap),
+    )  # fmt: skip
     chosen: dict[int, Track] = {}
     taken: set[int] = set()
-    for overlap, i, j in pairs:
-        if overlap >= s.proof.track_iou and i not in chosen and j not in taken:
+    for negative_overlap, near, i, j in pairs:
+        close = -negative_overlap >= s.proof.track_iou or (
+            near <= s.proof.track_reach and alike(people[i], tracks[j].last)
+        )
+        if close and i not in chosen and j not in taken:
             chosen[i] = tracks[j]
             taken.add(j)
     result = []
@@ -135,6 +167,40 @@ def follow(tracks: list[Track], people: Sequence[Box], index: int, s: PrivacySet
     return result
 
 
+def inside_share(a: Box, b: Box) -> float:
+    """The share of the smaller of two boxes that lies inside the other (0..1)."""
+    w = min(a.x1, b.x1) - max(a.x, b.x)
+    h = min(a.y1, b.y1) - max(a.y, b.y)
+    if w <= 0 or h <= 0:
+        return 0.0
+    return w * h / max(min(a.w * a.h, b.w * b.h), 1e-9)
+
+
+def group(people: Sequence[Box], s: PrivacySettings) -> list[list[Box]]:
+    """The near misses of one frame: a box that lies at least `proof.group_overlap` inside a
+    group's FIRST (largest) box joins it (a face inside its person, the same face from two
+    tile passes). Largest boxes first. Only the first box counts, so a queue of overlapping
+    people never chains into one group (and one huge union box)."""
+    groups: list[list[Box]] = []
+    for b in sorted(people, key=lambda p: p.w * p.h, reverse=True):
+        joins = (g for g in groups if inside_share(b, g[0]) >= s.proof.group_overlap)
+        home = next(joins, None)
+        if home is None:
+            groups.append([b])
+        else:
+            home.append(b)
+    return groups
+
+
+def union(boxes: Sequence[Box], s: PrivacySettings, scale: float) -> Box:
+    """One box around a group, with the kind and score of its most readable member (the
+    largest face it could show)."""
+    best = max(boxes, key=lambda b: near_face_px(b, s, scale))
+    x0, y0 = min(b.x for b in boxes), min(b.y for b in boxes)
+    x1, y1 = max(b.x1 for b in boxes), max(b.y1 for b in boxes)
+    return Box(best.kind, x0, y0, x1 - x0, y1 - y0, best.score)
+
+
 @dataclass
 class ShotProof:
     shot: str
@@ -144,6 +210,7 @@ class ShotProof:
     detected: int = 0
     flagged_frames: list[float] = field(default_factory=list)  # source seconds
     people: list[Track] = field(default_factory=list)  # one per flagged person
+    hidden: int = 0  # near misses seen in fewer than proof.min_seen detected frames
     boxes: list[list[Box]] = field(default_factory=list)  # per detected frame (the masks)
     areas: list[list[Rect]] = field(default_factory=list)
     tiles: list[np.ndarray[Any, Any]] = field(default_factory=list)
@@ -173,10 +240,18 @@ def _tile(
         rect(x0, y0, x1, y1, CYAN)
     for p in people:
         rect(p.x, p.y, p.x1, p.y1, MAGENTA)
+    caption(canvas, text)
+    return canvas
+
+
+def caption(canvas: np.ndarray[Any, Any], text: str) -> None:
+    """(Re)write a tile's caption bar in place."""
     cv2.rectangle(canvas, (0, TILE[1] - 22), (TILE[0], TILE[1]), (0, 0, 0), -1)
     cv2.putText(canvas, text, (4, TILE[1] - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.45, WHITE, 1,
                 cv2.LINE_AA)  # fmt: skip
-    return canvas
+
+
+NUMBER = "\x00"  # where a near miss's number goes once the shown ones are known
 
 
 def prove_shot(
@@ -195,6 +270,7 @@ def prove_shot(
     first: Kept | None = None
     middle: Kept | None = None
     last: Kept | None = None
+    tracks: list[Track] = []  # every near miss; proof.people keeps those seen often enough
     expected = math.ceil(round((shot.end - shot.start) * OUTPUT_FPS) / every)
     middle_index = expected // 2
     name = Path(shot.clip).name
@@ -207,18 +283,19 @@ def prove_shot(
         proof.areas.append(areas)
         proof.detected += 1
         at = shot.start + t
-        if people:
-            proof.flagged_frames.append(round(at, 3))
-        for person, track in zip(people, follow(proof.people, people, proof.detected, s),
-                                 strict=True):  # fmt: skip
-            face = near_face_px(person, s, scale)
+        groups = group(people, s)
+        merged = [union(g, s, scale) for g in groups]
+        for members, one, track in zip(
+            groups, merged, follow(tracks, merged, proof.detected, s), strict=True
+        ):
+            track.seen_at.append(round(at, 3))
+            face = max(near_face_px(b, s, scale) for b in members)  # not the union's size
             if face > track.head_px:  # this near miss's best frame so far: its tile
-                n = proof.people.index(track) + 1
-                what = "FACE" if person.kind == "near_face" else "PERSON"
-                text = (f"{shot.id} {name} {at:.2f}s NEAR {what} {n} score {person.score:.2f} "
-                        f"face {face:.0f}px")  # fmt: skip
+                what = "FACE" if one.kind == "near_face" else "PERSON"
+                track.caption = (f"{shot.id} {name} {at:.2f}s NEAR {what} {NUMBER} score "
+                                 f"{one.score:.2f} face {face:.0f}px")  # fmt: skip
                 track.head_px, track.at = face, at
-                track.tile = _tile(image, (x0, y0), windows, areas, [person], text)
+                track.tile = _tile(image, (x0, y0), windows, areas, members, track.caption)
         last = (at, image, areas, people)  # only three frames are kept per shot
         first = first or last
         if proof.detected - 1 == middle_index:
@@ -233,7 +310,15 @@ def prove_shot(
         at, image, areas, people = pick
         text = f"{reject}  {label} {at:.2f}s"
         proof.tiles.append(_tile(image, (x0, y0), windows, areas, people, text))
-    proof.tiles += [p.tile for p in proof.people if p.tile is not None]
+    # only near misses seen in enough detected frames are shown (one-frame flags are texture);
+    # the others are counted, never dropped silently (summary page, proof.json)
+    proof.people = [t for t in tracks if len(t.seen_at) >= s.proof.min_seen]
+    proof.hidden = len(tracks) - len(proof.people)
+    proof.flagged_frames = sorted({at for t in proof.people for at in t.seen_at})
+    for n, track in enumerate(proof.people, 1):  # numbered as shown: 1, 2, 3 ...
+        if track.tile is not None:
+            caption(track.tile, track.caption.replace(NUMBER, str(n)))
+            proof.tiles.append(track.tile)
     return proof
 
 
@@ -334,19 +419,28 @@ def pages(tiles: Sequence[np.ndarray[Any, Any]]) -> list[np.ndarray[Any, Any]]:
     return out
 
 
-def summary_pages(shots: Sequence[ShotProof]) -> list[np.ndarray[Any, Any]]:
-    """The first page(s): flagged near misses per shot, most first, in two columns."""
-    width, height = COLUMNS * TILE[0], ROWS * TILE[1]
-    line, top = 30, 70
-    per_column = (height - top) // line
+def summary_lines(shots: Sequence[ShotProof]) -> list[str]:
+    """The summary page's text: flagged near misses per shot, most first, then the totals."""
     ranked = sorted((p for p in shots if p.people), key=lambda p: (-len(p.people), p.shot))
     lines = [f"{p.shot}  {Path(p.clip).name}  {p.start:.0f}-{p.end:.0f}s  "
              f"{len(p.people)} near miss(es), {len(p.flagged_frames)} frames"
              for p in ranked]  # fmt: skip
     clear = len(shots) - len(ranked)
     lines.append(f"{clear} of {len(shots)} shots: no near miss")
+    lines.append(f"{sum(p.hidden for p in shots)} short near miss(es) NOT shown "
+                 "(seen in < proof.min_seen frames; per shot in proof.json)")  # fmt: skip
     lines.append("Near miss: a face or person found just below its threshold (not pixelated),")
     lines.append("uncovered, its face could be readable. Faces not found at all are not flagged.")
+    return lines
+
+
+def summary_pages(shots: Sequence[ShotProof]) -> list[np.ndarray[Any, Any]]:
+    """The first page(s): `summary_lines` in two columns."""
+    width, height = COLUMNS * TILE[0], ROWS * TILE[1]
+    line, top = 30, 70
+    per_column = (height - top) // line
+    ranked = [p for p in shots if p.people]
+    lines = summary_lines(shots)
     out = []
     for start in range(0, len(lines), 2 * per_column):
         page = np.zeros((height, width, 3), np.uint8)
@@ -384,7 +478,8 @@ def prove(
                 track.tile = None
             shots.append(done)
             print(f"{shot.id}: {done.detected} frames, {len(done.people)} near misses "
-                  f"({len(done.flagged_frames)} frames)", flush=True)  # fmt: skip
+                  f"({len(done.flagged_frames)} frames), {done.hidden} short ones not shown",
+                  flush=True)  # fmt: skip
         tile_pages = spool.close()
     except BaseException:  # Ctrl+C too: a stopped run's pages never sit beside the old sheets
         shutil.rmtree(spool.folder, ignore_errors=True)
@@ -419,8 +514,10 @@ def prove(
         "sheets": count,
         "near_misses": sum(len(p.people) for p in shots),
         "flagged_frames": sum(len(p.flagged_frames) for p in shots),
+        "near_misses_not_shown": sum(p.hidden for p in shots),  # seen < proof.min_seen frames
         "shots": [{"shot": p.shot, "clip": p.clip, "start": p.start, "end": p.end,
                    "detected": p.detected, "flagged_frames": p.flagged_frames,
+                   "near_misses_not_shown": p.hidden,
                    "near_misses": [{"at": round(k.at, 3), "face_px": round(k.head_px, 1),
                                     "kind": k.last.kind, "last_score": round(k.last.score, 3)}
                                       for k in p.people]} for p in shots],
