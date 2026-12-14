@@ -487,5 +487,17 @@ their own git worktree and log the commit SHA.
   and one fresh verification, needs an official on-screen source, records
   `models.writing = "human"`, and stays a draft until the lead approves it. A review prompt
   without a terminal (closed input) now means "no change" instead of a traceback.
+- 2026-12-13/14: proof of `-03` at 510f2cc (log `D:\ViennaDaily-wt\proof-03-510f2cc.log`)
+  detected all 30 shots (about 1.5 h), then ran out of memory building the sheets: every tile
+  (about 10,000 near-miss tiles, 0.7 MB each) and every page were held at once. No sheets,
+  masks or proof.json were written (the old stale sheets were removed). Fix: tile pages are
+  written to `<proof>/.pages` as soon as each is full (memory: one shot's tiles), numbered
+  after the summary page at the end; sheet names widen past 99 (proof-001 ...).
+  - privacy-engineer analysis of the ~10,000 near misses (about 300 per 90-frame shot): near
+    boxes from the 13 YuNet / 7 YOLOX passes are never merged (2-5 boxes per weak object per
+    frame), and `proof.follow` (IoU >= 0.3, gap 4) splits one object into many tracks. Near
+    boxes are never pixelated, so fixing this changes only what the proof shows. Proposed:
+    group near boxes per frame + size-relative tracking, measured on 2-3 plan shots; lead to
+    decide.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).
