@@ -401,6 +401,10 @@ def test_the_plate_of_one_car_never_switches_off_the_zone_of_another() -> None:
     plate = Box("plate", 1280, 1180, 100, 24, 0.9)  # on both boxes
     missed = (1600, 1200, 100, 24)  # the plate of the car behind
     assert cover(missed, frame_areas([VEHICLE, behind, plate], S, SIZE)) == 1.0
+    close = Box("vehicle", 1160, 1000, 400, 300, 0.9)  # 40 % of its width further: a queue
+    own = Box("plate", 1200, 1180, 100, 24, 0.9)
+    hidden = (1440, 1200, 100, 24)
+    assert cover(hidden, frame_areas([VEHICLE, close, own], S, SIZE)) == 1.0
     twice = Box("vehicle", 1004, 1002, 398, 300, 0.8)  # the same car from another pass
     own = Box("plate", 1150, 1180, 100, 24, 0.9)
     assert len(frame_areas([VEHICLE, twice, own], S, SIZE)) == 1
@@ -410,6 +414,8 @@ def test_the_head_of_a_bust_is_covered() -> None:
     bust = Box("person", 500, 1000, 320, 350, 0.9)  # cut by the frame: the head is 160 px tall
     head = (580, 1000, 160, 160)
     assert cover(head, frame_areas([bust], S, SIZE)) == 1.0
+    standing = Box("person", 500, 1000, 100, 400, 0.9)  # narrow: the top 22 % as before
+    assert head_area(standing, S)[3] == pytest.approx(400 * S.fallback.head_share)
 
 
 def test_refused_boxes_are_counted() -> None:
@@ -421,6 +427,7 @@ def test_refused_boxes_are_counted() -> None:
     boxes = [lone, sign, weak, small, noise]
     assert judge_boxes(boxes, S, ()) == [] and refused(boxes, [], S) == 3
     assert refused(boxes, [(90, 90, 200, 200)], S) == 2  # covered anyway
+    assert refused([sign], [(2000, 500, 2060, 525)], S) == 1  # 60 % of a plate is not enough
     assert refused([Box("face", 0, 0, 90, 90, 0.9), VEHICLE], [], S) == 0  # counted
 
 

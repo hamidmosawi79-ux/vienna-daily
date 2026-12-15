@@ -264,7 +264,11 @@ def _privacy_4_to_5(data: dict[str, Any]) -> dict[str, Any]:
         return data  # the parser reports the problem
     gone = ("margin", "person_face_ratio", "head_min_cover")
     check = data.get("check")
-    gate = {"check": {**check, "min_recall_face": 0.95}} if isinstance(check, Mapping) else {}
+    gate = {}
+    if isinstance(check, Mapping):
+        old = check.get("min_recall_face")
+        stricter = old if isinstance(old, float) and old > 0.95 else 0.95
+        gate = {"check": {**check, "min_recall_face": stricter}}
     accept = {"face_on_person": 0.35, "close_up_share": 0.4, "face_alone": 0.75, "person": 0.5,
               "plate": 0.35, "plate_min_aspect": 2.2, "plate_max_aspect": 6.0,
               "plate_inside": 0.7, "plate_max_share": 0.3, "flag_band": 0.05}  # fmt: skip
@@ -274,7 +278,7 @@ def _privacy_4_to_5(data: dict[str, Any]) -> dict[str, Any]:
         "need": {"face_min_px": 40, "person_min_px": 240, "plate_min_px": 40,
                  "vehicle_min_px": 100},
         "accept": data.get("accept", accept),
-        "fallback": {"bust_aspect": 0.5, "bust_head": 0.6, "same_vehicle_iou": 0.3,
+        "fallback": {"bust_head": 0.6, "same_vehicle_iou": 0.6,
                      **{k: v for k, v in fallback.items() if k not in gone},
                      "plate_zone": [0.0, 0.33, 1.0, 0.9]},
         "blur": {"head_dilate": 0.1, **{k: v for k, v in blur.items() if k != "zone_dilate"}},

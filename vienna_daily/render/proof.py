@@ -643,7 +643,7 @@ def prove(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m vienna_daily.render.proof")
     parser.add_argument("--plan", required=True, help="an APPROVED shot plan file name")
-    parser.add_argument("--shots", default="", help="only these shot ids (s001,s004), into a "
+    parser.add_argument("--shots", help="only these shot ids (s001,s004), into a "
                         "separate sample folder the render never uses")  # fmt: skip
     args = parser.parse_args(argv)
     try:
@@ -652,8 +652,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_sources(item.plan, Path(load_ingest_settings().source))
         settings = load_privacy_settings()
         folder = proof_folder(paths.work_dir, item.path)
-        plan, only = item.plan, {i for i in args.shots.split(",") if i}
-        if args.shots and not only:
+        plan, only = item.plan, {i for i in (args.shots or "").split(",") if i}
+        if args.shots is not None and not only:
             raise ProofError("--shots names no shot")
         if only:
             unknown = sorted(only - {shot.id for shot in plan.shots})

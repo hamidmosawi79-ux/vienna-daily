@@ -188,11 +188,12 @@ def test_privacy_version_4_gets_the_output_size_policy() -> None:
     assert new["fallback"] == {
         "head_share": 0.22,
         "plate_zone": [0.0, 0.33, 1.0, 0.9],
-        "bust_aspect": 0.5,
         "bust_head": 0.6,
-        "same_vehicle_iou": 0.3,
+        "same_vehicle_iou": 0.6,
     }
     assert new["check"] == {"min_recall_face": 0.95, "min_cover": 0.95}
     assert new["blur"] == {"head_dilate": 0.1, "dilate": 0.3}
+    strict = upgrade("privacy", {**old, "check": {"min_recall_face": 0.97}}, ValueError)
+    assert strict["check"]["min_recall_face"] == 0.97  # never lowered
     shipped = yaml.safe_load((PROJECT_ROOT / "config" / "privacy.yaml").read_text("utf-8"))
     assert new["need"] == shipped["need"] and new["accept"] == shipped["accept"]

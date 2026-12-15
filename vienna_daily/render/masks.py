@@ -78,13 +78,11 @@ def _inside(box: Box, area: tuple[float, float, float, float]) -> bool:
 
 
 def head_area(person: Box, s: PrivacySettings) -> tuple[float, float, float, float]:
-    """(x, y, w, h) of the estimated head region of a person box: its top `head_share`; on a
-    box too wide for a standing person (a bust, cut by the frame) the head is larger: its
+    """(x, y, w, h) of the estimated head region of a person box: its top `head_share`, or
+    more on a box too wide for a standing person (a bust, cut by the frame): there the head's
     height follows the width."""
     f = s.fallback
-    height = person.h * f.head_share
-    if person.w >= f.bust_aspect * person.h:
-        height = max(height, min(person.h, f.bust_head * person.w))
+    height = max(person.h * f.head_share, min(person.h, f.bust_head * person.w))
     return (person.x, person.y, person.w, height)
 
 
@@ -207,7 +205,8 @@ def refused(
         size = (b.w if b.kind == "plate" else b.h) * output_scale(b, windows)
         if b.kind in least and size >= least[b.kind] and (b.x, b.y, b.w, b.h, b.score) not in kept:
             target = head_area(b, s) if b.kind == "person" else (b.x, b.y, b.w, b.h)
-            count += cover(target, areas) < s.proof.min_head_cover
+            enough = s.check.min_cover if b.kind == "plate" else s.proof.min_head_cover
+            count += cover(target, areas) < enough
     return count
 
 

@@ -57,8 +57,8 @@ around it needs a score of 0.75, a plate must lie on a vehicle and have a plate'
 |---|---|---|
 | faces >= 40 px | 4/4 | 4/4 |
 | plates >= 40 px | 69/69 | 69/69 |
-| pixelated on no labelled face or plate, 16:9 / 9:16 | 7.2 % / 7.9 % | 4.0 % / 4.3 % |
-| pixelated in all, 16:9 / 9:16 | 8.9 % / 9.0 % | 5.4 % / 5.4 % |
+| pixelated on no labelled face or plate, 16:9 / 9:16 | 7.2 % / 7.9 % | 4.0 % / 4.4 % |
+| pixelated in all, 16:9 / 9:16 | 8.9 % / 9.0 % | 5.5 % / 5.4 % |
 
 An area that holds the centre of any label counts as correct, also a whole plate zone around one
 small plate, so the share "on no labelled face or plate" is a lower bound of the false area.
