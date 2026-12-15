@@ -340,8 +340,98 @@ def test_a_stopped_run_leaves_the_last_proof_exactly_as_it_was(
     with pytest.raises(type(error)):
         proof.prove(plan, key, frames_of(), stop, S, folder)  # type: ignore[arg-type]  # the fake has detect() only
     after = {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    kept = [p for p in after if p.parts[0] == proof.SAVED]
+    assert [p.name for p in kept] == [f"{plan.shots[0].id}.npz"]  # the finished shot
+    for p in kept:
+        del after[p]
     assert after == before  # the old sheets, masks and proof.json, together and unchanged
     assert not (folder / proof.SPOOL).exists()
+
+
+def files_of(folder: Path) -> dict[Path, bytes]:
+    return {p.relative_to(folder): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def stopped_run(tmp_path: Path) -> tuple[Any, dict[str, Any], list[Box], Path]:
+    """A run that crashed in its 2nd shot: (plan, key, boxes, folder)."""
+    plan = a_plan(tmp_path / "used")
+    crowd = [Box("near_person", 100 + 120.3 * i, 100, 40, 200, 0.25) for i in range(5)]
+    crowd.append(Box("face", 3000.7, 500, 60, 60, 0.9))  # pixelated: areas are kept too
+    key = privacy_masks.mask_key("0" * 64, S, "ffmpeg version test")
+    folder = tmp_path / "proof"
+    calls = detected(plan.shots[0], S.detection.every_nth_frame) + 1
+    stop = StopAfter(crowd, calls, RuntimeError("crash"))
+    with pytest.raises(RuntimeError):
+        proof.prove(plan, key, frames_of(), stop, S, folder)  # type: ignore[arg-type]  # the fake has detect() only
+    return plan, key, crowd, folder
+
+
+def proved_shots(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The ids of the shots detected from now on."""
+    ids: list[str] = []
+    real = proof.prove_shot
+
+    def note(shot: Shot, *args: Any) -> proof.ShotProof:
+        ids.append(shot.id)
+        return real(shot, *args)
+
+    monkeypatch.setattr(proof, "prove_shot", note)
+    return ids
+
+
+def test_a_stopped_run_goes_on_and_gives_the_same_proof(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan, key, crowd, folder = stopped_run(tmp_path)
+    ids = proved_shots(monkeypatch)
+    proof.prove(plan, key, frames_of(), FakeDetectors(crowd), S, folder)  # type: ignore[arg-type]  # the fake has detect() only
+    assert ids == [s.id for s in plan.shots[1:]]  # the finished shot is not detected again
+    assert capsys.readouterr().out.count("kept from the stopped run") == 1
+    proof.prove(plan, key, frames_of(), FakeDetectors(crowd), S, tmp_path / "whole")  # type: ignore[arg-type]  # the fake has detect() only
+    resumed, whole = files_of(folder), files_of(tmp_path / "whole")
+    a, b = (json.loads(f.pop(Path("proof.json"))) for f in (resumed, whole))
+    assert a.pop("seconds_per_frame") > 0 and b.pop("seconds_per_frame") > 0
+    assert a == b and resumed == whole  # sheets and masks, byte for byte; nothing left over
+
+
+@pytest.mark.parametrize("change", ["plan", "settings", "code", "damaged", "empty"])
+def test_a_kept_shot_is_detected_again_when_anything_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    plan, key, crowd, folder = stopped_run(tmp_path)
+    (kept,) = (folder / proof.SAVED).glob("*.npz")
+    settings = S
+    if change == "plan":
+        key = privacy_masks.mask_key("1" * 64, S, "ffmpeg version test")
+    elif change == "settings":  # not part of the mask key, but it changes the sheets
+        shown = S.proof.model_copy(update={"min_seen": S.proof.min_seen + 1})
+        settings = S.model_copy(update={"proof": shown})
+    elif change == "code":
+        monkeypatch.setattr(proof, "CODE", proof.CODE[:-1])
+    elif change == "damaged":
+        data = bytearray(kept.read_bytes())
+        data[len(data) // 2 :] = bytes(len(data) - len(data) // 2)  # zeros after a power cut
+        kept.write_bytes(data)
+    else:
+        kept.write_bytes(b"")
+    ids = proved_shots(monkeypatch)
+    proof.prove(plan, key, frames_of(), FakeDetectors(crowd), settings, folder)  # type: ignore[arg-type]  # the fake has detect() only
+    assert ids == [s.id for s in plan.shots]
+
+
+def test_numpy_detections_can_be_saved(tmp_path: Path) -> None:
+    """YuNet gives numpy float32 values: proof.json failed on them after a full run."""
+    plan = a_plan(tmp_path / "used")
+    f = np.float32
+    boxes = [
+        Box("near_face", f(2000), f(100), f(40), f(40), f(0.25)),  # type: ignore[arg-type]  # what the model really gives
+        Box("face", f(3000), f(100), f(60), f(60), f(0.9)),  # type: ignore[arg-type]  # what the model really gives
+    ]
+    assert all(type(v) is float for b in boxes for v in (b.x, b.y, b.w, b.h, b.score))
+    key = privacy_masks.mask_key("0" * 64, S, "ffmpeg version test")
+    summary = proof.prove(plan, key, frames_of(), FakeDetectors(boxes), S, tmp_path / "proof")  # type: ignore[arg-type]  # the fake has detect() only
+    assert summary["near_misses"] == len(plan.shots)
+    assert (tmp_path / "proof" / "proof.json").is_file()
 
 
 def test_over_99_sheets_are_named_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

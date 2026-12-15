@@ -32,14 +32,18 @@ render pixelates exactly what the sheet shows.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zipfile
+import zlib
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -211,6 +215,7 @@ class ShotProof:
     flagged_frames: list[float] = field(default_factory=list)  # source seconds
     people: list[Track] = field(default_factory=list)  # one per flagged person
     hidden: int = 0  # near misses seen in fewer than proof.min_seen detected frames
+    seconds: float = 0.0  # the time its detection took
     boxes: list[list[Box]] = field(default_factory=list)  # per detected frame (the masks)
     areas: list[list[Rect]] = field(default_factory=list)
     tiles: list[np.ndarray[Any, Any]] = field(default_factory=list)
@@ -408,6 +413,67 @@ class PageSpool:
         self._tiles = []
 
 
+SAVED = ".shots"  # finished shots of a run that is not complete yet, one file per shot
+CODE = ("proof.py", "detectors.py", "masks.py", "windows.py")  # what shapes a shot's proof
+
+
+def saved_key(key: dict[str, Any], s: PrivacySettings, shot: Shot) -> str:
+    """Everything a finished shot depends on: the mask key (plan file, models, mask settings,
+    frame grid, ffmpeg), all privacy settings (the proof's own too), the shot and the code."""
+    digest = hashlib.sha256()
+    for name in CODE:
+        digest.update(Path(__file__).with_name(name).read_bytes())
+    parts = {"mask_key": key, "settings": s.model_dump(mode="json"),
+             "shot": shot.model_dump(mode="json"), "code": digest.hexdigest()}  # fmt: skip
+    return json.dumps(parts, sort_keys=True)
+
+
+def save_shot(path: Path, key: str, p: ShotProof) -> None:
+    """Keep a finished shot, so a run that stops (a crash, a power cut) goes on after it. The
+    file is complete and on the disk before it gets its name."""
+    data = {
+        "key": key, "detected": p.detected, "flagged_frames": p.flagged_frames,
+        "hidden": p.hidden, "seconds": p.seconds, "areas": p.areas,
+        "boxes": [[_box_row(b) for b in frame] for frame in p.boxes],
+        "people": [{"last": _box_row(t.last), "seen": t.seen, "head_px": t.head_px, "at": t.at,
+                    "seen_at": t.seen_at, "caption": t.caption} for t in p.people],
+    }  # fmt: skip
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    with temp.open("wb") as out:
+        np.savez_compressed(out, data=np.array(json.dumps(data)), tiles=np.stack(p.tiles))
+        out.flush()
+        os.fsync(out.fileno())
+    temp.replace(path)
+
+
+def load_shot(path: Path, key: str, shot: Shot) -> ShotProof | None:
+    """The finished shot of an earlier run; None (detect it again) when there is none, it is
+    damaged, or anything it depends on changed."""
+    try:
+        with np.load(path, allow_pickle=False) as saved:
+            data = json.loads(str(saved["data"]))
+            if data["key"] != key:
+                return None
+            return ShotProof(
+                shot.id, shot.clip, shot.start, shot.end,
+                detected=data["detected"], flagged_frames=data["flagged_frames"],
+                people=[Track(Box(*t["last"]), t["seen"], t["head_px"], t["at"],
+                              seen_at=t["seen_at"], caption=t["caption"])
+                        for t in data["people"]],
+                hidden=data["hidden"], seconds=data["seconds"],
+                boxes=[[Box(*b) for b in frame] for frame in data["boxes"]],
+                areas=[[(a[0], a[1], a[2], a[3]) for a in frame] for frame in data["areas"]],
+                tiles=list(saved["tiles"]),
+            )  # fmt: skip
+    except (OSError, EOFError, ValueError, KeyError, TypeError, zipfile.BadZipFile, zlib.error):
+        return None
+
+
+def _box_row(b: Box) -> tuple[str, float, float, float, float, float]:
+    return (b.kind, b.x, b.y, b.w, b.h, b.score)
+
+
 def pages(tiles: Sequence[np.ndarray[Any, Any]]) -> list[np.ndarray[Any, Any]]:
     out = []
     per = COLUMNS * ROWS
@@ -463,28 +529,38 @@ def prove(
     plan: ShotPlan, key: dict[str, Any], frames: Frames, detectors: Detectors,
     s: PrivacySettings, folder: Path,
 ) -> dict[str, Any]:  # fmt: skip
-    """Detect every shot, write the sheets, the masks and proof.json; returns the summary."""
+    """Detect every shot, write the sheets, the masks and proof.json; returns the summary.
+    Each finished shot is kept in SAVED until all of that is written: a run that stopped is
+    started again with the same command and detects only the shots that are missing."""
     sizes = {c.path: (c.upright_width, c.upright_height) for c in plan.clips}
     shots: list[ShotProof] = []
     spool = PageSpool(folder / SPOOL)
-    started = time.perf_counter()
     try:
         for shot in plan.shots:
-            done = prove_shot(shot, shot_windows(plan, shot.id), frames, detectors, s,
-                              sizes[shot.clip])  # fmt: skip
+            saved, shot_key = folder / SAVED / f"{shot.id}.npz", saved_key(key, s, shot)
+            earlier = load_shot(saved, shot_key, shot)
+            if earlier is None:
+                started = time.perf_counter()
+                done = prove_shot(shot, shot_windows(plan, shot.id), frames, detectors, s,
+                                  sizes[shot.clip])  # fmt: skip
+                done.seconds = time.perf_counter() - started
+                save_shot(saved, shot_key, done)
+            else:
+                done = earlier
             spool.add(done.tiles)  # on disk now: drop the shot's images from memory
             done.tiles = []
             for track in done.people:
                 track.tile = None
             shots.append(done)
             print(f"{shot.id}: {done.detected} frames, {len(done.people)} near misses "
-                  f"({len(done.flagged_frames)} frames), {done.hidden} short ones not shown",
+                  f"({len(done.flagged_frames)} frames), {done.hidden} short ones not shown"
+                  f"{'' if earlier is None else ' (kept from the stopped run)'}",
                   flush=True)  # fmt: skip
         tile_pages = spool.close()
     except BaseException:  # Ctrl+C too: a stopped run's pages never sit beside the old sheets
         shutil.rmtree(spool.folder, ignore_errors=True)
         raise
-    seconds = time.perf_counter() - started
+    seconds = sum(p.seconds for p in shots)
     # The old run goes in this order: its masks (and write_all's leftovers) and proof.json
     # first, then its sheets. A stop in between leaves no masks: the render refuses, never
     # uses masks beside sheets that do not show them (e.g. a sheet locked by a viewer).
@@ -525,6 +601,7 @@ def prove(
     (folder / "proof.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     write_all(folder / MASKS, (shot_masks(key, shot, p.boxes, p.areas)
                                for shot, p in zip(plan.shots, shots, strict=True)))  # fmt: skip
+    shutil.rmtree(folder / SAVED, ignore_errors=True)  # complete: nothing to go on with
     return summary  # masks last: they exist only beside the sheets that show them
 
 
