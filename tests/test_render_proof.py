@@ -407,7 +407,7 @@ def test_a_kept_shot_is_detected_again_when_anything_changed(
         shown = S.proof.model_copy(update={"min_seen": S.proof.min_seen + 1})
         settings = S.model_copy(update={"proof": shown})
     elif change == "code":
-        monkeypatch.setattr(proof, "CODE", proof.CODE[:-1])
+        monkeypatch.setattr(proof, "CODE_SHA256", "0" * 64)
     elif change == "damaged":
         data = bytearray(kept.read_bytes())
         data[len(data) // 2 :] = bytes(len(data) - len(data) // 2)  # zeros after a power cut
@@ -417,6 +417,14 @@ def test_a_kept_shot_is_detected_again_when_anything_changed(
     ids = proved_shots(monkeypatch)
     proof.prove(plan, key, frames_of(), FakeDetectors(crowd), settings, folder)  # type: ignore[arg-type]  # the fake has detect() only
     assert ids == [s.id for s in plan.shots]
+
+
+def test_a_shot_without_tiles_is_kept_too(tmp_path: Path) -> None:
+    shot = a_plan(tmp_path / "used").shots[0]
+    path = tmp_path / "s.npz"
+    empty = proof.ShotProof(shot.id, shot.clip, shot.start, shot.end)  # no output window
+    proof.save_shot(path, "key", empty)
+    assert proof.load_shot(path, "key", shot) == empty
 
 
 def test_numpy_detections_can_be_saved(tmp_path: Path) -> None:

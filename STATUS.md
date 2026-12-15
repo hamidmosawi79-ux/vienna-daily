@@ -550,5 +550,9 @@ their own git worktree and log the commit SHA.
   in `<proof>/.shots` until the masks are written, so the same command goes on after a stop
   (kept only for the same plan, settings, models, ffmpeg and code). Checked on the real s003:
   stopped while saving, then finished in 0.3 s instead of 195 s.
+  Real run at 949dc6e (log `D:\ViennaDaily-wt\proof-03-949dc6e.log`), 10:55-12:30: exit 0,
+  50 sheets, 492 near misses, masks of all 30 shots load as the render loads them. The lead's
+  review of the sheets is open. PR #69 review fixes: the code hash is taken once at import, a
+  shot without tiles can be kept, tiles are saved without a second copy.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).

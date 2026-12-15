@@ -414,17 +414,25 @@ class PageSpool:
 
 
 SAVED = ".shots"  # finished shots of a run that is not complete yet, one file per shot
-CODE = ("proof.py", "detectors.py", "masks.py", "windows.py")  # what shapes a shot's proof
+
+
+def _code_sha256() -> str:
+    digest = hashlib.sha256()
+    for name in ("proof.py", "detectors.py", "masks.py", "windows.py"):
+        digest.update(Path(__file__).with_name(name).read_bytes())
+    return digest.hexdigest()
+
+
+# The code that shapes a shot's proof, hashed once at import: the code that RUNS, also when a
+# file changes on the disk during a long run.
+CODE_SHA256 = _code_sha256()
 
 
 def saved_key(key: dict[str, Any], s: PrivacySettings, shot: Shot) -> str:
     """Everything a finished shot depends on: the mask key (plan file, models, mask settings,
     frame grid, ffmpeg), all privacy settings (the proof's own too), the shot and the code."""
-    digest = hashlib.sha256()
-    for name in CODE:
-        digest.update(Path(__file__).with_name(name).read_bytes())
     parts = {"mask_key": key, "settings": s.model_dump(mode="json"),
-             "shot": shot.model_dump(mode="json"), "code": digest.hexdigest()}  # fmt: skip
+             "shot": shot.model_dump(mode="json"), "code": CODE_SHA256}  # fmt: skip
     return json.dumps(parts, sort_keys=True)
 
 
@@ -433,15 +441,18 @@ def save_shot(path: Path, key: str, p: ShotProof) -> None:
     file is complete and on the disk before it gets its name."""
     data = {
         "key": key, "detected": p.detected, "flagged_frames": p.flagged_frames,
-        "hidden": p.hidden, "seconds": p.seconds, "areas": p.areas,
+        "hidden": p.hidden, "seconds": p.seconds, "areas": p.areas, "tiles": len(p.tiles),
         "boxes": [[_box_row(b) for b in frame] for frame in p.boxes],
         "people": [{"last": _box_row(t.last), "seen": t.seen, "head_px": t.head_px, "at": t.at,
                     "seen_at": t.seen_at, "caption": t.caption} for t in p.people],
     }  # fmt: skip
+    tiles: dict[str, Any] = {
+        f"tile{i}": tile for i, tile in enumerate(p.tiles)
+    }  # one by one: no second copy
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(".tmp")
     with temp.open("wb") as out:
-        np.savez_compressed(out, data=np.array(json.dumps(data)), tiles=np.stack(p.tiles))
+        np.savez_compressed(out, data=np.array(json.dumps(data)), **tiles)
         out.flush()
         os.fsync(out.fileno())
     temp.replace(path)
@@ -464,7 +475,7 @@ def load_shot(path: Path, key: str, shot: Shot) -> ShotProof | None:
                 hidden=data["hidden"], seconds=data["seconds"],
                 boxes=[[Box(*b) for b in frame] for frame in data["boxes"]],
                 areas=[[(a[0], a[1], a[2], a[3]) for a in frame] for frame in data["areas"]],
-                tiles=list(saved["tiles"]),
+                tiles=[saved[f"tile{i}"] for i in range(data["tiles"])],
             )  # fmt: skip
     except (OSError, EOFError, ValueError, KeyError, TypeError, zipfile.BadZipFile, zlib.error):
         return None
