@@ -559,5 +559,8 @@ their own git worktree and log the commit SHA.
   all 30 shots rendered in about 18 min, then QA refused long_16x9: "audio". Cause: the sound
   was cut to the plan's 6.000 s per shot, the picture is 180 frames = 6.006 s (0.18 s over 30
   shots, limit 0.1). Fix: sound cut to whole output frames; a failed QA names the reason.
+  Second render at 03ce6aa (log `D:\ViennaDaily-wt\render-03-youtube-03ce6aa.log`), 13:24-13:35:
+  exit 0, every QA check passed: the FIRST finished videos (YouTube long_16x9 and vertical_9x16).
+  Next: the lead watches and decides both, then the YouTube OAuth set-up and a private upload.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).
