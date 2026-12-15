@@ -146,6 +146,11 @@ def alike(a: Box, b: Box) -> bool:
     return a.kind == b.kind and large <= SIZE_RATIO * max(small, 1e-9)
 
 
+def same_class(a: Box, b: Box) -> bool:
+    """Both plates, or both faces / people: a plate inside a larger box is its own flag."""
+    return (a.kind == "refused_plate") == (b.kind == "refused_plate")
+
+
 def follow(tracks: list[Track], people: Sequence[Box], index: int, s: PrivacySettings
            ) -> list[Track]:  # fmt: skip
     """The track of each flagged person of detected frame `index` (a new one when no recent
@@ -155,7 +160,8 @@ def follow(tracks: list[Track], people: Sequence[Box], index: int, s: PrivacySet
     then by nearness; each track takes at most one person per frame."""
     pairs = sorted(
         ((-iou(p, t.last), distance(p, t.last), i, j) for i, p in enumerate(people)
-         for j, t in enumerate(tracks) if index - t.seen <= s.proof.track_gap),
+         for j, t in enumerate(tracks)
+         if index - t.seen <= s.proof.track_gap and same_class(p, t.last)),
     )  # fmt: skip
     chosen: dict[int, Track] = {}
     taken: set[int] = set()
@@ -193,7 +199,11 @@ def group(people: Sequence[Box], s: PrivacySettings) -> list[list[Box]]:
     people never chains into one group (and one huge union box)."""
     groups: list[list[Box]] = []
     for b in sorted(people, key=lambda p: p.w * p.h, reverse=True):
-        joins = (g for g in groups if inside_share(b, g[0]) >= s.proof.group_overlap)
+        joins = (
+            g
+            for g in groups
+            if same_class(b, g[0]) and inside_share(b, g[0]) >= s.proof.group_overlap
+        )
         home = next(joins, None)
         if home is None:
             groups.append([b])
@@ -221,7 +231,8 @@ class ShotProof:
     flagged_frames: list[float] = field(default_factory=list)  # source seconds
     people: list[Track] = field(default_factory=list)  # one per flagged person
     hidden: int = 0  # near misses seen in fewer than proof.min_seen detected frames
-    refused_hidden: int = 0  # of those, the ones with a refused face or plate
+    # of those, the first sighting (source seconds) of each with a refused face or plate
+    refused_hidden: list[float] = field(default_factory=list)
     seconds: float = 0.0  # the time its detection took
     boxes: list[list[Box]] = field(default_factory=list)  # per detected frame (the masks)
     areas: list[list[Rect]] = field(default_factory=list)
@@ -327,7 +338,8 @@ def prove_shot(
     # the others are counted, never dropped silently (summary page, proof.json)
     proof.people = [t for t in tracks if len(t.seen_at) >= s.proof.min_seen]
     short = [t for t in tracks if len(t.seen_at) < s.proof.min_seen]
-    proof.hidden, proof.refused_hidden = len(short), sum(t.refused for t in short)
+    proof.hidden = len(short)
+    proof.refused_hidden = sorted(t.seen_at[0] for t in short if t.refused)
     proof.flagged_frames = sorted({at for t in proof.people for at in t.seen_at})
     for n, track in enumerate(proof.people, 1):  # numbered as shown: 1, 2, 3 ...
         if track.tile is not None:
@@ -517,9 +529,12 @@ def summary_lines(shots: Sequence[ShotProof]) -> list[str]:
     lines.append(f"{clear} of {len(shots)} shots: no near miss")
     lines.append(f"{sum(p.hidden for p in shots)} short near miss(es) NOT shown "
                  "(seen in < proof.min_seen frames; per shot in proof.json)")  # fmt: skip
-    lines.append(f"{sum(p.refused_hidden for p in shots)} of these hold a found face or plate "
-                 "refused for its size: watch the video for them")  # fmt: skip
-    lines.append("Refused: a weak face or plate of an impossible size (a wall, a street).")
+    lines.append(f"{sum(len(p.refused_hidden) for p in shots)} of these hold a found face or plate "
+                 "refused: their times are in proof.json (refused_not_shown)")  # fmt: skip
+    lines.append(
+        "Refused: a weak face that is large, or a weak plate on no vehicle or too tall for"
+    )
+    lines.append("it. Not pixelated. It may be real: check it.")
     lines.append("Near miss: a face or person found just below its threshold (not pixelated),")
     lines.append("uncovered, its face could be readable. Faces not found at all are not flagged.")
     return lines

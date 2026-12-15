@@ -32,7 +32,8 @@ plausible:                    # weak boxes of an impossible size are walls and s
                               # pixelated (lead 2026-12-15: they hid the picture), but flagged
                               # on the proof (render/masks.sort_out)
   face_big_px: 60             # a face wider than this in the OUTPUT (px) needs a score of at
-  face_big_confidence: 0.6    # least this, or a found person around it
+  face_big_confidence: 0.6    # least this, or to lie on a found person: on the upper half, or
+  close_up_share: 0.4         # anywhere when at least this share of the person box's height
   plate_max_share: 0.5        # a plate below fallback.plate_keep_confidence must be on a vehicle
   vehicle_margin: 0.1         # (or this share of its box beside it) and at most this share of
                               # the vehicle's height; a surer plate always counts

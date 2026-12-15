@@ -241,7 +241,8 @@ def _privacy_3_to_4(data: dict[str, Any]) -> dict[str, Any]:
     blur = data.get("blur")
     if not isinstance(blur, Mapping):
         return data  # the parser reports the problem
-    plausible = {"face_big_px": 60, "face_big_confidence": 0.6, "plate_max_share": 0.5,
+    plausible = {"face_big_px": 60, "face_big_confidence": 0.6, "close_up_share": 0.4,
+                 "plate_max_share": 0.5,
                  "vehicle_margin": 0.1}  # fmt: skip
     return {
         **data,

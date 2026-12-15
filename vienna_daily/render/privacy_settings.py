@@ -60,6 +60,7 @@ class Need(_Strict):  # in OUTPUT pixels (see render/windows.py)
 class Plausible(_Strict):  # weak boxes of an impossible size are not faces or plates
     face_big_px: float = Field(gt=0)  # output px
     face_big_confidence: float = Field(gt=0, lt=1)
+    close_up_share: float = Field(gt=0, le=1)  # face / person box height: a close-up
     plate_max_share: float = Field(gt=0, le=1)  # of its vehicle's height
     vehicle_margin: float = Field(ge=0, le=0.5)  # a plate this close to a vehicle is on it
 

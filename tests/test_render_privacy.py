@@ -297,6 +297,10 @@ def test_a_large_weak_face_on_a_person_is_pixelated() -> None:
     person = Box("person", 400, 400, 500, 640, 0.9)
     face = Box("face", 550, 420, 200, 260, WEAK)
     assert cover((face.x, face.y, face.w, face.h), frame_areas([person, face], S, SIZE)) == 1.0
+    head = Box("person", 400, 400, 240, 310, 0.9)  # a close-up, cut at the neck
+    close = Box("face", 420, 440, 200, 260, WEAK)  # its centre lies below the middle
+    areas = frame_areas([head, close], S, SIZE)
+    assert cover((close.x, close.y, close.w, close.h), areas) == 1.0
     feet = Box("face", 550, 850, 100, 100, WEAK)  # the lower half of a person has no face
     assert len(frame_areas([person, feet], S, SIZE)) == 1
 

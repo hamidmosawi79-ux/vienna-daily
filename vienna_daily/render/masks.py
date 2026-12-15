@@ -89,13 +89,17 @@ def _around(b: Box, share: float) -> tuple[float, float, float, float]:
 
 
 def plausible_face(face: Box, people: Sequence[Box], s: PrivacySettings, scale: float) -> bool:
-    """A face that is large in the output must also be sure, or lie on the upper half of a
-    person found: the other weak large ones are walls."""
+    """A face that is large in the output must also be sure, or lie on a person found: on the
+    upper half, or anywhere when it is a large part of the person box (a close-up cut at the
+    neck). The other weak large ones are walls."""
     p = s.plausible
     return (
         face.w * scale <= p.face_big_px
         or face.score >= p.face_big_confidence
-        or any(_inside(face, (b.x, b.y, b.w, b.h / 2)) for b in people)
+        or any(
+            _inside(face, (b.x, b.y, b.w, b.h if face.h >= p.close_up_share * b.h else b.h / 2))
+            for b in people
+        )
     )
 
 
