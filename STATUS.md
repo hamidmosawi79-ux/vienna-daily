@@ -525,5 +525,11 @@ their own git worktree and log the commit SHA.
   in the verify sources. Lead decision: prefer wien.gv.at. The on-screen source is now the
   resolved official source listed FIRST in `official_domains` (config order: wien.gv.at,
   wienerlinien.at, ..., wien.info last).
+- 2026-12-15: `python -m vienna_daily.pipeline --date D` (menu: Health) shows each step of
+  one date (DONE / LEAD / TODO / WAIT) and the next command; read only. Real data
+  2026-12-07: footage done (80 clips), fact draft waits for the lead, plan -03 approved,
+  privacy proof TODO (0 of 30 shots have current masks; ~1.5 h job). Review fixes (PR #68):
+  a render counts only for its own plan, masks only for the current models and settings,
+  published only by the video's duplicate key; the publish command is shown once it exists.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).

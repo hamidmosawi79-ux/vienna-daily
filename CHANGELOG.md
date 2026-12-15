@@ -8,6 +8,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- `python -m vienna_daily.pipeline --date D` (and menu: Health): where one date stands,
+  read only: footage, Daily Fact, shot plan, privacy proof, render, review, publish, each
+  DONE / LEAD (waiting for the lead) / TODO / WAIT, with the exact next command.
 - Stage 7c video chain (`render/chain.py`): per shot the source is read once at 29.97 fps in
   its output windows, pixelated first (detection every 2nd frame, areas held between), then
   cut, scaled and encoded per profile (h264_qsv, else libx264) and joined by stream copy;
