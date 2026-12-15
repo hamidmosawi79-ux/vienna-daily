@@ -9,7 +9,7 @@ Only what is identifiable at OUTPUT size is pixelated (lead 2026-12-15, `judge_b
 - a plate at least `need.plate_min_px` wide, of a plate's shape, that lies on a vehicle (signs
   and the sky are not);
 - the plate zone of every vehicle at least `need.vehicle_min_px` wide, unless a sure plate was
-  found inside it (LPD-YuNet misses many Austrian plates).
+  found inside it that no other vehicle holds (LPD-YuNet misses many Austrian plates).
 
 Everything else is left alone. Candidates of a sufficient size that fall just short of their
 score (`accept.flag_band`) are flagged on the proof (`near_misses`), never pixelated. Every area
@@ -78,8 +78,14 @@ def _inside(box: Box, area: tuple[float, float, float, float]) -> bool:
 
 
 def head_area(person: Box, s: PrivacySettings) -> tuple[float, float, float, float]:
-    """(x, y, w, h) of the estimated head region of a person box: its top `head_share`."""
-    return (person.x, person.y, person.w, person.h * s.fallback.head_share)
+    """(x, y, w, h) of the estimated head region of a person box: its top `head_share`; on a
+    box too wide for a standing person (a bust, cut by the frame) the head is larger: its
+    height follows the width."""
+    f = s.fallback
+    height = person.h * f.head_share
+    if person.w >= f.bust_aspect * person.h:
+        height = max(height, min(person.h, f.bust_head * person.w))
+    return (person.x, person.y, person.w, height)
 
 
 def output_scale(b: Box, windows: Sequence[Window]) -> float:
@@ -156,6 +162,7 @@ def frame_areas(
     minimum sizes in `need` are output pixels of `windows` (none: the frame at scale 1)."""
     counted = judge_boxes(boxes, s, windows)
     plates = [b for b in counted if b.kind == "plate"]
+    vehicles = [b for b in boxes if b.kind == "vehicle"]
     head_pad = (s.blur.dilate, s.blur.min_pad_px)
     plate_pad = (s.blur.plate_dilate, s.blur.plate_min_pad_px)
     grown = [_grow(p.x, p.y, p.w, p.h, plate_pad, size) for p in plates]
@@ -166,9 +173,42 @@ def frame_areas(
             grown.append(_grow(*head_area(b, s), (s.blur.head_dilate, s.blur.min_pad_px), size))
         elif b.kind == "vehicle":
             zone = plate_zone(b, s)
-            if not any(_replaces_zone(p, b, zone, s) for p in plates):
+            if not any(_replaces_zone(p, b, zone, s) for p in _own_plates(b, plates, vehicles, s)):
                 grown.append(_grow(*zone, (0.0, 0.0), size))
     return [r for r in grown if r is not None]
+
+
+def _same_box(a: Box, b: Box, least: float) -> bool:
+    """Two boxes of one object (from two detector passes): intersection over union."""
+    inter = _share_inside(a, b) * a.w * a.h
+    return inter >= least * (a.w * a.h + b.w * b.h - inter)
+
+
+def _own_plates(vehicle: Box, plates: Sequence[Box], vehicles: Sequence[Box],
+                s: PrivacySettings) -> list[Box]:  # fmt: skip
+    """The plates that can only be this vehicle's: no clearly different vehicle holds them too
+    (cars that overlap: the plate of one must not switch off the plate zone of the other)."""
+    others = [v for v in vehicles if not _same_box(vehicle, v, s.fallback.same_vehicle_iou)]
+    inside = s.accept.plate_inside
+    return [p for p in plates if not any(_share_inside(p, v) >= inside for v in others)]
+
+
+def refused(
+    boxes: Sequence[Box], areas: Sequence[Rect], s: PrivacySettings, windows: Sequence[Window] = ()
+) -> int:
+    """How many boxes the detector found (above its own threshold), large enough in the output,
+    were refused by `accept` and are not covered: counted on the proof, neither pixelated nor
+    flagged (mostly texture and signs, but a real face or plate can be among them)."""
+    kept = {(b.x, b.y, b.w, b.h, b.score) for b in judge_boxes(boxes, s, windows)}
+    least = {"face": s.need.face_min_px, "person": s.need.person_min_px,
+             "plate": s.need.plate_min_px}  # fmt: skip
+    count = 0
+    for b in boxes:
+        size = (b.w if b.kind == "plate" else b.h) * output_scale(b, windows)
+        if b.kind in least and size >= least[b.kind] and (b.x, b.y, b.w, b.h, b.score) not in kept:
+            target = head_area(b, s) if b.kind == "person" else (b.x, b.y, b.w, b.h)
+            count += cover(target, areas) < s.proof.min_head_cover
+    return count
 
 
 def near_target(b: Box, s: PrivacySettings) -> tuple[float, float, float, float]:

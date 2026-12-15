@@ -180,11 +180,19 @@ def test_privacy_version_4_gets_the_output_size_policy() -> None:
         "fallback": {"margin": 0.7, "person_face_ratio": 0.085, "head_min_cover": 0.5,
                      "head_share": 0.22, "plate_zone": [0.05, 0.35, 0.95, 1.0]},
         "blur": {"dilate": 0.3, "zone_dilate": 0.05},
+        "check": {"min_recall_face": 0.93, "min_cover": 0.95},
     }  # fmt: skip
     new = upgrade("privacy", old, ValueError)
     assert new["need"]["face_min_px"] == 40 and new["accept"]["face_alone"] == 0.75
     assert "plausible" not in new
-    assert new["fallback"] == {"head_share": 0.22, "plate_zone": [0.0, 0.33, 1.0, 0.9]}
+    assert new["fallback"] == {
+        "head_share": 0.22,
+        "plate_zone": [0.0, 0.33, 1.0, 0.9],
+        "bust_aspect": 0.5,
+        "bust_head": 0.6,
+        "same_vehicle_iou": 0.3,
+    }
+    assert new["check"] == {"min_recall_face": 0.95, "min_cover": 0.95}
     assert new["blur"] == {"head_dilate": 0.1, "dilate": 0.3}
     shipped = yaml.safe_load((PROJECT_ROOT / "config" / "privacy.yaml").read_text("utf-8"))
     assert new["need"] == shipped["need"] and new["accept"] == shipped["accept"]

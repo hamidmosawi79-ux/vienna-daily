@@ -29,6 +29,7 @@ from vienna_daily.render.masks import (
     output_areas,
     pixelate,
     plate_zone,
+    refused,
 )
 from vienna_daily.render.privacy_settings import (
     PrivacyConfigError,
@@ -387,6 +388,40 @@ def test_a_vehicle_gets_its_plate_zone_unless_a_sure_plate_was_found_there() -> 
     assert len(frame_areas([VEHICLE, unsure], S, SIZE)) == 2  # the zone stays
     narrow = Box("plate", 1150, 1150, 40, 10, 0.9)  # sure, but cannot cover a 21 px plate
     assert len(frame_areas([VEHICLE, narrow], S, SIZE)) == 2
+
+
+def test_a_sure_plate_outside_the_zone_leaves_it_on() -> None:
+    roof = Box("plate", 1150, 1010, 88, 22, 0.9)  # on the car, above where plates are
+    assert len(frame_areas([VEHICLE, roof], S, SIZE)) == 2
+
+
+def test_the_plate_of_one_car_never_switches_off_the_zone_of_another() -> None:
+    """Review of PR #72: two cars overlap, one plate was found: the other's was left visible."""
+    behind = Box("vehicle", 1250, 1000, 600, 320, 0.9)
+    plate = Box("plate", 1280, 1180, 100, 24, 0.9)  # on both boxes
+    missed = (1600, 1200, 100, 24)  # the plate of the car behind
+    assert cover(missed, frame_areas([VEHICLE, behind, plate], S, SIZE)) == 1.0
+    twice = Box("vehicle", 1004, 1002, 398, 300, 0.8)  # the same car from another pass
+    own = Box("plate", 1150, 1180, 100, 24, 0.9)
+    assert len(frame_areas([VEHICLE, twice, own], S, SIZE)) == 1
+
+
+def test_the_head_of_a_bust_is_covered() -> None:
+    bust = Box("person", 500, 1000, 320, 350, 0.9)  # cut by the frame: the head is 160 px tall
+    head = (580, 1000, 160, 160)
+    assert cover(head, frame_areas([bust], S, SIZE)) == 1.0
+
+
+def test_refused_boxes_are_counted() -> None:
+    lone = Box("face", 100, 100, 90, 90, S.accept.face_alone - 0.1)
+    sign = Box("plate", 2000, 500, 100, 25, 0.95)
+    weak = Box("person", 600, 100, 150, 500, S.accept.person - 0.1)
+    small = Box("face", 100, 100, 20, FACE - 1, 0.5)
+    noise = Box("near_face", 100, 100, 90, 90, 0.31)  # below the detector's own threshold
+    boxes = [lone, sign, weak, small, noise]
+    assert judge_boxes(boxes, S, ()) == [] and refused(boxes, [], S) == 3
+    assert refused(boxes, [(90, 90, 200, 200)], S) == 2  # covered anyway
+    assert refused([Box("face", 0, 0, 90, 90, 0.9), VEHICLE], [], S) == 0  # counted
 
 
 def test_hold_spreads_areas_to_neighbours() -> None:

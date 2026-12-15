@@ -34,6 +34,15 @@ def test_the_key_names_plan_models_settings_and_grid() -> None:
     blur = S.model_copy(update={"blur": S.blur.model_copy(update={"dilate": 0.5})})
     proof = S.model_copy(update={"proof": S.proof.model_copy(update={"min_head_cover": 0.9})})
     assert settings_sha256(blur) != key["privacy_sha256"]  # shapes the masks
+    for section, name, value in (
+        ("detection", "plate_min_confidence", 0.2),
+        ("need", "face_min_px", 80.0),
+        ("accept", "face_alone", 0.9),
+        ("fallback", "head_share", 0.3),
+    ):
+        part = getattr(S, section).model_copy(update={name: value})
+        changed = S.model_copy(update={section: part})
+        assert settings_sha256(changed) != key["privacy_sha256"], section
     assert settings_sha256(proof) == key["privacy_sha256"]  # only the sheet's flags
 
 

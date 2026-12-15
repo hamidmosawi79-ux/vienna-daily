@@ -590,3 +590,8 @@ their own git worktree and log the commit SHA.
   Plan -03, stored boxes: 895 flags -> 0 shown, 117 short ones counted; masks 5.3 -> 3.7 %.
   `render.proof --shots s001,s004` proves single shots into `<plan>-sample` (never the proof).
   STOP: the full proof is not re-run before the lead approves the sample.
+  privacy-engineer review of PR #72 (no blocker, 6 should fix). Fixed: a plate that another
+  vehicle holds too no longer switches off a plate zone; a bust's head is sized by its width;
+  refused boxes are counted on the summary; a migrated v4 file gets the 95 % face gate; tests
+  for the mask key and the zone. Open, the lead's call (they change the sizes): people cut by
+  the frame edge below 240 px, and masks that flicker when a person moves around the minimum.

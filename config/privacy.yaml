@@ -47,10 +47,14 @@ accept:                       # the score each kind needs (render/masks.judge_bo
 
 fallback:
   head_share: 0.22            # top share of a person box treated as the head area
+  bust_aspect: 0.5            # a person box at least this wide for its height is a bust (cut by
+  bust_head: 0.6              # the frame): its head is this share of the box's WIDTH tall
   vehicle_plate_ratio: 0.07   # expected plate height / vehicle box height
   plate_keep_confidence: 0.6  # a found plate replaces its vehicle's zone only when this sure
   plate_aspect: 4.7           # ... AND its pixelated area covers a plate of the expected size
                               # (vehicle_plate_ratio x vehicle height, this wide per height)
+  same_vehicle_iou: 0.3       # ... AND no other vehicle holds that plate too (two boxes that
+                              # overlap this much are one vehicle found twice)
   plate_zone: [0.0, 0.33, 1.0, 0.9]  # x0 y0 x1 y1 (shares of a vehicle box) that may hold a
                                      # plate (the labelled ones); pixelated when none was found
 

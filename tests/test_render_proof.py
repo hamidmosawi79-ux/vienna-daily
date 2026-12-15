@@ -597,6 +597,8 @@ def test_the_cli_proves_an_approved_plan_only(
     assert files_of(folder) == before
     assert proof.main(["--plan", path.name, "--shots", f"{first.id},s999"]) == 1
     assert "not in the plan: s999" in capsys.readouterr().err
+    assert proof.main(["--plan", path.name, "--shots", ","]) == 1  # never the full proof
+    assert "names no shot" in capsys.readouterr().err and files_of(folder) == before
     assert [w.profile for w in shot_windows(plan, plan.shots[0].id)]  # the plan has windows
 
 

@@ -57,12 +57,15 @@ around it needs a score of 0.75, a plate must lie on a vehicle and have a plate'
 |---|---|---|
 | faces >= 40 px | 4/4 | 4/4 |
 | plates >= 40 px | 69/69 | 69/69 |
-| pixelated on no labelled face or plate, 16:9 / 9:16 | 7.2 % / 7.9 % | 4.0 % / 4.2 % |
-| pixelated in all, 16:9 / 9:16 | 8.9 % / 9.0 % | 5.3 % / 5.2 % |
+| pixelated on no labelled face or plate, 16:9 / 9:16 | 7.2 % / 7.9 % | 4.0 % / 4.3 % |
+| pixelated in all, 16:9 / 9:16 | 8.9 % / 9.0 % | 5.4 % / 5.4 % |
+
+An area that holds the centre of any label counts as correct, also a whole plate zone around one
+small plate, so the share "on no labelled face or plate" is a lower bound of the false area.
 
 What this gives up: **only 4 labelled faces are 40 px or taller, so 95 % is hardly tested**, and
 smaller faces are now visible on purpose. Of the 17 labelled faces of 24 px or more, 8 are hidden
-(v4: all 17); with `face_min_px` 24 and `person_min_px` 145 it would be 14, for 0.07 points more pixelated area
+(v4: all 17); with `face_min_px` 24 and `person_min_px` 145 it would be 14, for 0.08 points more pixelated area
 (faces cost almost no area: the vehicles' plate zones are nearly all of it).
 
 Compensating controls: the lead's proof sheet before any render is accepted

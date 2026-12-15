@@ -82,9 +82,12 @@ class Accept(_Strict):  # what counts as a face, person or plate (masks.judge_bo
 
 class Fallback(_Strict):
     head_share: float = Field(gt=0, le=1)
+    bust_aspect: float = Field(gt=0, le=3)  # width / height of a person box from here: a bust
+    bust_head: float = Field(gt=0, le=2)  # its head's height, as a share of the box's WIDTH
     vehicle_plate_ratio: float = Field(gt=0, le=1)
     plate_keep_confidence: float = Field(gt=0, lt=1)
     plate_aspect: float = Field(gt=1)
+    same_vehicle_iou: float = Field(gt=0, lt=1)  # two vehicle boxes overlapping this much: one
     plate_zone: tuple[float, float, float, float]
 
     @model_validator(mode="after")
