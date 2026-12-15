@@ -9,7 +9,8 @@ pixelated areas (cyan) and the flagged near misses (magenta):
 
 - a summary page first: the flagged near misses per shot, most first;
 - 3 sample frames per shot: its first, middle and last detected frame;
-- one tile per FLAGGED NEAR MISS per shot, at the detected frame where its face is largest: a
+- one tile per face or plate REFUSED for its size (masks.sort_out: found, not pixelated), and
+  one tile per FLAGGED NEAR MISS per shot, at the detected frame where its face is largest: a
   face or person found just below its threshold (from `detection.face_flag_min` /
   `person_flag_min`; never pixelated) whose face could be readable and whose face or head
   area is not covered (render/masks.near_misses). A face there may be visible. Near boxes of
@@ -120,6 +121,11 @@ class Track:
     tile: np.ndarray[Any, Any] | None = None
     seen_at: list[float] = field(default_factory=list)  # source seconds of every sighting
     caption: str = ""  # the tile's caption, NUMBER where its number goes
+    refused: bool = False  # holds a found face or plate refused for its size (masks.sort_out)
+
+
+WHAT = {"near_face": "NEAR FACE", "near_person": "NEAR PERSON",
+        "refused_face": "REFUSED FACE", "refused_plate": "REFUSED PLATE"}  # fmt: skip
 
 
 SIZE_RATIO = 2.0  # a distance match needs widths within this factor (same kind, like size)
@@ -140,6 +146,11 @@ def alike(a: Box, b: Box) -> bool:
     return a.kind == b.kind and large <= SIZE_RATIO * max(small, 1e-9)
 
 
+def same_class(a: Box, b: Box) -> bool:
+    """Both plates, or both faces / people: a plate inside a larger box is its own flag."""
+    return (a.kind == "refused_plate") == (b.kind == "refused_plate")
+
+
 def follow(tracks: list[Track], people: Sequence[Box], index: int, s: PrivacySettings
            ) -> list[Track]:  # fmt: skip
     """The track of each flagged person of detected frame `index` (a new one when no recent
@@ -149,7 +160,8 @@ def follow(tracks: list[Track], people: Sequence[Box], index: int, s: PrivacySet
     then by nearness; each track takes at most one person per frame."""
     pairs = sorted(
         ((-iou(p, t.last), distance(p, t.last), i, j) for i, p in enumerate(people)
-         for j, t in enumerate(tracks) if index - t.seen <= s.proof.track_gap),
+         for j, t in enumerate(tracks)
+         if index - t.seen <= s.proof.track_gap and same_class(p, t.last)),
     )  # fmt: skip
     chosen: dict[int, Track] = {}
     taken: set[int] = set()
@@ -187,7 +199,11 @@ def group(people: Sequence[Box], s: PrivacySettings) -> list[list[Box]]:
     people never chains into one group (and one huge union box)."""
     groups: list[list[Box]] = []
     for b in sorted(people, key=lambda p: p.w * p.h, reverse=True):
-        joins = (g for g in groups if inside_share(b, g[0]) >= s.proof.group_overlap)
+        joins = (
+            g
+            for g in groups
+            if same_class(b, g[0]) and inside_share(b, g[0]) >= s.proof.group_overlap
+        )
         home = next(joins, None)
         if home is None:
             groups.append([b])
@@ -215,6 +231,8 @@ class ShotProof:
     flagged_frames: list[float] = field(default_factory=list)  # source seconds
     people: list[Track] = field(default_factory=list)  # one per flagged person
     hidden: int = 0  # near misses seen in fewer than proof.min_seen detected frames
+    # of those, the first sighting (source seconds) of each with a refused face or plate
+    refused_hidden: list[float] = field(default_factory=list)
     seconds: float = 0.0  # the time its detection took
     boxes: list[list[Box]] = field(default_factory=list)  # per detected frame (the masks)
     areas: list[list[Rect]] = field(default_factory=list)
@@ -283,7 +301,7 @@ def prove_shot(
         found = [Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score)
                  for b in detectors.detect(image)]  # fmt: skip
         areas = output_areas(found, s, size, windows)
-        people = flagged(found, areas, s, scale, box)
+        people = flagged(found, areas, s, scale, box, windows)
         proof.boxes.append(found)
         proof.areas.append(areas)
         proof.detected += 1
@@ -294,11 +312,12 @@ def prove_shot(
             groups, merged, follow(tracks, merged, proof.detected, s), strict=True
         ):
             track.seen_at.append(round(at, 3))
+            track.refused = track.refused or any(b.kind.startswith("refused_") for b in members)
             face = max(near_face_px(b, s, scale) for b in members)  # not the union's size
             if face > track.head_px:  # this near miss's best frame so far: its tile
-                what = "FACE" if one.kind == "near_face" else "PERSON"
-                track.caption = (f"{shot.id} {name} {at:.2f}s NEAR {what} {NUMBER} score "
-                                 f"{one.score:.2f} face {face:.0f}px")  # fmt: skip
+                size_of = "plate" if one.kind == "refused_plate" else "face"
+                track.caption = (f"{shot.id} {name} {at:.2f}s {WHAT[one.kind]} {NUMBER} score "
+                                 f"{one.score:.2f} {size_of} {face:.0f}px")  # fmt: skip
                 track.head_px, track.at = face, at
                 track.tile = _tile(image, (x0, y0), windows, areas, members, track.caption)
         last = (at, image, areas, people)  # only three frames are kept per shot
@@ -318,7 +337,9 @@ def prove_shot(
     # only near misses seen in enough detected frames are shown (one-frame flags are texture);
     # the others are counted, never dropped silently (summary page, proof.json)
     proof.people = [t for t in tracks if len(t.seen_at) >= s.proof.min_seen]
-    proof.hidden = len(tracks) - len(proof.people)
+    short = [t for t in tracks if len(t.seen_at) < s.proof.min_seen]
+    proof.hidden = len(short)
+    proof.refused_hidden = sorted(t.seen_at[0] for t in short if t.refused)
     proof.flagged_frames = sorted({at for t in proof.people for at in t.seen_at})
     for n, track in enumerate(proof.people, 1):  # numbered as shown: 1, 2, 3 ...
         if track.tile is not None:
@@ -441,7 +462,8 @@ def save_shot(path: Path, key: str, p: ShotProof) -> None:
     file is complete and on the disk before it gets its name."""
     data = {
         "key": key, "detected": p.detected, "flagged_frames": p.flagged_frames,
-        "hidden": p.hidden, "seconds": p.seconds, "areas": p.areas, "tiles": len(p.tiles),
+        "hidden": p.hidden, "refused_hidden": p.refused_hidden,
+        "seconds": p.seconds, "areas": p.areas, "tiles": len(p.tiles),
         "boxes": [[_box_row(b) for b in frame] for frame in p.boxes],
         "people": [{"last": _box_row(t.last), "seen": t.seen, "head_px": t.head_px, "at": t.at,
                     "seen_at": t.seen_at, "caption": t.caption} for t in p.people],
@@ -472,7 +494,8 @@ def load_shot(path: Path, key: str, shot: Shot) -> ShotProof | None:
                 people=[Track(Box(*t["last"]), t["seen"], t["head_px"], t["at"],
                               seen_at=t["seen_at"], caption=t["caption"])
                         for t in data["people"]],
-                hidden=data["hidden"], seconds=data["seconds"],
+                hidden=data["hidden"], refused_hidden=data["refused_hidden"],
+                seconds=data["seconds"],
                 boxes=[[Box(*b) for b in frame] for frame in data["boxes"]],
                 areas=[[(a[0], a[1], a[2], a[3]) for a in frame] for frame in data["areas"]],
                 tiles=[saved[f"tile{i}"] for i in range(data["tiles"])],
@@ -506,6 +529,12 @@ def summary_lines(shots: Sequence[ShotProof]) -> list[str]:
     lines.append(f"{clear} of {len(shots)} shots: no near miss")
     lines.append(f"{sum(p.hidden for p in shots)} short near miss(es) NOT shown "
                  "(seen in < proof.min_seen frames; per shot in proof.json)")  # fmt: skip
+    lines.append(f"{sum(len(p.refused_hidden) for p in shots)} of these hold a found face or plate "
+                 "refused: their times are in proof.json (refused_not_shown)")  # fmt: skip
+    lines.append(
+        "Refused: a weak face that is large, or a weak plate on no vehicle or too tall for"
+    )
+    lines.append("it. Not pixelated. It may be real: check it.")
     lines.append("Near miss: a face or person found just below its threshold (not pixelated),")
     lines.append("uncovered, its face could be readable. Faces not found at all are not flagged.")
     return lines
@@ -605,6 +634,7 @@ def prove(
         "shots": [{"shot": p.shot, "clip": p.clip, "start": p.start, "end": p.end,
                    "detected": p.detected, "flagged_frames": p.flagged_frames,
                    "near_misses_not_shown": p.hidden,
+                   "refused_not_shown": p.refused_hidden,
                    "near_misses": [{"at": round(k.at, 3), "face_px": round(k.head_px, 1),
                                     "kind": k.last.kind, "last_score": round(k.last.score, 3)}
                                       for k in p.people]} for p in shots],

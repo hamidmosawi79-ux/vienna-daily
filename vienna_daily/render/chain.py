@@ -176,7 +176,7 @@ def privacy_frames(
         raise ChainError(f"shot {shot.id} has no output window")
     x0, y0 = box[0], box[1]
     every, reach = s.detection.every_nth_frame, s.blur.hold_frames
-    stats.found = masks.found()
+    stats.found = masks.found(s, windows)
 
     def detect(i: int, image: np.ndarray[Any, Any]) -> list[Rect] | None:
         k = i // every

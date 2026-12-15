@@ -216,6 +216,29 @@ def test_a_near_miss_is_shown_only_when_seen_often_enough(tmp_path: Path, seen: 
     assert len(result.boxes) == result.detected  # the masks keep every detected frame
 
 
+@pytest.mark.parametrize("seen", [S.proof.min_seen - 1, S.proof.min_seen])
+def test_a_refused_plate_in_a_larger_refused_face_is_its_own_flag(
+    tmp_path: Path, seen: int
+) -> None:
+    """Review of PR #71: the plate joined the wall's track and was on no tile and in no count."""
+    long = a_plan(tmp_path).shots[0]
+    shot = long.model_copy(update={"end": long.start + 0.4})  # 6 detected frames
+    wall = Box("face", 1000, 400, 1200, 1200, 0.4)
+    plate = Box("plate", 1500, 900, 200, 50, 0.4)  # on no vehicle
+
+    class Wall(FirstFrames):
+        def detect(self, image: Any) -> list[Box]:
+            return [wall, *super().detect(image)]
+
+    result = proof.prove_shot(shot, [WIDE], frames_of(), Wall([plate], seen), S, SIZE)  # type: ignore[arg-type]
+    shown = ["refused_face"] + (["refused_plate"] if seen >= S.proof.min_seen else [])
+    assert [t.last.kind for t in result.people] == shown
+    assert result.refused_hidden == ([] if len(shown) == 2 else [round(shot.start, 3)])
+    assert "REFUSED FACE" in result.people[0].caption
+    count = f"{len(result.refused_hidden)} of these hold a found face or plate"
+    assert any(line.startswith(count) for line in proof.summary_lines([result]))
+
+
 def test_the_summary_page_ranks_shots_by_flagged_people() -> None:
     shots = [proof.ShotProof(f"s{i:02d}", "C:/x/clip.MP4", 0, 6) for i in range(80)]
     for i, p in enumerate(shots[:75]):

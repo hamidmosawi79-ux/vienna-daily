@@ -21,6 +21,7 @@ from vienna_daily.render.privacy_masks import (
     write_all,
 )
 from vienna_daily.render.privacy_settings import load_privacy_settings
+from vienna_daily.render.windows import Window
 
 S = load_privacy_settings()
 
@@ -44,7 +45,9 @@ def test_masks_are_saved_and_checked(tmp_path: Path) -> None:
     write_all(folder, [shot_masks(key, shot, [[face], []], [[(0, 0, 5, 6)], []])])
     store = MaskStore(folder, key)
     masks = store.load(shot, 2, 4)  # 4 frames, every 2nd: 2 detected
-    assert masks.areas == [[(0, 0, 5, 6)], []] and masks.found() == {"face": 1}
+    assert masks.areas == [[(0, 0, 5, 6)], []] and masks.boxes[1] == []
+    window = Window("16:9", 0, 0, 3840, 2160, 0.5)
+    assert masks.found(S, [window]) == {"face": 1}
     assert store.load(shot, 2, 3).shot == shot.id  # 3 frames: detected 0 and 2
     with pytest.raises(MaskError, match="hold 2 detected frames, the shot needs 3"):
         store.load(shot, 2, 6)  # even one fewer is refused: never areas the lead did not see

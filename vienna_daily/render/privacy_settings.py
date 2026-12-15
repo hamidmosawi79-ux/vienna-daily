@@ -57,6 +57,14 @@ class Need(_Strict):  # in OUTPUT pixels (see render/windows.py)
     min_plate_height_px: float = Field(gt=0)
 
 
+class Plausible(_Strict):  # weak boxes of an impossible size are not faces or plates
+    face_big_px: float = Field(gt=0)  # output px
+    face_big_confidence: float = Field(gt=0, lt=1)
+    close_up_share: float = Field(gt=0, le=1)  # face / person box height: a close-up
+    plate_max_share: float = Field(gt=0, le=1)  # of its vehicle's height
+    vehicle_margin: float = Field(ge=0, le=0.5)  # a plate this close to a vehicle is on it
+
+
 class Fallback(_Strict):
     margin: float = Field(gt=0, le=1)
     person_face_ratio: float = Field(gt=0, le=1)
@@ -78,6 +86,9 @@ class Fallback(_Strict):
 class Blur(_Strict):
     dilate: float = Field(ge=0, le=2)
     min_pad_px: int = Field(ge=0)
+    plate_dilate: float = Field(ge=0, le=2)
+    plate_min_pad_px: int = Field(ge=0)
+    zone_dilate: float = Field(ge=0, le=2)
     hold_frames: int = Field(ge=0, le=30)
     blocks_across: int = Field(ge=1, le=8)  # more blocks would start to show detail
     min_block_px: int = Field(ge=4)
@@ -108,6 +119,7 @@ class PrivacySettings(_Strict):
     # config_version is checked and removed by core.config_schema.upgrade
     detection: Detection
     need: Need
+    plausible: Plausible
     fallback: Fallback
     blur: Blur
     check: Check

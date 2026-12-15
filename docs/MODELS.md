@@ -41,9 +41,14 @@ Head fallback (2026-12-08, 8b67cb4): ANY person found whose head area (top 22 % 
 less than half covered gets it pixelated (`fallback.head_min_cover`). Faces: 43 of 45 = 95.6 %
 (plan frames and all frames); left: f013/f014, one 10 px face with no person found. Extra
 pixelated area: +0.05 points of the output on plan frames (16:9 15.36 -> 15.40 %, 9:16
-12.67 -> 12.69 %). The floor is now 0.955.
+12.67 -> 12.69 %). The floor became 0.955.
 
-Therefore: the face gate is a floor at the measured level (`check.min_recall_face` 0.955, no
+Smaller blur (2026-12-15, privacy.yaml v4 `plausible`): weak boxes of an impossible size are no
+longer pixelated. Faces: 42 of 45 = 93.3 % (f030, a 12 px face, was hidden only by a false box);
+plates: 76 of 76. The rules were chosen on this check set, so these two numbers are not
+blind. The lead lowered the floor to 0.93.
+
+Therefore: the face gate is a floor at the measured level (`check.min_recall_face` 0.93, no
 regression), plates keep 95 %. Compensating controls: the lead's proof sheet before any render
 is accepted (`python -m vienna_daily.render.proof`), and a Stage 6 penalty for shots with
 people close to the camera (YOLOX-s on the analysis proxies; `people` in config/scenes.yaml). A stronger face model needs a publisher's clear weight
