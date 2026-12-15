@@ -20,6 +20,7 @@ from vienna_daily.plugins.protocols import (
     OVERLAY_TEMPLATE_INTERFACE,
     PUBLISHER_INTERFACE,
     FactSourceContext,
+    UploadMayExistError,
 )
 
 
@@ -103,6 +104,7 @@ class DummyPublisherSettings(BaseModel):
         "change_file",
         "delete_file",
         "unreadable_receipt",
+        "may_exist",
     ] = "ok"
 
 
@@ -122,6 +124,8 @@ class DummyPublisher:
         DummyPublisher.calls.append(f"{job.platform}:{job.profile}:{video.name}")
         if self.mode == "fail":
             raise RuntimeError(f"upload refused for token {token}")
+        if self.mode == "may_exist":
+            raise UploadMayExistError(f"link lost after the last chunk, token {token}")
         if self.mode == "fail_encoded":
             encoded = base64.b64encode(token.encode()).decode()
             raise RuntimeError(f"GET /upload?access_token={quote(token, safe='')} auth={encoded}")

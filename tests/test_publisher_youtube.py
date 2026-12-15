@@ -12,7 +12,7 @@ import pytest
 
 from vienna_daily.contracts.publish import PublishJob
 from vienna_daily.core.credentials import Credentials
-from vienna_daily.plugins.protocols import Publisher
+from vienna_daily.plugins.protocols import Publisher, UploadMayExistError
 from vienna_daily.plugins.publisher import youtube
 from vienna_daily.plugins.publisher.youtube import (
     MiB,
@@ -177,7 +177,7 @@ def test_no_progress_counts_as_a_failure(video: Path) -> None:
 def test_a_4xx_during_the_upload_is_an_error_at_once(video: Path) -> None:
     body = json.dumps({"error": {"errors": [{"reason": "quotaExceeded"}]}}).encode()
     fake = FakeYouTube(faults=[Response(403, {}, body)])
-    plugin, sleeps = publisher(fake)
+    plugin, sleeps = publisher(fake, chunk_mib=1)
     with pytest.raises(YouTubeError, match=r"HTTP 403 \(quotaExceeded\)"):
         plugin.publish(job(), video, CREDS)
     assert sleeps == []
@@ -240,22 +240,39 @@ def test_a_session_that_never_connects_gives_up(video: Path) -> None:
     assert sleeps == [1.0, 2.0, 4.0]
 
 
-def test_a_finished_upload_without_an_id_is_an_error(video: Path) -> None:
-    fake = FakeYouTube(faults=[Response(200, {}, b"{}")])
-    with pytest.raises(YouTubeError, match="no video id"):
+@pytest.mark.parametrize(("body", "message"), [(b"{}", "no video id"), (b"<html>", "not JSON")])
+def test_a_finished_upload_without_an_id_may_exist(video: Path, body: bytes, message: str) -> None:
+    fake = FakeYouTube(faults=[Response(200, {}, body)])
+    with pytest.raises(UploadMayExistError, match=message):
         publisher(fake)[0].publish(job(), video, CREDS)
+
+
+def test_a_failure_after_the_last_chunk_was_sent_may_exist(video: Path) -> None:
+    """The link drops on the last chunk and never comes back: YouTube may hold the video."""
+    fake = FakeYouTube(faults=[None, None, ConnectionResetError("reset")] + [OSError("down")] * 9)
+    plugin, _ = publisher(fake, chunk_mib=1, max_retries=1)
+    with pytest.raises(UploadMayExistError, match="check YouTube Studio"):
+        plugin.publish(job(), video, CREDS)
+
+
+def test_a_failure_before_the_last_chunk_is_a_plain_error(video: Path) -> None:
+    fake = FakeYouTube(faults=[ConnectionResetError("reset")] + [OSError("down")] * 9)
+    plugin, _ = publisher(fake, chunk_mib=1, max_retries=1)
+    with pytest.raises(YouTubeError) as caught:
+        plugin.publish(job(), video, CREDS)
+    assert not isinstance(caught.value, UploadMayExistError)
 
 
 def test_an_unreadable_range_is_an_error(video: Path) -> None:
     fake = FakeYouTube(faults=[Response(308, {"range": "bytes=zero"}, b"")])
     with pytest.raises(YouTubeError, match="unreadable Range"):
-        publisher(fake)[0].publish(job(), video, CREDS)
+        publisher(fake, chunk_mib=1)[0].publish(job(), video, CREDS)
 
 
 def test_a_refused_status_question_is_an_error(video: Path) -> None:
     fake = FakeYouTube(faults=[Response(502, {}, b""), Response(404, {}, b"")])
     with pytest.raises(YouTubeError, match="asking the upload status failed"):
-        publisher(fake)[0].publish(job(), video, CREDS)
+        publisher(fake, chunk_mib=1)[0].publish(job(), video, CREDS)
 
 
 def test_an_empty_video_is_refused_before_any_request(tmp_path: Path) -> None:
@@ -353,3 +370,42 @@ def test_urllib_transport_returns_every_status(monkeypatch: pytest.MonkeyPatch) 
 def test_a_308_is_never_followed_as_a_redirect() -> None:
     handler = youtube._NoRedirect()
     assert handler.redirect_request() is None
+
+
+@pytest.mark.parametrize("broken", ["IncompleteRead", "BadStatusLine"])
+def test_a_broken_answer_is_a_connection_error(
+    monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    import http.client
+
+    error = (
+        http.client.IncompleteRead(b"x", 10)
+        if broken == "IncompleteRead"
+        else http.client.BadStatusLine("x")
+    )
+
+    def fails(request: Any, timeout: float) -> Any:
+        raise error
+
+    monkeypatch.setattr(youtube._OPENER, "open", fails)
+    with pytest.raises(ConnectionError, match=broken):
+        youtube.urllib_transport("PUT", SESSION, {}, b"", 5.0)
+
+
+def test_a_broken_error_body_is_a_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import email.message
+    import http.client
+
+    class Broken:
+        def read(self) -> bytes:
+            raise http.client.IncompleteRead(b"", 5)
+
+        def close(self) -> None:
+            return None
+
+    def fails(request: Any, timeout: float) -> Any:
+        raise urllib.error.HTTPError(SESSION, 308, "Resume", email.message.Message(), Broken())  # type: ignore[arg-type]  # a fake body that breaks while read
+
+    monkeypatch.setattr(youtube._OPENER, "open", fails)
+    with pytest.raises(ConnectionError, match="IncompleteRead"):
+        youtube.urllib_transport("PUT", SESSION, {}, b"", 5.0)

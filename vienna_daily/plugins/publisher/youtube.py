@@ -23,6 +23,7 @@ shortened silently.
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -37,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from vienna_daily.contracts.publish import PublishJob, PublishReceipt
 from vienna_daily.core.credentials import Credentials
-from vienna_daily.plugins.protocols import PUBLISHER_INTERFACE
+from vienna_daily.plugins.protocols import PUBLISHER_INTERFACE, UploadMayExistError
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 UPLOAD_URL = "https://www.googleapis.com/upload/youtube/v3/videos"
@@ -86,7 +87,13 @@ def urllib_transport(
                 answer.status, {k.lower(): v for k, v in answer.headers.items()}, answer.read()
             )
     except urllib.error.HTTPError as exc:
-        return Response(exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read())
+        try:
+            body = exc.read()
+        except http.client.HTTPException as broken:  # the link dropped inside the answer
+            raise ConnectionError(f"broken answer ({type(broken).__name__})") from None
+        return Response(exc.code, {k.lower(): v for k, v in exc.headers.items()}, body)
+    except http.client.HTTPException as exc:  # IncompleteRead, BadStatusLine: not OSError
+        raise ConnectionError(f"broken answer ({type(exc).__name__})") from None
 
 
 class YouTubeSettings(BaseModel):
@@ -259,6 +266,22 @@ class YouTubePublisher:
         return _range_end(response), ""
 
     def _upload(self, video: Path, size: int, session: str, token: str) -> str:
+        """Send the file; once its last byte was sent, any failure means YouTube may hold
+        the video: UploadMayExistError (core: needs_review, never uploaded again)."""
+        last_sent: list[bool] = []
+        try:
+            return self._chunks(video, size, session, token, last_sent)
+        except YouTubeError as exc:
+            if last_sent:
+                raise UploadMayExistError(
+                    f"{exc}; the last chunk was sent, so YouTube may hold the video: check "
+                    "YouTube Studio before publishing again"
+                ) from None
+            raise
+
+    def _chunks(
+        self, video: Path, size: int, session: str, token: str, last_sent: list[bool]
+    ) -> str:
         chunk = self.settings.chunk_mib * MiB  # a multiple of 256 KiB, as YouTube requires
         offset = 0
         failures = 0  # failed tries in a row
@@ -271,6 +294,8 @@ class YouTubePublisher:
                     "Content-Type": "video/mp4",
                     "Content-Range": f"bytes {offset}-{offset + len(data) - 1}/{size}",
                 }
+                if offset + len(data) >= size:
+                    last_sent.append(True)
                 try:
                     response = self._send(
                         "PUT", session, headers, data, self.settings.timeout_seconds
@@ -311,7 +336,12 @@ def _range_end(response: Response) -> int:
 
 
 def _video_id(response: Response) -> str:
-    video_id = json_answer(response, "finishing the upload").get("id")
+    """The id from a 200/201 answer: the upload is complete, so a bad answer means the video
+    exists without a known id (UploadMayExistError)."""
+    try:
+        video_id = json_answer(response, "finishing the upload").get("id")
+    except YouTubeError as exc:
+        raise UploadMayExistError(f"the upload finished but {exc}") from None
     if not isinstance(video_id, str) or not video_id:
-        raise YouTubeError("the upload finished but the answer has no video id")
+        raise UploadMayExistError("the upload finished but the answer has no video id")
     return video_id

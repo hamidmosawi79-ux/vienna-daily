@@ -178,7 +178,13 @@ def authorize(
             "Google sent no refresh token; remove the app's access at "
             "https://myaccount.google.com/permissions and run this again"
         )
-    store(TOKEN_NAME, token)
+    try:
+        store(TOKEN_NAME, token)
+    except Exception as exc:  # keyring errors are not OSError; the token is never shown
+        raise AuthError(
+            f"the Windows Credential Manager refused the token ({type(exc).__name__}); "
+            "nothing was stored: run this again"
+        ) from None
     show(
         f"Stored {TOKEN_NAME} in the Windows Credential Manager (service '{KEYRING_SERVICE}'). "
         "The token was not shown."

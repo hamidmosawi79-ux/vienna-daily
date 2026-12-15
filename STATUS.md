@@ -533,5 +533,9 @@ their own git worktree and log the commit SHA.
   Meta / TikTok (review of the app and a public video URL for Instagram) before an official
   upload is possible; their review packages still work. Real uploads wait for the lead's
   YouTube OAuth client (docs/EXTENDING.md "YouTube").
+  Review (code-reviewer, PR #67): a failure after the last chunk was sent (or a 200 without
+  an id) now raises UploadMayExistError, which core records as needs_review (never uploaded
+  again); broken HTTP answers (IncompleteRead, BadStatusLine) are retried as dropped links;
+  a Credential Manager error in youtube_auth is a plain message.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).

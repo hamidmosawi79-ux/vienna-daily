@@ -299,6 +299,21 @@ def test_a_failed_attempt_may_run_again(tmp_path: Path, video: Path) -> None:
     assert (row["status"], row["attempts"], row["error"]) == ("succeeded", 2, "")
 
 
+def test_an_upload_that_may_exist_needs_review_and_never_runs_again(
+    tmp_path: Path, video: Path
+) -> None:
+    with pytest.raises(PublishError, match="needs review: the upload may exist") as caught:
+        run(tmp_path, video, registry=registry("may_exist"))
+    assert FAKE_TOKEN not in str(caught.value)
+    (row,) = db_rows(tmp_path)
+    assert row["status"] == "needs_review"
+    assert "link lost after the last chunk" in row["error"]
+    assert FAKE_TOKEN not in row["error"]
+    with pytest.raises(PublishError, match="needs review"):
+        run(tmp_path, video)
+    assert len(DummyPublisher.calls) == 1
+
+
 def test_an_aborted_attempt_may_run_again(tmp_path: Path, video: Path) -> None:
     """A run that stopped mid-upload leaves a started row: the next run tries again."""
     first = run(tmp_path, video, config=make_config(tmp_path, dry_run=True))

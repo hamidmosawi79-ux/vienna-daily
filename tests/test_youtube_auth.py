@@ -186,3 +186,15 @@ def test_the_token_goes_to_the_credential_manager(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(keyring, "set_password", lambda *args: stored.append(args))
     youtube_auth._keyring_set("YOUTUBE_REFRESH_TOKEN", "rt")
     assert stored == [("vienna-daily", "YOUTUBE_REFRESH_TOKEN", "rt")]
+
+
+def test_a_refused_credential_store_is_an_auth_error() -> None:
+    flow = Flow(good_answer, GOOD_TOKEN)
+
+    def refuse(name: str, value: str) -> None:
+        raise RuntimeError(f"keyring broke holding {value}")
+
+    with pytest.raises(AuthError, match="refused the token") as caught:
+        authorize("cid", "cs", flow.receiver, flow.open_browser, flow.transport, refuse,
+                  flow.shown.append, 1.0)  # fmt: skip
+    assert "rt-secret" not in str(caught.value)
