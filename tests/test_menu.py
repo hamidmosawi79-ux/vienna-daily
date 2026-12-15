@@ -1048,3 +1048,9 @@ def test_clearing_a_stale_lock_needs_the_typed_word(
     ctx, screen, fake = context(tmp_path, answers, codes={"job_lock status": status})
     menu.perform(ctx, by_label(ctx, "قفل منقضی‌شده"))
     assert fake.modules() == expected and message in screen.text
+
+
+def test_health_pipeline_shows_one_date(tmp_path: Path) -> None:
+    ctx, _, fake = context(tmp_path, answers=("",))
+    menu.health_pipeline(ctx)
+    assert fake.modules() == ["-m vienna_daily.pipeline --date 2026-12-07"]
