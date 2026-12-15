@@ -21,14 +21,16 @@ each command still runs its own full checks when it runs.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import importlib.util
 import json
 import sqlite3
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from vienna_daily.core.config import ConfigError, load_config
 from vienna_daily.core.migrations import read_only_uri
@@ -39,7 +41,12 @@ from vienna_daily.edit.profiles import (
     load_render_profiles,
 )
 from vienna_daily.render.privacy_masks import FOLDER as MASKS
-from vienna_daily.render.privacy_masks import proof_folder
+from vienna_daily.render.privacy_masks import mask_key, proof_folder
+from vienna_daily.render.privacy_settings import (
+    PrivacyConfigError,
+    PrivacySettings,
+    load_privacy_settings,
+)
 from vienna_daily.scenes.plan import PlanError, StoredPlan, stored_plans
 
 State = Literal["DONE", "LEAD", "TODO", "WAIT"]
@@ -67,6 +74,7 @@ class Where:
     output_dir: Path
     platforms: tuple[str, ...]
     profiles: tuple[str, ...]
+    privacy: PrivacySettings
 
 
 def _query(db: Path, sql: str, args: Sequence[str] = ()) -> list[tuple[object, ...]]:
@@ -75,6 +83,20 @@ def _query(db: Path, sql: str, args: Sequence[str] = ()) -> list[tuple[object, .
         return [tuple(row) for row in conn.execute(sql, tuple(args)).fetchall()]
     finally:
         conn.close()
+
+
+def _json(path: Path) -> dict[str, Any]:
+    """The JSON object in `path`; {} when missing, unreadable or not an object."""
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _part(data: dict[str, Any], name: str) -> dict[str, Any]:
+    value = data.get(name)
+    return value if isinstance(value, dict) else {}
 
 
 def footage(where: Where) -> Step:
@@ -158,10 +180,11 @@ def proof(where: Where, item: StoredPlan | None) -> tuple[Step, bool]:
         return Step("privacy proof", "WAIT", "needs an approved shot plan"), False
     folder = proof_folder(where.work_dir, item.path)
     run = f"{PY} vienna_daily.render.proof --plan {item.path.name}"
+    key = _cheap_key(mask_key(item.sha256, where.privacy, ffmpeg=""))
     missing = [
         shot.id
         for shot in item.plan.shots
-        if not _mask_fits(folder / MASKS / f"{shot.id}.json", item.sha256)
+        if _cheap_key(_part(_json(folder / MASKS / f"{shot.id}.json"), "key")) != key
     ]
     sheets = sorted(folder.glob("proof-*.png")) if folder.is_dir() else []
     if missing or not sheets:
@@ -180,40 +203,59 @@ def proof(where: Where, item: StoredPlan | None) -> tuple[Step, bool]:
     )
 
 
-def _mask_fits(path: Path, plan_sha256: str) -> bool:
-    try:
-        data = json.loads(path.read_bytes())
-    except (OSError, ValueError):
-        return False
-    key = data.get("key") if isinstance(data, dict) else None
-    return isinstance(key, dict) and key.get("plan_sha256") == plan_sha256
+def _cheap_key(key: dict[str, Any]) -> dict[str, Any]:
+    """A mask key without the ffmpeg build: reading that needs ffmpeg; the render checks it."""
+    grid = {k: v for k, v in _part(key, "grid").items() if k != "ffmpeg"}
+    return {**key, "grid": grid}
 
 
 def render(where: Where, day: str, item: StoredPlan | None, proof_ready: bool) -> tuple[Step, bool]:
-    if item is None or not proof_ready:
+    if item is None:
         return Step("render", "WAIT", "needs an approved fact, plan and proof"), False
-    missing = [
-        f"{platform}/{profile}"
-        for platform in where.platforms
-        for profile in where.profiles
-        if not _rendered(where.output_dir / platform / f"daily_fact_{day}" / f"{profile}.mp4")
-    ]
-    if missing:
+    missing: list[str] = []
+    blocked: list[str] = []
+    for platform in where.platforms:
+        folder = where.output_dir / platform / f"daily_fact_{day}"
+        if not folder.exists():
+            missing.append(platform)
+        elif not all(_rendered(folder / f"{p}.mp4", item.sha256) for p in where.profiles):
+            blocked.append(platform)
+    if blocked:  # the render is create-only: it refuses an existing folder
         return (
             Step(
                 "render",
-                "TODO",
-                f"{len(missing)} outputs missing ({', '.join(missing[:4])}"
-                f"{' ...' if len(missing) > 4 else ''}); only after you reviewed every proof sheet",
-                f"{PY} vienna_daily.render --plan {item.path.name} --privacy-proof-reviewed",
+                "LEAD",
+                f"the daily_fact_{day} folder of {', '.join(blocked)} is incomplete or was "
+                "rendered from another plan; the render never overwrites it: move it away first",
             ),
             False,
         )
-    return Step("render", "DONE", f"{len(where.platforms) * len(where.profiles)} outputs"), True
+    if not missing:
+        return Step("render", "DONE", f"{len(where.platforms) * len(where.profiles)} outputs"), True
+    if not proof_ready:
+        return Step("render", "WAIT", "needs an approved fact, plan and proof"), False
+    return (
+        Step(
+            "render",
+            "TODO",
+            f"{len(missing) * len(where.profiles)} outputs missing ({', '.join(missing)}); "
+            "only after you reviewed every proof sheet",
+            f"{PY} vienna_daily.render --plan {item.path.name} --privacy-proof-reviewed"
+            + _only(where, missing),
+        ),
+        False,
+    )
 
 
-def _rendered(video: Path) -> bool:
-    return video.is_file() and video.with_suffix(".json").is_file()
+def _only(where: Where, missing: Sequence[str]) -> str:
+    """Render and review refuse a platform that is already done: then name the next one."""
+    return f" --platform {missing[0]}" if len(missing) < len(where.platforms) else ""
+
+
+def _rendered(video: Path, plan_sha256: str) -> bool:
+    """The video exists and its manifest names exactly this plan file."""
+    manifest = _json(video.with_suffix(".json"))
+    return video.is_file() and _part(manifest, "plan").get("sha256") == plan_sha256
 
 
 def review(where: Where, day: str, rendered: bool) -> tuple[Step, list[Path]]:
@@ -222,8 +264,15 @@ def review(where: Where, day: str, rendered: bool) -> tuple[Step, list[Path]]:
     plans: list[Path] = []
     undecided: list[Path] = []
     approved: list[Path] = []
+    missing: list[str] = []
+    partial: list[str] = []
     for platform in where.platforms:
         folder = where.output_dir / platform / f"daily_fact_{day}"
+        here = sum((folder / f"publish_plan_{p}.json").is_file() for p in where.profiles)
+        if here == 0:
+            missing.append(platform)
+        elif here < len(where.profiles):
+            partial.append(platform)
         for profile in where.profiles:
             path = folder / f"publish_plan_{profile}.json"
             if not path.is_file():
@@ -236,13 +285,23 @@ def review(where: Where, day: str, rendered: bool) -> tuple[Step, list[Path]]:
             elif verdict == "approved":
                 approved.append(path)
     expected = len(where.platforms) * len(where.profiles)
-    if len(plans) < expected:
+    if partial:  # the review package is create-only: it refuses existing files
+        return (
+            Step(
+                "review",
+                "LEAD",
+                f"the review package of {', '.join(partial)} is incomplete; review never "
+                "overwrites it: move its files away first",
+            ),
+            [],
+        )
+    if missing:
         return (
             Step(
                 "review",
                 "TODO",
                 f"{len(plans)} of {expected} review plans",
-                f"{PY} vienna_daily.review --date {day}",
+                f"{PY} vienna_daily.review --date {day}" + _only(where, missing),
             ),
             [],
         )
@@ -263,11 +322,7 @@ def review(where: Where, day: str, rendered: bool) -> tuple[Step, list[Path]]:
 
 
 def _decision(path: Path) -> str:
-    try:
-        data = json.loads(path.read_bytes())
-    except (OSError, ValueError):
-        return ""
-    value = data.get("decision") if isinstance(data, dict) else None
+    value = _json(path).get("decision")
     return value if value in ("approved", "rejected") else ""
 
 
@@ -275,38 +330,33 @@ def publish(where: Where, day: str, approved: list[Path]) -> Step:
     if not approved:
         return Step("publish", "WAIT", "needs an approved review plan")
     db = where.store_dir / "publish.db"
-    done: dict[tuple[str, str], str] = {}
+    done: dict[str, str] = {}  # by duplicate key: video sha256, platform and profile
     if db.is_file():
         try:
-            rows = _query(
-                db, "SELECT platform, profile, status FROM publish_log WHERE fact_date = ?", (day,)
-            )
+            rows = _query(db, "SELECT key, status FROM publish_log WHERE fact_date = ?", (day,))
         except sqlite3.Error as exc:
             return Step("publish", "TODO", f"publish.db unreadable ({exc})")
-        done = {(str(p), str(q)): str(s) for p, q, s in rows}
-    open_plans = [
-        path
-        for path in approved
-        if done.get((path.parent.parent.name, _profile(path))) != "succeeded"
-    ]
+        done = {str(key): str(state) for key, state in rows}
+    check = sum(state == "needs_review" for state in done.values())
+    if check:  # also of an earlier video of this date: that upload may exist
+        return Step("publish", "LEAD", f"{check} uploads need a person to check the platform")
+    open_plans = [p for p in approved if done.get(_publish_key(p)) != "succeeded"]
     if not open_plans:
         return Step("publish", "DONE", f"{len(approved)} published")
-    review_rows = [k for k, v in done.items() if v == "needs_review"]
-    if review_rows:
-        return Step(
-            "publish", "LEAD", f"{len(review_rows)} uploads need a person to check the platform"
-        )
+    waiting = f"{len(open_plans)} approved outputs not published"
+    if importlib.util.find_spec("vienna_daily.publish.__main__") is None:
+        return Step("publish", "LEAD", f"{waiting} (there is no publish command yet)")
     return Step(
         "publish",
         "LEAD",
-        f"{len(open_plans)} approved outputs not published (a dry run first; a real upload "
+        f"{waiting} (a dry run first; a real upload "
         "needs dry_run false, the real_publish flag and your --confirm PUBLISH)",
         f"{PY} vienna_daily.publish --plan {open_plans[0]}",
     )
 
 
-def _profile(plan_path: Path) -> str:
-    return plan_path.stem.removeprefix("publish_plan_")
+def _publish_key(plan_path: Path) -> str:
+    return str(_part(_json(plan_path), "result").get("key", ""))
 
 
 def steps(where: Where, day: str) -> list[Step]:
@@ -315,9 +365,12 @@ def steps(where: Where, day: str) -> list[Step]:
     proof_step, proof_ready = proof(where, item)  # the proof needs only an approved plan
     render_item = item if fact_ok else None  # render refuses a plan without an approved fact
     render_step, rendered = render(where, day, render_item, proof_ready)
-    if rendered and proof_step.state == "LEAD":  # render needs --privacy-proof-reviewed
+    if rendered:  # from this plan, and the render needs --privacy-proof-reviewed
         proof_step = Step("privacy proof", "DONE", "reviewed (the render confirmed it)")
     review_step, approved = review(where, day, rendered)
+    publish_step = publish(where, day, approved)
+    if review_step.state == "DONE" and not approved:
+        publish_step = Step("publish", "LEAD", "every output was rejected: nothing to publish")
     return [
         footage(where),
         fact_step,
@@ -325,13 +378,22 @@ def steps(where: Where, day: str) -> list[Step]:
         proof_step,
         render_step,
         review_step,
-        publish(where, day, approved),
+        publish_step,
     ]
 
 
 def next_step(found: Sequence[Step]) -> Step | None:
-    """The first step that is not done (LEAD or TODO); None when all are done."""
-    return next((s for s in found if s.state in ("LEAD", "TODO")), None)
+    """The first step to act on (LEAD or TODO), else one that waits; None when all are done."""
+    waiting = next((s for s in found if s.state == "WAIT"), None)
+    return next((s for s in found if s.state in ("LEAD", "TODO")), waiting)
+
+
+def _utf8_stdout() -> None:
+    """A topic or path must not crash a pipe or file with a legacy code page."""
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        with contextlib.suppress(ValueError, OSError):
+            reconfigure(encoding="utf-8", errors="replace")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -350,11 +412,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             paths.output_dir,
             load_render_platforms(),
             tuple(load_render_profiles()),
+            load_privacy_settings(),
         )
         found = steps(where, day)
-    except (ConfigError, RenderProfileError, OSError, ValueError) as exc:
+    except (ConfigError, RenderProfileError, PrivacyConfigError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    _utf8_stdout()
     print(f"Pipeline for {day} (read only; nothing was changed)")
     for step in found:
         for line in step.lines():
