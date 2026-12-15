@@ -25,6 +25,7 @@ from vienna_daily.render.masks import (
     head_area,
     hold,
     near_misses,
+    output_areas,
     pixelate,
     plate_zone,
 )
@@ -34,6 +35,7 @@ from vienna_daily.render.privacy_settings import (
     load_privacy_settings,
     parse_privacy_settings,
 )
+from vienna_daily.render.windows import Window
 
 S = load_privacy_settings()
 SIZE = (3840, 2160)
@@ -272,28 +274,64 @@ def test_faces_and_plates_are_grown_and_clipped() -> None:
     assert b[0] == 3830 - S.blur.plate_min_pad_px  # a plate has its own, smaller margin
 
 
-def test_a_large_weak_face_is_a_near_miss_not_pixelated() -> None:
-    big = S.plausible.face_big_px + 1
-    weak = Box("face", 500, 500, big, big, S.plausible.face_big_confidence - 0.01)
-    sure = Box("face", 500, 500, big, big, S.plausible.face_big_confidence)
+FRAME = (0, 0, *SIZE)
+BIG = S.plausible.face_big_px + 1
+WEAK = S.plausible.face_big_confidence - 0.01
+SURE = S.fallback.plate_keep_confidence
+
+
+def test_a_large_weak_face_is_flagged_not_pixelated() -> None:
+    weak = Box("face", 500, 500, BIG, BIG, WEAK)
+    sure = Box("face", 500, 500, BIG, BIG, WEAK + 0.01)
     assert frame_areas([weak], S, SIZE) == [] and len(frame_areas([sure], S, SIZE)) == 1
     assert len(frame_areas([weak], S, SIZE, scale=0.5)) == 1  # judged in OUTPUT pixels
-    (flag,) = near_misses([weak], [], S, 1.0, (0, 0, *SIZE))  # the lead still sees it
-    assert flag.kind == "near_face" and (flag.x, flag.w) == (weak.x, weak.w)
-    assert near_misses([sure], [], S, 1.0, (0, 0, *SIZE)) == []
+    (flag,) = near_misses([weak], [], S, 1.0, FRAME)
+    assert flag.kind == "refused_face" and (flag.x, flag.w) == (weak.x, weak.w)
+    # it was found: 80 % covered still leaves a mouth and a chin
+    most = (500, 500, int(500 + BIG), int(500 + 0.8 * BIG))
+    assert len(near_misses([weak], [most], S, 1.0, FRAME)) == 1
+    assert near_misses([sure], [], S, 1.0, FRAME) == []
 
 
-def test_a_plate_must_fit_its_vehicle_or_be_sure_and_small() -> None:
+def test_a_large_weak_face_on_a_person_is_pixelated() -> None:
+    person = Box("person", 400, 400, 500, 640, 0.9)
+    face = Box("face", 550, 420, 200, 260, WEAK)
+    assert cover((face.x, face.y, face.w, face.h), frame_areas([person, face], S, SIZE)) == 1.0
+    feet = Box("face", 550, 850, 100, 100, WEAK)  # the lower half of a person has no face
+    assert len(frame_areas([person, feet], S, SIZE)) == 1
+
+
+def test_too_large_is_judged_in_every_window_that_shows_the_box() -> None:
+    wide = Window("16:9", 0, 0, 3840, 2160, 0.5)
+    tall = Window("9:16", 1312, 0, 1216, 2160, 1920 / 2160)
+    side = Box("face", 100, 500, 70, 70, WEAK)  # 35 px in the only window that shows it
+    assert len(output_areas([side], S, SIZE, [wide, tall])) == 1
+    assert near_misses([side], [], S, tall.scale, FRAME, [wide, tall]) == []
+
+
+def test_a_sure_plate_always_counts_and_a_refused_one_is_flagged() -> None:
+    close = Box("plate", 50, 50, 400, 84, SURE)  # a close car YOLOX did not find
+    bumper = Box("vehicle", 1000, 1000, 600, 60, 0.9)  # only a part of the car was found
+    on_bumper = Box("plate", 1100, 1000, 330, 59, SURE)
+    assert len(frame_areas([close], S, SIZE)) == 1
+    assert len(frame_areas([bumper, on_bumper], S, SIZE)) == 1
+    for boxes in (
+        [Box("plate", 50, 50, 90, 26, SURE - 0.01)],  # weak, on no vehicle
+        [bumper, Box("plate", 1100, 1000, 330, 59, SURE - 0.01)],
+    ):  # weak, too tall
+        areas = frame_areas(boxes, S, SIZE)
+        assert areas == []
+        (flag,) = near_misses(boxes, areas, S, 1.0, FRAME)
+        assert flag.kind == "refused_plate"
+    unreadable = Box("plate", 50, 50, 20, 5, SURE - 0.01)
+    assert near_misses([unreadable], [], S, 1.0, FRAME) == []
+
+
+def test_a_weak_plate_on_or_just_below_its_vehicle_is_pixelated() -> None:
     far = Box("vehicle", 1000, 1000, 100, 60, 0.9)  # too far away for a plate zone
-    fits = Box("plate", 1020, 1030, 40, 10, 0.3)
-    tall = Box("plate", 1010, 1010, 80, 60 * S.plausible.plate_max_share + 1, 0.9)
-    assert len(frame_areas([far, fits], S, SIZE)) == 1
-    assert frame_areas([far, tall], S, SIZE) == []
-    sure = S.fallback.plate_keep_confidence
-    limit = S.plausible.plate_alone_max_px
-    assert len(frame_areas([Box("plate", 50, 50, 90, limit, sure)], S, SIZE)) == 1
-    assert frame_areas([Box("plate", 50, 50, 90, limit, sure - 0.01)], S, SIZE) == []
-    assert frame_areas([Box("plate", 50, 50, 90, limit + 1, sure)], S, SIZE) == []
+    for y in (1030, 1057):  # centred on the car / 2 px below its box
+        assert len(frame_areas([far, Box("plate", 1020, y, 40, 10, 0.3)], S, SIZE)) == 1
+    assert frame_areas([far, Box("plate", 1020, 1090, 40, 10, 0.3)], S, SIZE) == []
 
 
 def test_people_get_their_head_area_when_tall_enough() -> None:
@@ -332,7 +370,10 @@ def test_a_vehicle_gets_its_plate_zone_unless_a_plate_was_found_there() -> None:
     far = Box("vehicle", 0, 0, 100, 60, 0.9)  # 4 px plate: not readable, no zone
     (zone,) = frame_areas([car, far], S, SIZE)
     x, y, w, h = plate_zone(car, S)
-    assert zone == (x, y, x + w, y + h)  # the zone itself, never grown over the whole car
+    pad = S.blur.zone_dilate  # a small margin only, never grown over the whole car
+    assert zone == pytest.approx(
+        (x - pad * w, y - pad * h, x + w + pad * w, y + h + pad * h), abs=1
+    )
     plate = Box("plate", 1150, 1200, 80, 20, 0.9)  # inside the zone: only the plate itself
     assert len(frame_areas([car, plate], S, SIZE)) == 1
     unsure = Box("plate", 1150, 1200, 80, 20, S.fallback.plate_keep_confidence - 0.01)

@@ -45,7 +45,7 @@ pixelated area: +0.05 points of the output on plan frames (16:9 15.36 -> 15.40 %
 
 Smaller blur (2026-12-15, privacy.yaml v4 `plausible`): weak boxes of an impossible size are no
 longer pixelated. Faces: 42 of 45 = 93.3 % (f030, a 12 px face, was hidden only by a false box);
-plates: 74 of 76 = 97.4 %. The rules were chosen on this check set, so these two numbers are not
+plates: 76 of 76. The rules were chosen on this check set, so these two numbers are not
 blind. The lead lowered the floor to 0.93.
 
 Therefore: the face gate is a floor at the measured level (`check.min_recall_face` 0.93, no

@@ -242,11 +242,11 @@ def _privacy_3_to_4(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(blur, Mapping):
         return data  # the parser reports the problem
     plausible = {"face_big_px": 60, "face_big_confidence": 0.6, "plate_max_share": 0.5,
-                 "plate_alone_max_px": 40}  # fmt: skip
+                 "vehicle_margin": 0.1}  # fmt: skip
     return {
         **data,
         "plausible": data.get("plausible", plausible),
-        "blur": {"plate_dilate": 0.2, "plate_min_pad_px": 6, **blur},
+        "blur": {"plate_dilate": 0.2, "plate_min_pad_px": 6, "zone_dilate": 0.05, **blur},
     }
 
 

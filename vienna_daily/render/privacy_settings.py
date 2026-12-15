@@ -61,7 +61,7 @@ class Plausible(_Strict):  # weak boxes of an impossible size are not faces or p
     face_big_px: float = Field(gt=0)  # output px
     face_big_confidence: float = Field(gt=0, lt=1)
     plate_max_share: float = Field(gt=0, le=1)  # of its vehicle's height
-    plate_alone_max_px: float = Field(gt=0)  # output px, a plate on no vehicle
+    vehicle_margin: float = Field(ge=0, le=0.5)  # a plate this close to a vehicle is on it
 
 
 class Fallback(_Strict):
@@ -87,6 +87,7 @@ class Blur(_Strict):
     min_pad_px: int = Field(ge=0)
     plate_dilate: float = Field(ge=0, le=2)
     plate_min_pad_px: int = Field(ge=0)
+    zone_dilate: float = Field(ge=0, le=2)
     hold_frames: int = Field(ge=0, le=30)
     blocks_across: int = Field(ge=1, le=8)  # more blocks would start to show detail
     min_block_px: int = Field(ge=4)

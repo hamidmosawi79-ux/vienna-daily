@@ -28,13 +28,14 @@ need:                         # in OUTPUT pixels, in the output where the box ap
   min_face_px: 12             # face width (lead decision, fixed before measuring)
   min_plate_height_px: 10     # plate height
 
-plausible:                    # weak boxes of an impossible size are walls and streets, not faces
-                              # or plates: never pixelated (lead 2026-12-15: they hid the picture)
+plausible:                    # weak boxes of an impossible size are walls and streets: not
+                              # pixelated (lead 2026-12-15: they hid the picture), but flagged
+                              # on the proof (render/masks.sort_out)
   face_big_px: 60             # a face wider than this in the OUTPUT (px) needs a score of at
-  face_big_confidence: 0.6    # least this; refused ones are near misses (shown on the proof)
-  plate_max_share: 0.5        # a plate is at most this share of its vehicle's height
-  plate_alone_max_px: 40      # a plate on no vehicle found counts only when sure (score from
-                              # plate_keep_confidence) and at most this tall in the OUTPUT (px)
+  face_big_confidence: 0.6    # least this, or a found person around it
+  plate_max_share: 0.5        # a plate below fallback.plate_keep_confidence must be on a vehicle
+  vehicle_margin: 0.1         # (or this share of its box beside it) and at most this share of
+                              # the vehicle's height; a surer plate always counts
 
 fallback:
   margin: 0.7                 # the fallbacks below trigger at this share of the readable size
@@ -56,16 +57,17 @@ fallback:
 blur:
   dilate: 0.4                 # each face / head grows by this share of its size per side ...
   min_pad_px: 12              # ... and by at least this many pixels
-  plate_dilate: 0.2           # the same for a found plate; a vehicle's plate zone never grows
-  plate_min_pad_px: 6         # (it is already larger than any plate)
+  plate_dilate: 0.2           # the same for a found plate
+  plate_min_pad_px: 6
+  zone_dilate: 0.05           # a vehicle's plate zone (already larger than any plate)
   hold_frames: 3              # a box also covers this many frames before and after (0.1 s)
   blocks_across: 4            # pixelation: at most this many blocks across the short side
   min_block_px: 16
 
 check:                        # the labelled check set in data/work/privacy_check (never in git)
                               # recall must reach these on the plan frames AND on all frames
-  min_recall_face: 0.93       # a FLOOR (lead 2026-12-15: 42/45 with the smaller blur; was 0.955): the measured level, no regression allowed (39/45 at
-                              # 0b860bc; 43/45 with the head fallback at 8b67cb4). Known limit
+  min_recall_face: 0.93       # a FLOOR: the measured level, no regression allowed (42/45 with
+                              # the smaller blur, lead 2026-12-15; was 0.955). Known limit
                               # (docs/MODELS.md): compensated by the Stage 6 penalty and the
                               # lead's proof sheet (render/proof.py)
   min_recall_plate: 0.95      # readable plates

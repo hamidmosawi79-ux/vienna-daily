@@ -35,8 +35,9 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from vienna_daily.contracts.scenes import Shot
 from vienna_daily.render.detectors import Box, versions
-from vienna_daily.render.masks import Rect
+from vienna_daily.render.masks import Rect, sort_out
 from vienna_daily.render.privacy_settings import PrivacySettings
+from vienna_daily.render.windows import Window
 from vienna_daily.scenes.analysis import Tools
 
 PROOF_FOLDER = "privacy_proof"  # <work_dir>/privacy_proof/<plan stem>: sheets and masks
@@ -95,13 +96,15 @@ class ShotMasks(_Strict):
     boxes: list[list[tuple[str, float, float, float, float, float]]]  # kind x y w h score
     areas: list[list[tuple[int, int, int, int]]]  # pixelated, x0 y0 x1 y1
 
-    def found(self) -> dict[str, int]:
-        """Boxes per kind over all detected frames (near misses apart: they are not found)."""
+    def found(self, s: PrivacySettings, windows: Sequence[Window]) -> dict[str, int]:
+        """Boxes per kind over all detected frames, without near misses (not found) and the
+        faces and plates refused for their size (not pixelated)."""
         counts: dict[str, int] = {}
         for frame in self.boxes:
-            for kind, *_ in frame:
-                if not kind.startswith("near_"):
-                    counts[kind] = counts.get(kind, 0) + 1
+            boxes = [Box(*b) for b in frame]  # type: ignore[arg-type]  # kind is validated text
+            for b in sort_out(boxes, s, max(w.scale for w in windows), windows):
+                if not b.kind.startswith(("near_", "refused_")):
+                    counts[b.kind] = counts.get(b.kind, 0) + 1
         return counts
 
 

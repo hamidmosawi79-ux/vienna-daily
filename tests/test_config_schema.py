@@ -166,5 +166,6 @@ def test_privacy_version_3_gets_plausible_sizes_and_a_plate_margin() -> None:
     old = {"config_version": 3, "blur": {"dilate": 0.4}}
     new = upgrade("privacy", old, ValueError)
     assert new["plausible"]["face_big_confidence"] == 0.6
-    assert new["blur"] == {"plate_dilate": 0.2, "plate_min_pad_px": 6, "dilate": 0.4}
+    assert new["blur"] == {"plate_dilate": 0.2, "plate_min_pad_px": 6, "zone_dilate": 0.05,
+                           "dilate": 0.4}  # fmt: skip
     assert upgrade("privacy", {"config_version": 3, "blur": None}, ValueError) == {"blur": None}

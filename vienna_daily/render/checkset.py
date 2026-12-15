@@ -246,7 +246,7 @@ def areas_at(
                  for b in detectors.detect(frame[y0:y1, x0:x1])]  # fmt: skip
         result = output_areas(found, s, (width, height), windows)
         if flags is not None:
-            flags.extend(near_misses(found, result, s, max(w.scale for w in windows), box))
+            flags.extend(near_misses(found, result, s, max(w.scale for w in windows), box, windows))
         return result
 
     if every == 1:
