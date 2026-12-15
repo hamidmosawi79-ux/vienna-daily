@@ -501,7 +501,7 @@ def _finish_outputs(
                 output=output,
                 qa=qa,
             )
-            failed = [check.name for check in qa if not check.ok]
+            failed = [f"{check.name} ({check.detail})" for check in qa if not check.ok]
             if failed:
                 raise FinalRenderError(f"QA failed for {video}: {', '.join(failed)}")
             outputs.append(output)

@@ -164,6 +164,22 @@ def test_mux_pads_a_short_source_and_meets_every_audio_gate(tmp_path: Path) -> N
     assert loudness.ok, loudness.detail
 
 
+def test_the_sound_of_many_shots_stays_as_long_as_the_picture(tmp_path: Path) -> None:
+    """The first real render (2026-12-15): 30 shots of 6 s are 5400 frames = 180.18 s."""
+    picture = tmp_path / "picture.mp4"
+    subprocess.run(
+        [TOOLS.ffmpeg, "-v", "error", "-y", "-f", "lavfi", "-i",
+         "color=c=gray:s=160x90:r=30000/1001", "-frames:v", "5400",
+         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(picture)],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    out = tmp_path / "out.mp4"
+    mux_audio(TOOLS, picture, [shot(picture, i, i + 6, False) for i in range(30)], out)
+    audio = cli._audio_check(TOOLS, out)
+    assert audio.ok, audio.detail
+    assert float(audio.detail.split("stereo, ")[1].split(" s")[0]) < 0.04  # no drift
+
+
 def test_mux_gives_silent_shots_a_track_of_their_length(tmp_path: Path) -> None:
     picture = encode(tmp_path / "picture.mp4", "testsrc2", None, seconds=2.0)
     out = tmp_path / "out.mp4"

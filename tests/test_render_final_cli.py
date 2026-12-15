@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from pytest import MonkeyPatch
 
+from vienna_daily.contracts.render_manifest import QaCheck
 from vienna_daily.render import cli
 from vienna_daily.render.privacy_masks import MaskStore
 
@@ -182,3 +185,44 @@ def test_mux_audio_rejects_an_empty_profile(tmp_path: Path) -> None:
     except AudioError:
         return
     raise AssertionError("empty profile must be refused")
+
+
+def test_a_failed_qa_names_the_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    video = tmp_path / "long_16x9.mp4"
+    video.write_bytes(b"video")
+    monkeypatch.setattr(cli, "mux_audio", lambda _t, _v, _s, temp: temp.write_bytes(b"muxed"))
+    monkeypatch.setattr(
+        cli,
+        "qa_output",
+        lambda *_a, **_k: (
+            QaCheck(name="profile", ok=True, detail="fine"),
+            QaCheck(name="audio", ok=False, detail="lengths differ by 0.180 s"),
+        ),
+    )
+    written: list[Path] = []
+    monkeypatch.setattr(cli, "write_render_manifest", lambda path, **_k: written.append(path))
+    monkeypatch.setattr(cli, "code_version", lambda _root: "test")
+    shot = SimpleNamespace(id="s001", clip="a.mp4", start=0.0, end=6.0, audio_lufs=None)
+    plan = SimpleNamespace(
+        date="2026-12-07", shots=[shot], profiles={"long_16x9": SimpleNamespace(shots=["s001"])}
+    )
+    chain = SimpleNamespace(
+        platform_videos={"youtube": {"long_16x9": video}},
+        videos={"long_16x9": SimpleNamespace(encoder="libx264")},
+        shots=(),
+    )
+    with pytest.raises(cli.FinalRenderError) as error:
+        cli._finish_outputs(
+            tmp_path,
+            cast(Any, None),
+            {"long_16x9": None},
+            plan,
+            chain,
+            SimpleNamespace(fade_seconds=0.5),
+            "0" * 64,
+            None,
+            SimpleNamespace(file=None),
+            {},
+        )
+    assert str(error.value).endswith("long_16x9.mp4: audio (lengths differ by 0.180 s)")
+    assert written == [video.with_suffix(".json")]  # the manifest is there for inspection

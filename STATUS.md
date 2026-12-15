@@ -554,6 +554,14 @@ their own git worktree and log the commit SHA.
   50 sheets, 492 near misses, masks of all 30 shots load as the render loads them. The lead's
   review of the sheets is open. PR #69 review fixes: the code hash is taken once at import, a
   shot without tiles can be kept, tiles are saved without a second copy.
+- 2026-12-15: the lead approved the 2026-12-07 Fact and confirmed all 50 proof sheets of -03.
+  First real render (YouTube, 0105161, log `D:\ViennaDaily-wt\render-03-youtube-0105161.log`):
+  all 30 shots rendered in about 18 min, then QA refused long_16x9: "audio". Cause: the sound
+  was cut to the plan's 6.000 s per shot, the picture is 180 frames = 6.006 s (0.18 s over 30
+  shots, limit 0.1). Fix: sound cut to whole output frames; a failed QA names the reason.
+  Second render at 03ce6aa (log `D:\ViennaDaily-wt\render-03-youtube-03ce6aa.log`), 13:24-13:35:
+  exit 0, every QA check passed: the FIRST finished videos (YouTube long_16x9 and vertical_9x16).
+  Next: the lead watches and decides both, then the YouTube OAuth set-up and a private upload.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).
 - 2026-12-15: smaller privacy blur (lead: the blur hid the whole picture), privacy.yaml v4.

@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from vienna_daily.contracts.scenes import Shot
+from vienna_daily.render.proof import OUTPUT_FPS
 from vienna_daily.scenes.analysis import Tools
 
 LOUDNESS_I = -16.0  # integrated loudness target (LUFS), used by the mux and by QA
@@ -17,6 +18,13 @@ LOUDNORM = f"loudnorm=I={LOUDNESS_I:g}:TP={LOUDNESS_TP:g}:LRA={LOUDNESS_LRA:g}"
 
 class AudioError(Exception):
     """The final audio track could not be created."""
+
+
+def shot_seconds(shot: Shot) -> float:
+    """How long the shot's picture is: whole output frames, as render/chain.py cuts it. The
+    plan's 6.000 s are 180 frames = 6.006 s; sound cut to the plan's times would come 6 ms
+    earlier with every shot (0.18 s over 30 shots)."""
+    return round((shot.end - shot.start) * OUTPUT_FPS) / OUTPUT_FPS
 
 
 def mux_audio(
@@ -37,17 +45,18 @@ def mux_audio(
     source_index = 1
 
     for index, shot in enumerate(shots):
+        seconds = shot_seconds(shot)
         if shot.audio_lufs is None:
-            filters.append(f"anullsrc=r=48000:cl=stereo:d={shot.end - shot.start:.6f}[a{index}]")
+            filters.append(f"anullsrc=r=48000:cl=stereo:d={seconds:.6f}[a{index}]")
             continue
         command.extend(["-i", str(shot.clip)])
         filters.append(
             f"[{source_index}:a]atrim=start={shot.start:.6f}:"
-            f"duration={shot.end - shot.start:.6f},asetpts=PTS-STARTPTS,"
+            f"duration={seconds:.6f},asetpts=PTS-STARTPTS,"
             f"aresample=48000,aformat=channel_layouts=stereo,"
             # a source whose audio ends early is padded with silence to the shot's length,
             # so every later shot keeps its place against the picture
-            f"apad=whole_dur={shot.end - shot.start:.6f}[a{index}]"
+            f"apad=whole_dur={seconds:.6f}[a{index}]"
         )
         source_index += 1
 

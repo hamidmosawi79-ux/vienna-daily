@@ -38,6 +38,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Final render: the sound of every shot is cut to the shot's whole output frames, so it no
+  longer runs ahead of the picture (0.18 s over 30 shots); a failed QA names the reason.
 - Privacy proof: a full run no longer fails while writing proof.json (numpy values from the
   face detector), and a stopped run goes on with the shots it has not finished.
 
