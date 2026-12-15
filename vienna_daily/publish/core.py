@@ -59,6 +59,7 @@ from vienna_daily.core.config import Config
 from vienna_daily.core.credentials import CredentialError, Credentials, read_credential
 from vienna_daily.core.flags import Flags
 from vienna_daily.core.run_manifest import file_ref
+from vienna_daily.plugins.protocols import UploadMayExistError
 from vienna_daily.plugins.registry import Registry
 from vienna_daily.publish.lock import LOCK_NAME, PublishLock
 from vienna_daily.publish.log import (
@@ -165,10 +166,18 @@ def publish(
         # The upload. Raised outside the except block, so the plugin's exception (which may
         # hold a credential) is neither chained nor kept as __context__.
         failure = ""
+        may_exist = ""
         try:
             returned: Any = publisher.publish(job, video, credentials)
+        except UploadMayExistError as exc:  # failed after the platform may hold the video
+            may_exist = "the upload may exist: " + describe(exc, credentials)
         except Exception as exc:  # any plugin failure: recorded, then raised as PublishError
             failure = describe(exc, credentials)
+        if may_exist:
+            may_exist = may_exist[:MAX_ERROR]
+            _record(log, key, "needs_review", clock, error=may_exist)
+            logger.error("Publish needs review (attempt %d) %s: %s", attempt, key, may_exist)
+            raise PublishError(_review_text(key, may_exist))
         if failure:
             _record(log, key, "failed", clock, error=failure)
             logger.error("Publish failed (attempt %d) %s: %s", attempt, key, failure)

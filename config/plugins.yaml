@@ -20,7 +20,14 @@ overlay_templates:
     enabled: true
     settings: {}
 
-# Publishers are chosen per job by name (no `active`). None until Stage 8: each platform is a
-# plugin using the platform's official API, with its credentials only in .env or the Windows
-# Credential Manager.
-publishers: {}
+# Publishers are chosen per job by name (no `active`): the name is the platform in render.yaml.
+# Each uses the platform's official API, with its credentials only in .env or the Windows
+# Credential Manager. Enabled here is not "on": nothing is uploaded unless dry_run is false,
+# the real_publish flag is on, the output's Stage 8 plan is approved, and the lead confirms
+# the upload (python -m vienna_daily.publish --plan PLAN --confirm PUBLISH).
+publishers:
+  youtube:           # YouTube Data API v3, resumable upload (credentials: YOUTUBE_*)
+    module: vienna_daily.plugins.publisher.youtube:YouTubePublisher
+    enabled: true
+    settings:
+      privacy_status: private   # checked on YouTube by the lead before it is made public

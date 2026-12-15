@@ -44,6 +44,12 @@ OVERLAY_TEMPLATE_INTERFACE = 1
 PUBLISHER_INTERFACE = 1
 
 
+class UploadMayExistError(Exception):
+    """Raised by a publisher when it failed AFTER the platform may have taken the whole video
+    (e.g. the link dropped on the last chunk). Core records the attempt as needs_review, not
+    failed, so nothing is uploaded again until a person checks the platform."""
+
+
 class NoSettings(BaseModel):
     """Settings model of a plugin that has none: only an empty mapping validates."""
 

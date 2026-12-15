@@ -525,6 +525,18 @@ their own git worktree and log the commit SHA.
   in the verify sources. Lead decision: prefer wien.gv.at. The on-screen source is now the
   resolved official source listed FIRST in `official_domains` (config order: wien.gv.at,
   wienerlinien.at, ..., wien.info last).
+- 2026-12-15: Stage 8 publishing completed in code (dry run by default): `python -m
+  vienna_daily.publish --plan PLAN [--confirm PUBLISH]`, the YouTube publisher plugin
+  (official Data API v3, resumable, uploads private), `devtools.youtube_auth` (one-time OAuth,
+  refresh token in the Windows Credential Manager), doctor shows publisher credentials by
+  name. Instagram / TikTok / Facebook have no publisher yet: each needs an app approved by
+  Meta / TikTok (review of the app and a public video URL for Instagram) before an official
+  upload is possible; their review packages still work. Real uploads wait for the lead's
+  YouTube OAuth client (docs/EXTENDING.md "YouTube").
+  Review (code-reviewer, PR #67): a failure after the last chunk was sent (or a 200 without
+  an id) now raises UploadMayExistError, which core records as needs_review (never uploaded
+  again); broken HTTP answers (IncompleteRead, BadStatusLine) are retried as dropped links;
+  a Credential Manager error in youtube_auth is a plain message.
 - 2026-12-15: `python -m vienna_daily.pipeline --date D` (menu: Health) shows each step of
   one date (DONE / LEAD / TODO / WAIT) and the next command; read only. Real data
   2026-12-07: footage done (80 clips), fact draft waits for the lead, plan -03 approved,

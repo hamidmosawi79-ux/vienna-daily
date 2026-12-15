@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 8 publishing: `python -m vienna_daily.publish --plan PLAN` publishes one approved
+  output (a dry run unless dry_run is false, real_publish is on and `--confirm PUBLISH` is
+  given; secrets are read only for a real upload). The YouTube publisher plugin (official
+  Data API v3, resumable upload with resume after a dropped link, private by default,
+  YouTube's text limits checked before any request), `devtools.youtube_auth` (one-time
+  OAuth with PKCE; the refresh token goes to the Windows Credential Manager, never shown),
+  and doctor lines for each enabled publisher's credentials (names only).
 - `python -m vienna_daily.pipeline --date D` (and menu: Health): where one date stands,
   read only: footage, Daily Fact, shot plan, privacy proof, render, review, publish, each
   DONE / LEAD (waiting for the lead) / TODO / WAIT, with the exact next command.
