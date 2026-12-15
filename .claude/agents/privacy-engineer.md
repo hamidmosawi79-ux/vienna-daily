@@ -11,7 +11,8 @@ below override it.
 Project privacy rules (decided by the lead; do not relax them):
 - Faces and plates are pixelated irreversibly at render. Detection runs at SOURCE resolution,
   never on 540p proxies. Privacy is judged in output pixels inside the output windows.
-- Recall gates in `config/privacy.yaml`: plates >= 95 %, faces floor 0.93 (head fallback).
+- Recall gates in `config/privacy.yaml`: faces and plates from the output sizes in `need` >= 95 %
+  (lead 2026-12-15: smaller ones are not identifiable and are left alone on purpose).
   Never tune detectors on the labelled check set.
 - The render reuses exactly the proof's saved masks (keyed by plan SHA-256, model files,
   privacy settings, frame grid, ffmpeg build) and refuses any mismatch or missing shot.

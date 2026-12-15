@@ -1,17 +1,16 @@
 # Privacy blur (Stage 7b): faces and number plates are found on every rendered frame and
 # pixelated before anything else happens to the frame. Loaded by
 # vienna_daily/render/privacy_settings.py. Detection, fallback and blur sizes are SOURCE
-# pixels (4K, 3840x2160); need and proof are OUTPUT pixels (render/windows.py).
-config_version: 4   # see vienna_daily/core/config_schema.py
+# pixels (4K, 3840x2160); need is OUTPUT pixels (render/windows.py).
+config_version: 5   # see vienna_daily/core/config_schema.py
 
 detection:
   every_nth_frame: 2          # every 2nd output frame, held over the frame between (measured
                               # 2026-12-07: the same face and plate recall as every frame)
   face_scale: 1.0             # YuNet on the full frame: at 0.5 most 14-35 px faces were missed
   face_min_confidence: 0.35   # tuned on data/work/privacy_tune (not the check set)
-  face_flag_min: 0.20         # NEAR MISSES: faces and people found with a score from here up
-  person_flag_min: 0.20       # to their threshold are never pixelated, but the proof flags
-                              # them when uncovered (render/masks.near_misses)
+  face_flag_min: 0.30         # the lowest scores kept for the proof's flags (accept.flag_band):
+  person_flag_min: 0.30       # faces and people below them are dropped
   object_min_confidence: 0.3  # YOLOX-s: people and vehicles
   object_tiles: [3, 2]        # YOLOX also on 3x2 overlapping tiles of the output region:
   object_tile_overlap: 0.2    # small people and vehicles (one 640 px pass loses them)
@@ -23,61 +22,59 @@ detection:
   plate_min_aspect: 1.5       # a plate box is wider than tall: width / height in this range
   plate_max_aspect: 7.0
 
-need:                         # in OUTPUT pixels, in the output where the box appears (16:9 or
-                              # 9:16 window at its scale, the larger): smaller is unreadable
-  min_face_px: 12             # face width (lead decision, fixed before measuring)
-  min_plate_height_px: 10     # plate height
+need:                         # WHAT IS IDENTIFIABLE, in OUTPUT pixels of the video where it appears
+                              # (16:9 or 9:16, the larger): smaller is never pixelated (lead
+                              # 2026-12-15)
+  face_min_px: 40             # face height
+  person_min_px: 240          # person height: its head gets the head fallback (a 40 px face)
+  plate_min_px: 40            # plate width
+  vehicle_min_px: 100         # vehicle width: its plate zone is the fallback for a missed plate
+                              # (check set: a vehicle is at least 2.4x as wide as its plate)
 
-plausible:                    # weak boxes of an impossible size are walls and streets: not
-                              # pixelated (lead 2026-12-15: they hid the picture), but flagged
-                              # on the proof (render/masks.sort_out)
-  face_big_px: 60             # a face wider than this in the OUTPUT (px) needs a score of at
-  face_big_confidence: 0.6    # least this, or to lie on a found person: on the upper half, or
-  close_up_share: 0.4         # anywhere when at least this share of the person box's height
-  plate_max_share: 0.5        # a plate below fallback.plate_keep_confidence must be on a vehicle
-  vehicle_margin: 0.1         # (or this share of its box beside it) and at most this share of
-                              # the vehicle's height; a surer plate always counts
+accept:                       # the score each kind needs (render/masks.judge_boxes)
+  face_on_person: 0.35        # a face on a person found: on the upper half, or anywhere when it
+  close_up_share: 0.4         # is at least this share of the person's height (a close-up)
+  face_alone: 0.75            # a face with no person: windows and walls score below this (plan
+                              # -03: 99 % of them); real frontal faces 0.78 to 0.89
+  person: 0.5
+  plate: 0.35
+  plate_min_aspect: 2.2       # width / height of a plate (real ones seen at an angle: 2.3)
+  plate_max_aspect: 6.0
+  plate_inside: 0.7           # a plate must lie on a vehicle with this share of its box ...
+  plate_max_share: 0.3        # ... and be at most this share of the vehicle's height
+  flag_band: 0.05             # large enough, but this much or less below its score: flagged on
+                              # the proof for the lead, never pixelated
 
 fallback:
-  margin: 0.7                 # the fallbacks below trigger at this share of the readable size
-                              # (need), so borderline faces/plates are covered when missed
-  person_face_ratio: 0.085    # expected face width / person box height: a person's head area
-                              # is pixelated when ratio * height >= margin * min_face_px
-  head_share: 0.22            # top share of a person box treated as the head area (the
-                              # size factor of the head region, both fallbacks and the proof)
-  head_min_cover: 0.5         # head fallback: ANY other person found whose head area is less
-                              # covered than this is pixelated there too (a missed face)
-  vehicle_plate_ratio: 0.07   # expected plate height / vehicle box height: the plate zone is
-                              # pixelated when ratio * height >= margin * min_plate_height_px
+  head_share: 0.22            # top share of a person box treated as the head area
+  vehicle_plate_ratio: 0.07   # expected plate height / vehicle box height
   plate_keep_confidence: 0.6  # a found plate replaces its vehicle's zone only when this sure
   plate_aspect: 4.7           # ... AND its pixelated area covers a plate of the expected size
                               # (vehicle_plate_ratio x vehicle height, this wide per height)
-  plate_zone: [0.05, 0.35, 0.95, 1.0]  # x0 y0 x1 y1 (shares of a vehicle box) that may hold a
-                                       # plate: pixelated when no plate was found on the vehicle
+  plate_zone: [0.0, 0.33, 1.0, 0.9]  # x0 y0 x1 y1 (shares of a vehicle box) that may hold a
+                                     # plate (the labelled ones); pixelated when none was found
 
 blur:
-  dilate: 0.4                 # each face / head grows by this share of its size per side ...
-  min_pad_px: 12              # ... and by at least this many pixels
+  dilate: 0.4                 # each face grows by this share of its size per side (YuNet's box
+                              # is smaller than the head) ...
+  head_dilate: 0.1            # ... a person's head area by this ...
+  min_pad_px: 6               # ... and both by at least this many pixels
   plate_dilate: 0.2           # the same for a found plate
   plate_min_pad_px: 6
-  zone_dilate: 0.05           # a vehicle's plate zone (already larger than any plate)
   hold_frames: 3              # a box also covers this many frames before and after (0.1 s)
   blocks_across: 4            # pixelation: at most this many blocks across the short side
   min_block_px: 16
 
 check:                        # the labelled check set in data/work/privacy_check (never in git)
                               # recall must reach these on the plan frames AND on all frames
-  min_recall_face: 0.93       # a FLOOR: the measured level, no regression allowed (42/45 with
-                              # the smaller blur, lead 2026-12-15; was 0.955). Known limit
-                              # (docs/MODELS.md): compensated by the Stage 6 penalty and the
-                              # lead's proof sheet (render/proof.py)
-  min_recall_plate: 0.95      # readable plates
+  min_recall_face: 0.95       # faces from need.face_min_px (lead 2026-12-15). Only 4 labelled
+                              # faces are that large: docs/MODELS.md
+  min_recall_plate: 0.95      # plates from need.plate_min_px
   min_cover: 0.95             # hidden = fully covered: at least this share of the box (>= 0.95)
 
 proof:                        # the lead's proof sheet (render/proof.py) before a render counts
   min_head_cover: 0.5         # a near miss (a face, or a person's head area) is flagged when
-                              # less of it is pixelated and its face could be readable
-                              # (fallback.margin x need.min_face_px)
+                              # less of it is pixelated
   track_iou: 0.3              # one tile per near miss per shot: a box overlapping this much,
   track_reach: 1.0            # or whose centre is within this many box widths, is the same
   track_gap: 15               # one up to this many detected frames later (about 1 s)

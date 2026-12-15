@@ -169,3 +169,22 @@ def test_privacy_version_3_gets_plausible_sizes_and_a_plate_margin() -> None:
     assert new["blur"] == {"plate_dilate": 0.2, "plate_min_pad_px": 6, "zone_dilate": 0.05,
                            "dilate": 0.4}  # fmt: skip
     assert upgrade("privacy", {"config_version": 3, "blur": None}, ValueError) == {"blur": None}
+
+
+def test_privacy_version_4_gets_the_output_size_policy() -> None:
+    old = {
+        "config_version": 4,
+        "detection": {"face_flag_min": 0.2},
+        "need": {"min_face_px": 12, "min_plate_height_px": 10},
+        "plausible": {"face_big_px": 60},
+        "fallback": {"margin": 0.7, "person_face_ratio": 0.085, "head_min_cover": 0.5,
+                     "head_share": 0.22, "plate_zone": [0.05, 0.35, 0.95, 1.0]},
+        "blur": {"dilate": 0.3, "zone_dilate": 0.05},
+    }  # fmt: skip
+    new = upgrade("privacy", old, ValueError)
+    assert new["need"]["face_min_px"] == 40 and new["accept"]["face_alone"] == 0.75
+    assert "plausible" not in new
+    assert new["fallback"] == {"head_share": 0.22, "plate_zone": [0.0, 0.33, 1.0, 0.9]}
+    assert new["blur"] == {"head_dilate": 0.1, "dilate": 0.3}
+    shipped = yaml.safe_load((PROJECT_ROOT / "config" / "privacy.yaml").read_text("utf-8"))
+    assert new["need"] == shipped["need"] and new["accept"] == shipped["accept"]

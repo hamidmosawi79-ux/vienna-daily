@@ -1,15 +1,20 @@
 """From detections to the areas that are pixelated (Stage 7b), and the pixelation itself.
 
-Per frame: every face and every plate found; the head area of every person tall enough for a
-face to be nearly recognisable (`fallback.margin` of the readable size; a face seen from
-the side or behind is not found by YuNet); the head area of every other person found whose
-head area is less than `fallback.head_min_cover` covered by the areas above (the head
-fallback, like the plate zone for vehicles: a missed face inside a found person); and the
-plate zone of every vehicle whose plate could be readable, unless a plate was found inside that
-zone (LPD-YuNet misses many Austrian plates, so the vehicle is the fallback). Weak boxes of an
-impossible size (`plausible`: a huge weak "face", a "plate" on no vehicle or half as tall as its
-vehicle) are walls and streets and are left alone. Every area grows by a margin (the plate
-zone only slightly) and is held for a few frames before and after (movement between detections).
+Only what is identifiable at OUTPUT size is pixelated (lead 2026-12-15, `judge_boxes`):
+
+- a face at least `need.face_min_px` tall, found on a person, or sure enough to count alone
+  (YuNet sees "faces" in windows and walls);
+- the head area (top `fallback.head_share`) of every sure person at least `need.person_min_px`
+  tall: a face seen from the side or behind is not found by YuNet;
+- a plate at least `need.plate_min_px` wide, of a plate's shape, that lies on a vehicle (signs
+  and the sky are not);
+- the plate zone of every vehicle at least `need.vehicle_min_px` wide, unless a sure plate was
+  found inside it (LPD-YuNet misses many Austrian plates).
+
+Everything else is left alone. Candidates of a sufficient size that fall just short of their
+score (`accept.flag_band`) are flagged on the proof (`near_misses`), never pixelated. Every area
+grows by a small margin and is held for a few frames before and after (movement between
+detections).
 
 The pixelation is irreversible: each area becomes at most `blocks_across` blocks across its
 short side, every block one flat average colour.
@@ -24,7 +29,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from vienna_daily.render.detectors import Box
+from vienna_daily.render.detectors import Box, Kind
 from vienna_daily.render.privacy_settings import PrivacySettings
 from vienna_daily.render.windows import Window, region
 
@@ -77,93 +82,93 @@ def head_area(person: Box, s: PrivacySettings) -> tuple[float, float, float, flo
     return (person.x, person.y, person.w, person.h * s.fallback.head_share)
 
 
-def _least_scale(b: Box, windows: Sequence[Window], default: float) -> float:
-    """The smallest output scale among the windows `b` reaches: a box is "too large" only when
-    it is in every video that shows it (the largest scale would refuse real faces)."""
-    return min((w.scale for w in windows if w.clip((b.x, b.y, b.w, b.h))), default=default)
+def output_scale(b: Box, windows: Sequence[Window]) -> float:
+    """Output px per source px where `b` is shown largest; 0 outside every window (it reaches
+    no video), 1 without windows (the whole frame)."""
+    if not windows:
+        return 1.0
+    return max((w.scale for w in windows if w.clip((b.x, b.y, b.w, b.h))), default=0.0)
 
 
-def _around(b: Box, share: float) -> tuple[float, float, float, float]:
-    """`b` grown by `share` of its size on every side."""
-    return (b.x - share * b.w, b.y - share * b.h, (1 + 2 * share) * b.w, (1 + 2 * share) * b.h)
+def _share_inside(b: Box, other: Box) -> float:
+    """The share of `b` that lies inside `other` (0..1)."""
+    w, h = min(b.x1, other.x1) - max(b.x, other.x), min(b.y1, other.y1) - max(b.y, other.y)
+    return w * h / (b.w * b.h) if w > 0 and h > 0 else 0.0
 
 
-def plausible_face(face: Box, people: Sequence[Box], s: PrivacySettings, scale: float) -> bool:
-    """A face that is large in the output must also be sure, or lie on a person found: on the
-    upper half, or anywhere when it is a large part of the person box (a close-up cut at the
-    neck). The other weak large ones are walls."""
-    p = s.plausible
-    return (
-        face.w * scale <= p.face_big_px
-        or face.score >= p.face_big_confidence
-        or any(
-            _inside(face, (b.x, b.y, b.w, b.h if face.h >= p.close_up_share * b.h else b.h / 2))
-            for b in people
-        )
+def on_person(face: Box, people: Sequence[Box], s: PrivacySettings) -> bool:
+    """The face's centre lies on the upper half of a person found, or anywhere on one when the
+    face is a large part of the box (a close-up, cut at the neck)."""
+    return any(
+        _inside(face, (p.x, p.y, p.w, p.h if face.h >= s.accept.close_up_share * p.h else p.h / 2))
+        for p in people
     )
 
 
-def plausible_plate(plate: Box, vehicles: Sequence[Box], s: PrivacySettings) -> bool:
-    """A sure plate always counts (its vehicle may have been missed or half found). A weaker one
-    must lie on a vehicle, or just beside its box as far as the detector looks, and be small
-    against it."""
-    p = s.plausible
-    heights = [v.h for v in vehicles if _inside(plate, _around(v, p.vehicle_margin))]
-    return plate.score >= s.fallback.plate_keep_confidence or (
-        plate.h <= p.plate_max_share * max(heights, default=0.0)
+def on_vehicle(plate: Box, vehicles: Sequence[Box], s: PrivacySettings) -> bool:
+    """The plate has a plate's shape and lies on a vehicle found, small against it."""
+    a = s.accept
+    return a.plate_min_aspect <= plate.w / max(plate.h, 1e-9) <= a.plate_max_aspect and any(
+        _share_inside(plate, v) >= a.plate_inside and plate.h <= a.plate_max_share * v.h
+        for v in vehicles
     )
 
 
-def sort_out(
-    boxes: Sequence[Box], s: PrivacySettings, scale: float, windows: Sequence[Window] = ()
-) -> list[Box]:
-    """The boxes with every face and plate of an impossible size turned into a `refused_face` /
-    `refused_plate`: not pixelated, but the proof flags it (near_misses)."""
-    people = [b for b in boxes if b.kind == "person"]
+def judge_boxes(boxes: Sequence[Box], s: PrivacySettings, windows: Sequence[Window]) -> list[Box]:
+    """What counts of one frame's detections: "face", "person", "plate" and "vehicle" are
+    identifiable at output size and shape the pixelated areas; "near_face", "near_person" and
+    "near_plate" are large enough but less than `accept.flag_band` short of their score (the
+    proof flags them). The rest is dropped: too small in the output, too weak, or in no place
+    for its kind (a plate on no vehicle)."""
+    need, a = s.need, s.accept
     vehicles = [b for b in boxes if b.kind == "vehicle"]
+    people = [b for b in boxes if b.kind == "person" and b.score >= a.person]
     result = []
     for b in boxes:
-        if b.kind == "face" and not plausible_face(b, people, s, _least_scale(b, windows, scale)):
-            b = Box("refused_face", b.x, b.y, b.w, b.h, b.score)
-        elif b.kind == "plate" and not plausible_plate(b, vehicles, s):
-            b = Box("refused_plate", b.x, b.y, b.w, b.h, b.score)
-        result.append(b)
+        scale = output_scale(b, windows)
+        if b.kind == "vehicle":
+            if b.w * scale >= need.vehicle_min_px:
+                result.append(b)
+            continue
+        kind: Kind
+        near: Kind
+        if b.kind in ("face", "near_face"):
+            kind, near, large = "face", "near_face", b.h * scale >= need.face_min_px
+            enough = a.face_on_person if on_person(b, people, s) else a.face_alone
+        elif b.kind in ("person", "near_person"):
+            kind, near, large = "person", "near_person", b.h * scale >= need.person_min_px
+            enough = a.person
+        else:
+            kind, near = "plate", "near_plate"
+            large = b.w * scale >= need.plate_min_px and on_vehicle(b, vehicles, s)
+            enough = a.plate
+        if large and b.score >= enough - a.flag_band:
+            kept = kind if b.score >= enough else near
+            result.append(Box(kept, b.x, b.y, b.w, b.h, b.score))
     return result
 
 
 def frame_areas(
-    boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int], scale: float = 1.0,
+    boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int],
     windows: Sequence[Window] = (),
 ) -> list[Rect]:  # fmt: skip
-    """The areas to pixelate in one frame (width, height = size), grown by the margin. `scale`
-    is the largest output scale of the frame (output px per source px, render/windows.py):
-    the readable sizes in `need` are output pixels."""
-    boxes = sort_out(boxes, s, scale, windows)
-    plates = [b for b in boxes if b.kind == "plate"]
-    f, need = s.fallback, s.need
+    """The areas to pixelate in one frame (width, height = size), grown by the margin. The
+    minimum sizes in `need` are output pixels of `windows` (none: the frame at scale 1)."""
+    counted = judge_boxes(boxes, s, windows)
+    plates = [b for b in counted if b.kind == "plate"]
     head_pad = (s.blur.dilate, s.blur.min_pad_px)
     plate_pad = (s.blur.plate_dilate, s.blur.plate_min_pad_px)
     grown = [_grow(p.x, p.y, p.w, p.h, plate_pad, size) for p in plates]
-    others: list[Box] = []  # people below the size trigger: the head fallback checks them
-    for b in boxes:
+    for b in counted:
         if b.kind == "face":
             grown.append(_grow(b.x, b.y, b.w, b.h, head_pad, size))
         elif b.kind == "person":
-            if b.h * f.person_face_ratio * scale >= f.margin * need.min_face_px:
-                grown.append(_grow(*head_area(b, s), head_pad, size))
-            else:
-                others.append(b)
-        elif (
-            b.kind == "vehicle"
-            and b.h * f.vehicle_plate_ratio * scale >= f.margin * need.min_plate_height_px
-        ):
+            grown.append(_grow(*head_area(b, s), (s.blur.head_dilate, s.blur.min_pad_px), size))
+        elif b.kind == "vehicle":
             zone = plate_zone(b, s)
             if not any(_replaces_zone(p, b, zone, s) for p in plates):
-                grown.append(_grow(*zone, (s.blur.zone_dilate, 0.0), size))
-    areas = [r for r in grown if r is not None]
-    heads = [head_area(b, s) for b in others]  # judged against the areas above only
-    missed = [h for h in heads if cover(h, areas) < f.head_min_cover]
-    return areas + [r for r in (_grow(*h, head_pad, size) for h in missed) if r is not None]
+                grown.append(_grow(*zone, (0.0, 0.0), size))
+    return [r for r in grown if r is not None]
 
 
 def near_target(b: Box, s: PrivacySettings) -> tuple[float, float, float, float]:
@@ -171,35 +176,29 @@ def near_target(b: Box, s: PrivacySettings) -> tuple[float, float, float, float]
     return head_area(b, s) if b.kind == "near_person" else (b.x, b.y, b.w, b.h)
 
 
-def near_face_px(b: Box, s: PrivacySettings, scale: float) -> float:
-    """The face width a near miss could show in the output (a person: estimated; a refused
-    plate: its height)."""
+def near_px(b: Box, s: PrivacySettings, scale: float) -> float:
+    """The size a near miss is judged by, in output px: a face's or head's height, a plate's
+    width."""
     if b.kind == "near_person":
-        return b.h * s.fallback.person_face_ratio * scale
-    return (b.h if b.kind == "refused_plate" else b.w) * scale
+        return b.h * s.fallback.head_share * scale
+    return (b.w if b.kind == "near_plate" else b.h) * scale
 
 
 def near_misses(
-    boxes: Sequence[Box], areas: Sequence[Rect], s: PrivacySettings, scale: float,
+    boxes: Sequence[Box], areas: Sequence[Rect], s: PrivacySettings,
     box: tuple[int, int, int, int], windows: Sequence[Window] = (),
 ) -> list[Box]:  # fmt: skip
-    """What the proof flags for the lead, never pixelated itself: near misses (faces and people
-    found just below their threshold) and the faces and plates refused for their size
-    (`sort_out`), when readable (`fallback.margin` x the size in `need`, output px, like the
-    fallbacks) and, inside the output region `box`, covered less than `proof.min_head_cover`
-    (near misses) or `check.min_cover` (refused: these were found, so half hidden is not
-    enough)."""
+    """What the proof flags for the lead, never pixelated itself: the near misses of
+    `judge_boxes` that, inside the output region `box`, are covered less than
+    `proof.min_head_cover` (faces, heads) or `check.min_cover` (plates: half a plate is still
+    readable)."""
     found = []
-    for b in sort_out(boxes, s, scale, windows):
-        refused = b.kind in ("refused_face", "refused_plate")
-        if not refused and b.kind not in ("near_face", "near_person"):
-            continue
-        need = s.need.min_plate_height_px if b.kind == "refused_plate" else s.need.min_face_px
-        if near_face_px(b, s, scale) < s.fallback.margin * need:
+    for b in judge_boxes(boxes, s, windows):
+        if not b.kind.startswith("near_"):
             continue
         x, y, w, h = near_target(b, s)
         x0, y0, x1, y1 = max(x, box[0]), max(y, box[1]), min(x + w, box[2]), min(y + h, box[3])
-        enough = s.check.min_cover if refused else s.proof.min_head_cover
+        enough = s.check.min_cover if b.kind == "near_plate" else s.proof.min_head_cover
         if x1 > x0 and y1 > y0 and cover((x0, y0, x1 - x0, y1 - y0), areas) < enough:
             found.append(b)
     return found
@@ -209,14 +208,13 @@ def output_areas(
     boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int], windows: Sequence[Window]
 ) -> list[Rect]:
     """The areas to pixelate, only inside the region of the output windows (nothing else
-    reaches a video), with the fallbacks at the windows' largest output scale."""
+    reaches a video)."""
     box = region(windows)
     if box is None:
         return []
     x0, y0, x1, y1 = box
-    scale = max(w.scale for w in windows)
     inside = [(max(a, x0), max(b, y0), min(c, x1), min(d, y1))
-              for a, b, c, d in frame_areas(boxes, s, size, scale, windows)]  # fmt: skip
+              for a, b, c, d in frame_areas(boxes, s, size, windows)]  # fmt: skip
     return [r for r in inside if r[2] > r[0] and r[3] > r[1]]
 
 

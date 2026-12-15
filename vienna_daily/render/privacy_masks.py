@@ -7,7 +7,7 @@ detecting again. Each shot's file carries a key:
 
 - the shot plan file's SHA-256,
 - the detector versions and model files (render/detectors.versions),
-- the SHA-256 of the privacy settings that shape the masks (detection, need, plausible,
+- the SHA-256 of the privacy settings that shape the masks (detection, need, accept,
   fallback, blur),
 - the frame grid: output rate 30000/1001, detection on every `every_nth_frame` output frame
   (detected frame k is output frame k * every_nth_frame of the shot), and the ffmpeg build
@@ -35,14 +35,14 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from vienna_daily.contracts.scenes import Shot
 from vienna_daily.render.detectors import Box, versions
-from vienna_daily.render.masks import Rect, sort_out
+from vienna_daily.render.masks import Rect, judge_boxes
 from vienna_daily.render.privacy_settings import PrivacySettings
 from vienna_daily.render.windows import Window
 from vienna_daily.scenes.analysis import Tools
 
 PROOF_FOLDER = "privacy_proof"  # <work_dir>/privacy_proof/<plan stem>: sheets and masks
 GRID_FPS = "30000/1001"  # the output rate (render.yaml profiles); OUTPUT_FPS in render/proof.py
-SHAPING = ("detection", "need", "plausible", "fallback", "blur")  # the settings the masks depend on
+SHAPING = ("detection", "need", "accept", "fallback", "blur")  # the settings the masks depend on
 FOLDER = "masks"
 
 
@@ -97,13 +97,13 @@ class ShotMasks(_Strict):
     areas: list[list[tuple[int, int, int, int]]]  # pixelated, x0 y0 x1 y1
 
     def found(self, s: PrivacySettings, windows: Sequence[Window]) -> dict[str, int]:
-        """Boxes per kind over all detected frames, without near misses (not found) and the
-        faces and plates refused for their size (not pixelated)."""
+        """Boxes per kind over all detected frames, only what counts at output size
+        (masks.judge_boxes), without near misses."""
         counts: dict[str, int] = {}
         for frame in self.boxes:
             boxes = [Box(*b) for b in frame]  # type: ignore[arg-type]  # kind is validated text
-            for b in sort_out(boxes, s, max(w.scale for w in windows), windows):
-                if not b.kind.startswith(("near_", "refused_")):
+            for b in judge_boxes(boxes, s, windows):
+                if not b.kind.startswith("near_"):
                     counts[b.kind] = counts.get(b.kind, 0) + 1
         return counts
 

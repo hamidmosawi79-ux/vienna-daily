@@ -251,6 +251,32 @@ def _privacy_3_to_4(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _privacy_4_to_5(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 5 (lead 2026-12-15): only what is identifiable at output size is pixelated. The
+    sizes (`need`) and scores (`accept`) are new rules, so the shipped values replace the old
+    sections; `plausible` and the fallbacks' own size rules are gone."""
+    detection, fallback, blur = (data.get(k) for k in ("detection", "fallback", "blur"))
+    if not (
+        isinstance(detection, Mapping)
+        and isinstance(fallback, Mapping)
+        and isinstance(blur, Mapping)
+    ):
+        return data  # the parser reports the problem
+    gone = ("margin", "person_face_ratio", "head_min_cover")
+    accept = {"face_on_person": 0.35, "close_up_share": 0.4, "face_alone": 0.75, "person": 0.5,
+              "plate": 0.35, "plate_min_aspect": 2.2, "plate_max_aspect": 6.0,
+              "plate_inside": 0.7, "plate_max_share": 0.3, "flag_band": 0.05}  # fmt: skip
+    return {
+        **{k: v for k, v in data.items() if k != "plausible"},
+        "need": {"face_min_px": 40, "person_min_px": 240, "plate_min_px": 40,
+                 "vehicle_min_px": 100},
+        "accept": data.get("accept", accept),
+        "fallback": {**{k: v for k, v in fallback.items() if k not in gone},
+                     "plate_zone": [0.0, 0.33, 1.0, 0.9]},
+        "blur": {"head_dilate": 0.1, **{k: v for k, v in blur.items() if k != "zone_dilate"}},
+    }  # fmt: skip
+
+
 @dataclass(frozen=True)
 class Schema:
     file: str  # e.g. "settings.yaml"
@@ -271,8 +297,14 @@ SCHEMAS: Mapping[str, Schema] = {
     "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
     "privacy": Schema(
         "privacy.yaml",
-        4,
-        {0: _unchanged, 1: _privacy_1_to_2, 2: _privacy_2_to_3, 3: _privacy_3_to_4},
+        5,
+        {
+            0: _unchanged,
+            1: _privacy_1_to_2,
+            2: _privacy_2_to_3,
+            3: _privacy_3_to_4,
+            4: _privacy_4_to_5,
+        },
     ),
 }
 

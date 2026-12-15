@@ -46,11 +46,11 @@ DETECTOR_VERSION = "8"  # 2: YOLOX tiles; 3: small tiles; 4: faces only; 5: unio
 # 6: LPD input padded to a multiple of 64 (the scaled image itself unchanged); 7: near misses;
 # 8: YuNet input padded to a multiple of 64 too
 
-# near_face / near_person: found with a score between the flag minimum and the threshold. They
-# are never pixelated (masks.py ignores them); the proof flags them when uncovered.
-# refused_face / refused_plate: found, but of an impossible size (masks.sort_out); flagged too.
+# near_face / near_person: found with a score between the flag minimum and the threshold.
+# render/masks.judge_boxes decides what counts, and what is a near miss (near_plate too): those
+# are never pixelated, the proof flags them when uncovered.
 Kind = Literal["face", "plate", "person", "vehicle", "near_face", "near_person",
-               "refused_face", "refused_plate"]  # fmt: skip
+               "near_plate"]  # fmt: skip
 PERSON = 0
 VEHICLES = frozenset({2, 3, 5, 7})  # COCO car, motorcycle, bus, truck
 YOLOX_SIZE = 640

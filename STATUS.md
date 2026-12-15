@@ -580,3 +580,13 @@ their own git worktree and log the commit SHA.
   counted with their times (proof.json refused_not_shown). Second review pass: a refused plate
   inside a larger flagged box is its own flag; a close-up face cut at the neck is pixelated.
   Existing proof masks no longer match: the proof must be re-run.
+- 2026-12-15: privacy policy v5 (lead review of the -03 proof, s001): only what is identifiable
+  at OUTPUT size is pixelated: faces >= 40 px tall, heads of people >= 240 px, plates >= 40 px
+  wide on a vehicle, plate zones of vehicles >= 100 px wide (`need`, `accept` in privacy.yaml).
+  The refused_* flags of v4 are gone; a flag is now a large enough candidate at most 0.05 below
+  its score. The box in the sky (s001, 145.94 s) was LPD-YuNet (a "plate" of 489 x 325 px, score
+  0.39); the ones on windows were YuNet "faces" with no person (0.20 to 0.58).
+  Numbers, and what it gives up (8 of 17 faces >= 24 px hidden, before 17): docs/MODELS.md.
+  Plan -03, stored boxes: 895 flags -> 0 shown, 117 short ones counted; masks 5.3 -> 3.7 %.
+  `render.proof --shots s001,s004` proves single shots into `<plan>-sample` (never the proof).
+  STOP: the full proof is not re-run before the lead approves the sample.

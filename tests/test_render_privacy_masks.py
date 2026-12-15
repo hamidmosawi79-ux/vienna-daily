@@ -40,7 +40,7 @@ def test_the_key_names_plan_models_settings_and_grid() -> None:
 def test_masks_are_saved_and_checked(tmp_path: Path) -> None:
     shot = a_plan(tmp_path).shots[0]
     key = mask_key("ab" * 32, S, "ffmpeg version 9.1")
-    face = Box("face", 1, 2, 3, 4, 0.9)
+    face = Box("face", 1, 2, 90, 90, 0.9)
     folder = tmp_path / "masks"
     write_all(folder, [shot_masks(key, shot, [[face], []], [[(0, 0, 5, 6)], []])])
     store = MaskStore(folder, key)
@@ -48,6 +48,7 @@ def test_masks_are_saved_and_checked(tmp_path: Path) -> None:
     assert masks.areas == [[(0, 0, 5, 6)], []] and masks.boxes[1] == []
     window = Window("16:9", 0, 0, 3840, 2160, 0.5)
     assert masks.found(S, [window]) == {"face": 1}
+    assert masks.found(S, [Window("16:9", 0, 0, 3840, 2160, 0.4)]) == {}  # 36 px: too small
     assert store.load(shot, 2, 3).shot == shot.id  # 3 frames: detected 0 and 2
     with pytest.raises(MaskError, match="hold 2 detected frames, the shot needs 3"):
         store.load(shot, 2, 6)  # even one fewer is refused: never areas the lead did not see

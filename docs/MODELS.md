@@ -48,10 +48,26 @@ longer pixelated. Faces: 42 of 45 = 93.3 % (f030, a 12 px face, was hidden only 
 plates: 76 of 76. The rules were chosen on this check set, so these two numbers are not
 blind. The lead lowered the floor to 0.93.
 
-Therefore: the face gate is a floor at the measured level (`check.min_recall_face` 0.93, no
-regression), plates keep 95 %. Compensating controls: the lead's proof sheet before any render
-is accepted (`python -m vienna_daily.render.proof`), and a Stage 6 penalty for shots with
-people close to the camera (YOLOX-s on the analysis proxies; `people` in config/scenes.yaml). A stronger face model needs a publisher's clear weight
+Identifiable at output size (lead 2026-12-15, privacy.yaml v5): only faces at least 40 px tall and
+plates at least 40 px wide in the output count and are pixelated (`need`); a face with no person
+around it needs a score of 0.75, a plate must lie on a vehicle and have a plate's shape
+(`accept`). Same check set, every 2nd frame, not blind (the values were chosen on it):
+
+| | before (v4) | now (v5) |
+|---|---|---|
+| faces >= 40 px | 4/4 | 4/4 |
+| plates >= 40 px | 69/69 | 69/69 |
+| pixelated on no labelled face or plate, 16:9 / 9:16 | 7.2 % / 7.9 % | 4.0 % / 4.2 % |
+| pixelated in all, 16:9 / 9:16 | 8.9 % / 9.0 % | 5.3 % / 5.2 % |
+
+What this gives up: **only 4 labelled faces are 40 px or taller, so 95 % is hardly tested**, and
+smaller faces are now visible on purpose. Of the 17 labelled faces of 24 px or more, 8 are hidden
+(v4: all 17); with `face_min_px` 24 and `person_min_px` 145 it would be 14, for 0.07 points more pixelated area
+(faces cost almost no area: the vehicles' plate zones are nearly all of it).
+
+Compensating controls: the lead's proof sheet before any render is accepted
+(`python -m vienna_daily.render.proof`), and a Stage 6 penalty for shots with people close to the
+camera (YOLOX-s on the analysis proxies; `people` in config/scenes.yaml). A stronger face model needs a publisher's clear weight
 licence (see the rule above).
 
 ## Adding a model
