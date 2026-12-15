@@ -88,6 +88,12 @@ class Box:
     h: float
     score: float
 
+    def __post_init__(self) -> None:
+        """Plain Python floats, whatever the model gave: a numpy float32 is no JSON number,
+        so proof.json could not be written after a full run (2026-12-15)."""
+        for name in ("x", "y", "w", "h", "score"):
+            object.__setattr__(self, name, float(getattr(self, name)))
+
     @property
     def x1(self) -> float:
         return self.x + self.w

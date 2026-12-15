@@ -36,6 +36,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   and the lead's proof sheet per plan (`render.proof`). docs/MODELS.md: model licences,
   training data and the known face-recall limit.
 
+### Fixed
+
+- Privacy proof: a full run no longer fails while writing proof.json (numpy values from the
+  face detector), and a stopped run goes on with the shots it has not finished.
+
 ## [0.3.0] - 2026-12-07
 
 Stage 6 (scenes) complete: shot plans from the footage, the contact sheet, the lead's

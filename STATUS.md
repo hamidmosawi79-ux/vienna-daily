@@ -543,5 +543,16 @@ their own git worktree and log the commit SHA.
   privacy proof TODO (0 of 30 shots have current masks; ~1.5 h job). Review fixes (PR #68):
   a render counts only for its own plan, masks only for the current models and settings,
   published only by the video's duplicate key; the publish command is shown once it exists.
+- 2026-12-15: proof of `-03` at c0976d6 (log `D:\ViennaDaily-wt\proof-03-c0976d6.log`)
+  detected all 30 shots (1 h 36 min, 50 sheets), then failed writing proof.json: YuNet gives
+  numpy float32 values, which JSON refuses; no masks were written. (The 2026-12-14 run had
+  died in a PC crash.) Fix: `Box` always holds Python floats, and every finished shot is kept
+  in `<proof>/.shots` until the masks are written, so the same command goes on after a stop
+  (kept only for the same plan, settings, models, ffmpeg and code). Checked on the real s003:
+  stopped while saving, then finished in 0.3 s instead of 195 s.
+  Real run at 949dc6e (log `D:\ViennaDaily-wt\proof-03-949dc6e.log`), 10:55-12:30: exit 0,
+  50 sheets, 492 near misses, masks of all 30 shots load as the render loads them. The lead's
+  review of the sheets is open. PR #69 review fixes: the code hash is taken once at import, a
+  shot without tiles can be kept, tiles are saved without a second copy.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).
