@@ -525,5 +525,13 @@ their own git worktree and log the commit SHA.
   in the verify sources. Lead decision: prefer wien.gv.at. The on-screen source is now the
   resolved official source listed FIRST in `official_domains` (config order: wien.gv.at,
   wienerlinien.at, ..., wien.info last).
+- 2026-12-15: Stage 8 publishing completed in code (dry run by default): `python -m
+  vienna_daily.publish --plan PLAN [--confirm PUBLISH]`, the YouTube publisher plugin
+  (official Data API v3, resumable, uploads private), `devtools.youtube_auth` (one-time OAuth,
+  refresh token in the Windows Credential Manager), doctor shows publisher credentials by
+  name. Instagram / TikTok / Facebook have no publisher yet: each needs an app approved by
+  Meta / TikTok (review of the app and a public video URL for Instagram) before an official
+  upload is possible; their review packages still work. Real uploads wait for the lead's
+  YouTube OAuth client (docs/EXTENDING.md "YouTube").
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).

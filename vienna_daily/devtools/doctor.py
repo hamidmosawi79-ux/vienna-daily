@@ -38,6 +38,7 @@ from vienna_daily.content.settings import ContentConfigError, load_content_setti
 from vienna_daily.content.store import DATABASE as CONTENT_DB
 from vienna_daily.content.store import StoreError
 from vienna_daily.core import Config, ConfigError, load_config
+from vienna_daily.core.credentials import CredentialError, read_credential
 from vienna_daily.core.flags import FLAGS, FlagError, Flags, load_flags
 from vienna_daily.core.media_tools import TOOLS, Runner, ToolError, tool_version
 from vienna_daily.core.migrations import MIGRATE_COMMAND, Database, read_only_uri
@@ -74,6 +75,33 @@ def check_plugins(load_registry: Callable[[], Registry]) -> Check:
         return Check("FAIL", "plugins.yaml", str(exc))
     active = ", ".join(f"{kind}={name}" for kind, name in sorted(registry.active.items()))
     return Check("OK", "plugins.yaml", f"loads (active: {active or 'none'})")
+
+
+def check_publishers(
+    config: Config,
+    load_registry: Callable[[], Registry],
+    read: Callable[[Config, str], str] = read_credential,
+) -> list[Check]:
+    """Each enabled publisher's credentials: set or not (never a value). A missing one is a
+    warning: only a real upload needs it."""
+    try:
+        registry = load_registry()
+        names = registry.enabled("publishers")
+        plugins = [(name, registry.publisher(name)) for name in names]
+    except (PluginError, OSError, KeyError):  # KeyError: a registry with no publishers kind
+        return []  # check_plugins reports a broken plugins.yaml
+    checks = []
+    for name, plugin in plugins:
+        for credential in plugin.credential_names:
+            try:
+                read(config, credential)
+            except CredentialError:
+                checks.append(
+                    Check("WARN", f"{name}: {credential}", "not set (a real upload needs it)")
+                )
+            else:
+                checks.append(Check("OK", f"{name}: {credential}", "set (value not shown)"))
+    return checks
 
 
 def check_tools(run: Runner = subprocess.run) -> list[Check]:
@@ -242,6 +270,7 @@ def run_checks(
     load_profiles: Callable[[], object] = load_render_profiles,
     run: Runner = subprocess.run,
     free_bytes: FreeBytes = _free_bytes,
+    read_publisher_credential: Callable[[Config, str], str] = read_credential,
 ) -> list[Check]:
     try:
         config = load()
@@ -266,6 +295,7 @@ def run_checks(
     checks += check_disk(config, min_free_gb, free_bytes)
     checks += check_old_place(config)
     checks += check_credentials(config)
+    checks += check_publishers(config, load_registry, read_publisher_credential)
     checks.append(check_database(config.store_dir / CONTENT_DB.name, CONTENT_DB))
     checks.append(check_database(config.work_dir / CLIPS_DB.name, CLIPS_DB))
     checks.append(

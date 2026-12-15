@@ -250,3 +250,30 @@ def test_publishing_switches_and_files(tmp_path: Path) -> None:
     checks = by_name(run(tmp_path, load_flags=bad_flags, load_profiles=bad_render))
     assert checks["flags.yaml"].status == checks["render.yaml"].status == "FAIL"
     assert "publishing" not in checks
+
+
+def test_publisher_credentials_are_named_never_shown(tmp_path: Path) -> None:
+    from vienna_daily.core.credentials import CredentialError
+    from vienna_daily.plugins.registry import load_plugins
+
+    def read(config: Config, name: str) -> str:
+        if name == "YOUTUBE_REFRESH_TOKEN":
+            raise CredentialError("not set")
+        return "secret-value"
+
+    checks = run(tmp_path, load_registry=load_plugins, read_publisher_credential=read)
+    found = {c.name: (c.status, c.detail) for c in checks if c.name.startswith("youtube:")}
+    assert found == {
+        "youtube: YOUTUBE_CLIENT_ID": ("OK", "set (value not shown)"),
+        "youtube: YOUTUBE_CLIENT_SECRET": ("OK", "set (value not shown)"),
+        "youtube: YOUTUBE_REFRESH_TOKEN": ("WARN", "not set (a real upload needs it)"),
+    }
+    assert not any("secret-value" in c.line() for c in checks)
+
+
+def test_a_broken_publisher_registry_adds_no_credential_checks(tmp_path: Path) -> None:
+    def broken() -> Registry:
+        raise PluginError("bad plugins.yaml")
+
+    checks = run(tmp_path, load_registry=broken)
+    assert not any(":" in c.name and c.name.startswith("youtube") for c in checks)

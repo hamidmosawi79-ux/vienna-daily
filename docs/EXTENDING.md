@@ -79,7 +79,7 @@ faces and plates blurred, one end-to-end smoke test per profile in CI.
 Stage 8, as a publisher plugin (`vienna_daily/plugins/protocols.py` `Publisher`). Official
 platform APIs only, never a username and password login.
 
-1. A class in a new module under `vienna_daily/plugins/publish/` with `name`,
+1. A class in a new module under `vienna_daily/plugins/publisher/` with `name`,
    `interface_version = PUBLISHER_INTERFACE`, `settings_model` (no credential in it: such
    names are refused), `credential_names` (e.g. `("YOUTUBE_REFRESH_TOKEN",)`) and
    `publish(job, video, credentials) -> PublishReceipt`. Building it has no side effects.
@@ -108,6 +108,30 @@ reported as stale and never removed automatically: check publish.db for rows in 
 and the platform for the upload, then delete the lock file by hand. `doctor` shows the
 lock's state. A publish also needs a separate approval per output and per platform
 (Stage 8).
+
+The command for one output is `python -m vienna_daily.publish --plan
+data/output/<platform>/daily_fact_<date>/publish_plan_<profile>.json`: a dry run by default
+(no credential read); a real upload also needs `--confirm PUBLISH`, the lead's per-video
+confirmation. A platform without an enabled publisher is refused with its name.
+
+### YouTube (built in: `vienna_daily/plugins/publisher/youtube.py`)
+
+YouTube Data API v3, resumable upload in 16 MiB chunks (a dropped link or a 5xx resumes from
+what the server holds; a 4xx stops at once), uploaded **private** (`privacy_status` in
+plugins.yaml) so the lead checks it on YouTube before making it public. The approved title
+and description are sent unchanged; a title over 100 characters, a description over 5000
+bytes, or `<` / `>` in either is refused before any request. One-time set-up by the lead:
+
+1. In a Google Cloud project, enable "YouTube Data API v3" and create an OAuth client of type
+   "Desktop app" (OAuth consent screen: add the channel's Google account as a test user).
+2. Put `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` in `.env` (or the Credential Manager).
+3. Run `python -m vienna_daily.devtools.youtube_auth`: it opens Google's consent page (scope
+   `youtube.upload` only), then stores `YOUTUBE_REFRESH_TOKEN` in the Windows Credential
+   Manager. The token is never printed or written to a file.
+4. `python -m vienna_daily.devtools.doctor` shows the three as "set (value not shown)".
+
+Note: Google keeps videos uploaded by an unverified API project private ("locked") until the
+project passes Google's API audit; the lead can still publish them by hand in YouTube Studio.
 
 ## Feature flags
 

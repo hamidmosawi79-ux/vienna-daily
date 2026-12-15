@@ -8,6 +8,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Stage 8 publishing: `python -m vienna_daily.publish --plan PLAN` publishes one approved
+  output (a dry run unless dry_run is false, real_publish is on and `--confirm PUBLISH` is
+  given; secrets are read only for a real upload). The YouTube publisher plugin (official
+  Data API v3, resumable upload with resume after a dropped link, private by default,
+  YouTube's text limits checked before any request), `devtools.youtube_auth` (one-time
+  OAuth with PKCE; the refresh token goes to the Windows Credential Manager, never shown),
+  and doctor lines for each enabled publisher's credentials (names only).
 - Stage 7c video chain (`render/chain.py`): per shot the source is read once at 29.97 fps in
   its output windows, pixelated first (detection every 2nd frame, areas held between), then
   cut, scaled and encoded per profile (h264_qsv, else libx264) and joined by stream copy;
