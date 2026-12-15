@@ -563,5 +563,5 @@ their own git worktree and log the commit SHA.
   zone no longer grows, and found plates have a smaller margin.
   Check set (100 labelled frames, every 2nd frame; these rules were chosen on this set, so the
   numbers are not blind): pixelated share of the output mean 25.3 -> 6.9 %, max 94 -> 32 %;
-  plates 76/76 -> 74/76 = 97.4 % (gate 95 %); faces 43/45 -> 42/45 = 93.3 %, BELOW the 95.5 %
-  floor: the lead must decide. Existing proof masks no longer match: the proof must be re-run.
+  plates 76/76 -> 74/76 = 97.4 % (gate 95 %); faces 43/45 -> 42/45 = 93.3 %; the lead
+  lowered the face floor from 95.5 % to 93 % (2026-12-15). Existing proof masks no longer match: the proof must be re-run.

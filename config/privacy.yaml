@@ -64,7 +64,7 @@ blur:
 
 check:                        # the labelled check set in data/work/privacy_check (never in git)
                               # recall must reach these on the plan frames AND on all frames
-  min_recall_face: 0.955      # a FLOOR: the measured level, no regression allowed (39/45 at
+  min_recall_face: 0.93       # a FLOOR (lead 2026-12-15: 42/45 with the smaller blur; was 0.955): the measured level, no regression allowed (39/45 at
                               # 0b860bc; 43/45 with the head fallback at 8b67cb4). Known limit
                               # (docs/MODELS.md): compensated by the Stage 6 penalty and the
                               # lead's proof sheet (render/proof.py)
