@@ -19,7 +19,15 @@ from vienna_daily.render.detectors import (
     check_model,
     lpd_priors,
 )
-from vienna_daily.render.masks import cover, frame_areas, head_area, hold, pixelate, plate_zone
+from vienna_daily.render.masks import (
+    cover,
+    frame_areas,
+    head_area,
+    hold,
+    near_misses,
+    pixelate,
+    plate_zone,
+)
 from vienna_daily.render.privacy_settings import (
     PrivacyConfigError,
     PrivacySettings,
@@ -257,10 +265,35 @@ def test_faces_are_scaled_back_to_source_pixels(
 def test_faces_and_plates_are_grown_and_clipped() -> None:
     face = Box("face", 100, 100, 40, 40, 0.9)
     edge = Box("plate", 3830, 2150, 20, 10, 0.9)
-    a, b = frame_areas([face, edge], S, SIZE)
+    b, a = frame_areas([face, edge], S, SIZE)
     pad = S.blur.dilate * 40  # the margin on every side
     assert a == (int(100 - pad), int(100 - pad), int(140 + pad), int(140 + pad))
     assert b[2:] == SIZE  # clipped to the frame
+    assert b[0] == 3830 - S.blur.plate_min_pad_px  # a plate has its own, smaller margin
+
+
+def test_a_large_weak_face_is_a_near_miss_not_pixelated() -> None:
+    big = S.plausible.face_big_px + 1
+    weak = Box("face", 500, 500, big, big, S.plausible.face_big_confidence - 0.01)
+    sure = Box("face", 500, 500, big, big, S.plausible.face_big_confidence)
+    assert frame_areas([weak], S, SIZE) == [] and len(frame_areas([sure], S, SIZE)) == 1
+    assert len(frame_areas([weak], S, SIZE, scale=0.5)) == 1  # judged in OUTPUT pixels
+    (flag,) = near_misses([weak], [], S, 1.0, (0, 0, *SIZE))  # the lead still sees it
+    assert flag.kind == "near_face" and (flag.x, flag.w) == (weak.x, weak.w)
+    assert near_misses([sure], [], S, 1.0, (0, 0, *SIZE)) == []
+
+
+def test_a_plate_must_fit_its_vehicle_or_be_sure_and_small() -> None:
+    far = Box("vehicle", 1000, 1000, 100, 60, 0.9)  # too far away for a plate zone
+    fits = Box("plate", 1020, 1030, 40, 10, 0.3)
+    tall = Box("plate", 1010, 1010, 80, 60 * S.plausible.plate_max_share + 1, 0.9)
+    assert len(frame_areas([far, fits], S, SIZE)) == 1
+    assert frame_areas([far, tall], S, SIZE) == []
+    sure = S.fallback.plate_keep_confidence
+    limit = S.plausible.plate_alone_max_px
+    assert len(frame_areas([Box("plate", 50, 50, 90, limit, sure)], S, SIZE)) == 1
+    assert frame_areas([Box("plate", 50, 50, 90, limit, sure - 0.01)], S, SIZE) == []
+    assert frame_areas([Box("plate", 50, 50, 90, limit + 1, sure)], S, SIZE) == []
 
 
 def test_people_get_their_head_area_when_tall_enough() -> None:
@@ -298,8 +331,8 @@ def test_a_vehicle_gets_its_plate_zone_unless_a_plate_was_found_there() -> None:
     car = Box("vehicle", 1000, 1000, 400, 300, 0.9)  # 300 x 0.07 = 21 px plate: readable
     far = Box("vehicle", 0, 0, 100, 60, 0.9)  # 4 px plate: not readable, no zone
     (zone,) = frame_areas([car, far], S, SIZE)
-    x, y, w, _ = plate_zone(car, S)
-    assert zone[0] < x and zone[1] < y and zone[2] > x + w
+    x, y, w, h = plate_zone(car, S)
+    assert zone == (x, y, x + w, y + h)  # the zone itself, never grown over the whole car
     plate = Box("plate", 1150, 1200, 80, 20, 0.9)  # inside the zone: only the plate itself
     assert len(frame_areas([car, plate], S, SIZE)) == 1
     unsure = Box("plate", 1150, 1200, 80, 20, S.fallback.plate_keep_confidence - 0.01)

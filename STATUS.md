@@ -556,3 +556,12 @@ their own git worktree and log the commit SHA.
   shot without tiles can be kept, tiles are saved without a second copy.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).
+- 2026-12-15: smaller privacy blur (lead: the blur hid the whole picture), privacy.yaml v4.
+  Cause: "plates" found on walls and streets, large weak "faces", and plate zones grown past
+  the car. Now a plate must lie on a vehicle and fit it (alone: sure and small), a face wider
+  than 60 output px needs a score of 0.6 (refused ones are near misses on the proof), the plate
+  zone no longer grows, and found plates have a smaller margin.
+  Check set (100 labelled frames, every 2nd frame; these rules were chosen on this set, so the
+  numbers are not blind): pixelated share of the output mean 25.3 -> 6.9 %, max 94 -> 32 %;
+  plates 76/76 -> 74/76 = 97.4 % (gate 95 %); faces 43/45 -> 42/45 = 93.3 %, BELOW the 95.5 %
+  floor: the lead must decide. Existing proof masks no longer match: the proof must be re-run.

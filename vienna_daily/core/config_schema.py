@@ -235,6 +235,21 @@ def _privacy_2_to_3(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _privacy_3_to_4(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 4 (lead 2026-12-15): weak faces and plates of an impossible size are not
+    pixelated (`plausible`), and a found plate has its own, smaller margin."""
+    blur = data.get("blur")
+    if not isinstance(blur, Mapping):
+        return data  # the parser reports the problem
+    plausible = {"face_big_px": 60, "face_big_confidence": 0.6, "plate_max_share": 0.5,
+                 "plate_alone_max_px": 40}  # fmt: skip
+    return {
+        **data,
+        "plausible": data.get("plausible", plausible),
+        "blur": {"plate_dilate": 0.2, "plate_min_pad_px": 6, **blur},
+    }
+
+
 @dataclass(frozen=True)
 class Schema:
     file: str  # e.g. "settings.yaml"
@@ -253,7 +268,11 @@ SCHEMAS: Mapping[str, Schema] = {
     "render": Schema("render.yaml", 3, {0: _unchanged, 1: _render_1_to_2, 2: _render_2_to_3}),
     "flags": Schema("flags.yaml", 1, {0: _unchanged}),
     "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
-    "privacy": Schema("privacy.yaml", 3, {0: _unchanged, 1: _privacy_1_to_2, 2: _privacy_2_to_3}),
+    "privacy": Schema(
+        "privacy.yaml",
+        4,
+        {0: _unchanged, 1: _privacy_1_to_2, 2: _privacy_2_to_3, 3: _privacy_3_to_4},
+    ),
 }
 
 

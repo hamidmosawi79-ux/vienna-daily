@@ -7,7 +7,8 @@ detecting again. Each shot's file carries a key:
 
 - the shot plan file's SHA-256,
 - the detector versions and model files (render/detectors.versions),
-- the SHA-256 of the privacy settings that shape the masks (detection, need, fallback, blur),
+- the SHA-256 of the privacy settings that shape the masks (detection, need, plausible,
+  fallback, blur),
 - the frame grid: output rate 30000/1001, detection on every `every_nth_frame` output frame
   (detected frame k is output frame k * every_nth_frame of the shot), and the ffmpeg build
   that decodes and picks the frames.
@@ -40,7 +41,7 @@ from vienna_daily.scenes.analysis import Tools
 
 PROOF_FOLDER = "privacy_proof"  # <work_dir>/privacy_proof/<plan stem>: sheets and masks
 GRID_FPS = "30000/1001"  # the output rate (render.yaml profiles); OUTPUT_FPS in render/proof.py
-SHAPING = ("detection", "need", "fallback", "blur")  # the settings the masks depend on
+SHAPING = ("detection", "need", "plausible", "fallback", "blur")  # the settings the masks depend on
 FOLDER = "masks"
 
 

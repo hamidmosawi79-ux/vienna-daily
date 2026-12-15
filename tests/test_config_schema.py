@@ -160,3 +160,11 @@ def test_privacy_version_2_flag_minimums_never_exceed_old_thresholds() -> None:
     new = upgrade("privacy", old, ValueError)
     assert new["detection"]["face_flag_min"] == 0.15
     assert new["detection"]["person_flag_min"] == 0.1
+
+
+def test_privacy_version_3_gets_plausible_sizes_and_a_plate_margin() -> None:
+    old = {"config_version": 3, "blur": {"dilate": 0.4}}
+    new = upgrade("privacy", old, ValueError)
+    assert new["plausible"]["face_big_confidence"] == 0.6
+    assert new["blur"] == {"plate_dilate": 0.2, "plate_min_pad_px": 6, "dilate": 0.4}
+    assert upgrade("privacy", {"config_version": 3, "blur": None}, ValueError) == {"blur": None}
