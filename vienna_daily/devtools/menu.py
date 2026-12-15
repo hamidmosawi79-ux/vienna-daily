@@ -280,6 +280,11 @@ def health_doctor(ctx: Context) -> None:
     execute(ctx, ctx.py("-m", "vienna_daily.devtools.doctor"))
 
 
+def health_pipeline(ctx: Context) -> None:
+    day = ask_date(ctx, ctx.today())
+    execute(ctx, ctx.py("-m", "vienna_daily.pipeline", "--date", day))
+
+
 def health_version(ctx: Context) -> None:
     import vienna_daily
 
@@ -765,6 +770,7 @@ def actions(ctx: Context) -> list[Action]:
     found = [
         Action("1 سلامت", "بررسی نصب (doctor)", health_doctor),
         Action("1 سلامت", "نمایش نسخه، شاخه، commit و قابلیت‌های فعال", health_version),
+        Action("1 سلامت", "وضعیت یک تاریخ در خط تولید و قدم بعدی (pipeline)", health_pipeline),
         Action(
             "9 ویدیوهای آماده",
             "فهرست ویدیوهای رندرشده و آمادهٔ بازبینی",
