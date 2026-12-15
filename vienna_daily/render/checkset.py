@@ -246,7 +246,7 @@ def areas_at(
                  for b in detectors.detect(frame[y0:y1, x0:x1])]  # fmt: skip
         result = output_areas(found, s, (width, height), windows)
         if flags is not None:
-            flags.extend(near_misses(found, result, s, max(w.scale for w in windows), box))
+            flags.extend(near_misses(found, result, s, max(w.scale for w in windows), box, windows))
         return result
 
     if every == 1:
@@ -576,7 +576,8 @@ def _measure(
                   f"output ({c['frames']} frames)")  # fmt: skip
     result["misses"] = [
         {"frame": o.frame, "kind": o.label.kind, "box": o.label.box, "share": o.share,
-         "flagged": o.label.kind == "face" and any(
+         "flagged": any(
+             (o.label.kind == "plate") == (b.kind == "refused_plate") and
              cover(o.label.box, [_rect(near_target(b, s))]) >= 0.5
              for b in done.flags.get(o.frame, []))}
         for o in outcomes

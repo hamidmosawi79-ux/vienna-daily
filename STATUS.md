@@ -564,3 +564,19 @@ their own git worktree and log the commit SHA.
   Next: the lead watches and decides both, then the YouTube OAuth set-up and a private upload.
 - Later (optional): a menu entry for `scenes --reject-range` (the command line works now).
 - Later (optional): a menu entry for the own-wording option (the command line works now).
+- 2026-12-15: smaller privacy blur (lead: the blur hid the whole picture), privacy.yaml v4.
+  Cause: "plates" found on walls and streets, large weak "faces", and plate zones grown past
+  the car. Now a weak plate must lie on a vehicle and fit it (a sure one, 0.6, always counts);
+  a face wider than 60 output px needs a score of 0.6 or a found person around it; the plate
+  zone grows by 5 % only; found plates have a smaller margin.
+  privacy-engineer review of PR #71 (1 blocker, 4 should fix), all fixed: what is refused is
+  flagged on the proof (REFUSED FACE / PLATE), sizes are judged in every window that shows the
+  box, a face on a person is kept, a plate just below its vehicle counts. Refused ones seen in
+  < proof.min_seen frames are not shown (lead rule 2026-12-14) but counted apart on the summary.
+  Check set (100 labelled frames, every 2nd frame; these rules were chosen on this set, so the
+  numbers are not blind): pixelated share of the output mean 25.3 -> 8.9 %, max 94 -> 36 %;
+  plates 76/76; faces 43/45 -> 42/45 = 93.3 %; the lead lowered the face floor from 95.5 % to
+  93 % (2026-12-15). On the plan -03 boxes: 464 refused tracks shown, 674 short ones
+  counted with their times (proof.json refused_not_shown). Second review pass: a refused plate
+  inside a larger flagged box is its own flag; a close-up face cut at the neck is pixelated.
+  Existing proof masks no longer match: the proof must be re-run.
