@@ -600,5 +600,14 @@ their own git worktree and log the commit SHA.
   (plates and vehicles unchanged). Measured at 82beba8 (log
   `D:\ViennaDaily-wt\measure-82beba8.log`): faces 14/17 = 82.4 %, so the 95 % face gate FAILS
   (with 40 px only 4 faces counted, 4/4); plates 69/69; pixelated 5.5 % / 5.4 % of the output.
-  Open, the lead's call: accept this face level or keep working on it. STOP: no merge and no
-  full proof before the lead approves the new 3-shot sample.
+- 2026-12-17: the 3 missed faces (f025 twice, f042) had been found, then dropped as too small or
+  covered too low. Lead: fix both the blur and the proof (PR #72): people count by head size too
+  (a standing person from about 109 px), head margin 25 %, the proof flags every found face or
+  head from 14 px that is not fully covered. Measured at e0e92ca (log
+  `D:\ViennaDaily-wt\measure-e0e92ca.log`): faces 17/17, plates 69/69, the 95 % gates pass
+  (unchanged); pixelated 5.6 % / 5.4 %. Not blind: the fixes were made for these faces.
+  privacy-engineer review, fixed: doubtful people are counted as refused by the same size rule;
+  found faces seen in < proof.min_seen frames are counted apart with their times (not shown: lead
+  rule 2026-12-14); a bust's flag shows its real head size. Open (low): lone faces of 14-23 px
+  with a score of 0.35-0.74 and doubtful faces covered 50-94 % are neither flagged nor counted.
+  STOP: no merge and no full proof before the lead approves the new 3-shot sample.

@@ -74,7 +74,17 @@ check set, not blind:
   35 x 40 (3 %); the proof flags none of the three;
 - plates >= 40 px: 69 of 69; pixelated in all, 16:9 / 9:16: 5.5 % / 5.4 %.
 
-The gate is unchanged: whether to accept this level is the lead's decision.
+All three had been FOUND: two were dropped as too small (the person 139 px tall, or only the upper
+body in view), one lay partly above its head area. Fixes (lead 2026-12-17): a person also counts
+when its head area is `face_min_px` tall (a standing person from about 109 px, so `person_min_px` 145
+decides nothing now), `head_dilate` 0.1 -> 0.25, and the proof flags every found face or head from
+`proof.flag_min_px` (14) that is not fully covered. Measured at e0e92ca, same check set:
+- faces >= 24 px: 17 of 17, plates >= 40 px: 69 of 69 (both gates pass, unchanged at 95 %);
+- pixelated in all, 16:9 / 9:16: 5.6 % / 5.4 %.
+
+**Not blind evidence**: the fixes were made for three of these 17 faces; expect less on new footage.
+Known limits: a face never found is not flagged; a head that sticks out of its estimated area is not
+flagged; found faces seen in fewer than `proof.min_seen` frames are counted, not shown.
 
 Compensating controls: the lead's proof sheet before any render is accepted
 (`python -m vienna_daily.render.proof`), and a Stage 6 penalty for shots with people close to the

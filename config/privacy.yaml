@@ -75,8 +75,8 @@ blur:
 
 check:                        # the labelled check set in data/work/privacy_check (never in git)
                               # recall must reach these on the plan frames AND on all frames
-  min_recall_face: 0.95       # faces from need.face_min_px (lead 2026-12-15). NOT reached with
-                              # 24 px: 14 of 17 = 82.4 % (2026-12-17, docs/MODELS.md)
+  min_recall_face: 0.95       # faces from need.face_min_px (lead 2026-12-15). Measured 17 of 17
+                              # on 2026-12-17, not blind: docs/MODELS.md
   min_recall_plate: 0.95      # plates from need.plate_min_px
   min_cover: 0.95             # hidden = fully covered: at least this share of the box (>= 0.95)
 
