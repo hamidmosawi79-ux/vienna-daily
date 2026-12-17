@@ -185,6 +185,26 @@ def test_short_near_misses_are_counted_and_the_shown_ones_numbered(tmp_path: Pat
                for line in proof.summary_lines([result]))  # fmt: skip
 
 
+def test_a_found_face_seen_briefly_is_counted_with_its_time(tmp_path: Path) -> None:
+    """Shown only from proof.min_seen frames on (lead 2026-12-14), but never silently dropped."""
+    long = a_plan(tmp_path).shots[0]
+    shot = long.model_copy(update={"end": long.start + 0.6})  # 9 detected frames
+    small = Box("face", 3000, 100, 30, 40, S.accept.face_alone)  # 20 px: found, not pixelated
+    few = S.proof.min_seen - 1
+    brief = proof.prove_shot(shot, [WIDE], frames_of(), FirstFrames([small], few), S, SIZE)  # type: ignore[arg-type]
+    assert (brief.people, brief.hidden, brief.hidden_found) == ([], 1, [shot.start])
+    assert any(line.startswith("1 of these are faces") for line in proof.summary_lines([brief]))
+    steady = proof.prove_shot(shot, [WIDE], frames_of(), FirstFrames([small], few + 1), S, SIZE)  # type: ignore[arg-type]
+    assert (len(steady.people), steady.hidden_found) == (1, [])
+    doubtful = Box("near_face", 3000, 100, 100, 100, NEAR_FACE)
+    weak = proof.prove_shot(shot, [WIDE], frames_of(), FirstFrames([doubtful], few), S, SIZE)  # type: ignore[arg-type]
+    assert (weak.hidden, weak.hidden_found) == (1, [])
+    path = tmp_path / "shot.npz"
+    proof.save_shot(path, "key", brief)
+    kept = proof.load_shot(path, "key", shot)
+    assert kept is not None and kept.hidden_found == brief.hidden_found
+
+
 def test_grouping_changes_only_the_flags_never_the_masks(tmp_path: Path) -> None:
     long = a_plan(tmp_path).shots[0]
     shot = long.model_copy(update={"end": long.start + 0.3})

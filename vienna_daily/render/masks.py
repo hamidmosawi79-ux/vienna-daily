@@ -120,6 +120,12 @@ def on_vehicle(plate: Box, vehicles: Sequence[Box], s: PrivacySettings) -> bool:
     )
 
 
+def large_person(b: Box, s: PrivacySettings, scale: float) -> bool:
+    """Identifiable in the output: by its height, or by the size of its head area."""
+    by_height = b.h * scale >= s.need.person_min_px
+    return by_height or head_area(b, s)[3] * scale >= s.need.face_min_px
+
+
 def judge_boxes(boxes: Sequence[Box], s: PrivacySettings, windows: Sequence[Window]) -> list[Box]:
     """What counts of one frame's detections: "face", "person", "plate" and "vehicle" are
     identifiable at output size and shape the pixelated areas; "near_face", "near_person" and
@@ -142,9 +148,7 @@ def judge_boxes(boxes: Sequence[Box], s: PrivacySettings, windows: Sequence[Wind
             kind, near, large = "face", "near_face", b.h * scale >= need.face_min_px
             enough = a.face_on_person if on_person(b, people, s) else a.face_alone
         elif b.kind in ("person", "near_person"):
-            kind, near = "person", "near_person"
-            large = (b.h * scale >= need.person_min_px
-                     or head_area(b, s)[3] * scale >= need.face_min_px)  # fmt: skip
+            kind, near, large = "person", "near_person", large_person(b, s, scale)
             enough = a.person
         else:
             kind, near = "plate", "near_plate"
@@ -202,12 +206,15 @@ def refused(
     were refused by `accept` and are not covered: counted on the proof, neither pixelated nor
     flagged (mostly texture and signs, but a real face or plate can be among them)."""
     kept = {(b.x, b.y, b.w, b.h, b.score) for b in judge_boxes(boxes, s, windows)}
-    least = {"face": s.need.face_min_px, "person": s.need.person_min_px,
-             "plate": s.need.plate_min_px}  # fmt: skip
     count = 0
     for b in boxes:
-        size = (b.w if b.kind == "plate" else b.h) * output_scale(b, windows)
-        if b.kind in least and size >= least[b.kind] and (b.x, b.y, b.w, b.h, b.score) not in kept:
+        scale = output_scale(b, windows)
+        large = (
+            (b.kind == "face" and b.h * scale >= s.need.face_min_px)
+            or (b.kind == "person" and large_person(b, s, scale))
+            or (b.kind == "plate" and b.w * scale >= s.need.plate_min_px)
+        )
+        if large and (b.x, b.y, b.w, b.h, b.score) not in kept:
             target = head_area(b, s) if b.kind == "person" else (b.x, b.y, b.w, b.h)
             enough = s.check.min_cover if b.kind == "plate" else s.proof.min_head_cover
             count += cover(target, areas) < enough
@@ -222,9 +229,7 @@ def near_target(b: Box, s: PrivacySettings) -> tuple[float, float, float, float]
 def near_px(b: Box, s: PrivacySettings, scale: float) -> float:
     """The size a near miss is judged by, in output px: a face's or head's height, a plate's
     width."""
-    if b.kind == "near_person":
-        return b.h * s.fallback.head_share * scale
-    return (b.w if b.kind == "near_plate" else b.h) * scale
+    return (b.w if b.kind == "near_plate" else near_target(b, s)[3]) * scale
 
 
 def found_small(

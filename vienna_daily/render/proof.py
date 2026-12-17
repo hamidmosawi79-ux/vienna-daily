@@ -60,7 +60,14 @@ from vienna_daily.core import ConfigError, build_paths, load_config
 from vienna_daily.ingest.settings import load_ingest_settings
 from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
 from vienna_daily.render.inputs import RenderInputError, approved_plan, check_sources
-from vienna_daily.render.masks import Rect, near_misses, near_px, output_areas, refused
+from vienna_daily.render.masks import (
+    Rect,
+    found_small,
+    near_misses,
+    near_px,
+    output_areas,
+    refused,
+)
 from vienna_daily.render.privacy_masks import FOLDER as MASKS
 from vienna_daily.render.privacy_masks import (
     PROOF_FOLDER,
@@ -121,6 +128,7 @@ class Track:
     at: float  # source seconds of that frame
     tile: np.ndarray[Any, Any] | None = None
     seen_at: list[float] = field(default_factory=list)  # source seconds of every sighting
+    sure: bool = False  # FOUND at least once (masks.found_small), not only doubtful
     caption: str = ""  # the tile's caption, NUMBER where its number goes
 
 
@@ -231,6 +239,8 @@ class ShotProof:
     flagged_frames: list[float] = field(default_factory=list)  # source seconds
     people: list[Track] = field(default_factory=list)  # one per flagged person
     hidden: int = 0  # near misses seen in fewer than proof.min_seen detected frames
+    hidden_found: list[float] = field(default_factory=list)  # ... of them the faces and heads
+    # FOUND yet not fully covered: the source second where each is largest
     refused: int = 0  # boxes found and large enough, but refused (masks.refused): counted only
     seconds: float = 0.0  # the time its detection took
     boxes: list[list[Box]] = field(default_factory=list)  # per detected frame (the masks)
@@ -306,12 +316,14 @@ def prove_shot(
         proof.detected += 1
         proof.refused += refused(found, areas, s, windows)
         at = shot.start + t
+        sure = {(b.x, b.y, b.w, b.h) for b in found_small(found, s, windows)}
         groups = group(people, s)
         merged = [union(g, s, scale) for g in groups]
         for members, one, track in zip(
             groups, merged, follow(tracks, merged, proof.detected, s), strict=True
         ):
             track.seen_at.append(round(at, 3))
+            track.sure = track.sure or any((b.x, b.y, b.w, b.h) in sure for b in members)
             face = max(near_px(b, s, scale) for b in members)  # not the union's size
             if face > track.head_px:  # this near miss's best frame so far: its tile
                 size_of = {"near_plate": "plate", "near_person": "head"}.get(one.kind, "face")
@@ -337,6 +349,8 @@ def prove_shot(
     # the others are counted, never dropped silently (summary page, proof.json)
     proof.people = [t for t in tracks if len(t.seen_at) >= s.proof.min_seen]
     proof.hidden = len(tracks) - len(proof.people)
+    proof.hidden_found = [round(t.at, 3) for t in tracks
+                          if t.sure and len(t.seen_at) < s.proof.min_seen]  # fmt: skip
     proof.flagged_frames = sorted({at for t in proof.people for at in t.seen_at})
     for n, track in enumerate(proof.people, 1):  # numbered as shown: 1, 2, 3 ...
         if track.tile is not None:
@@ -459,7 +473,7 @@ def save_shot(path: Path, key: str, p: ShotProof) -> None:
     file is complete and on the disk before it gets its name."""
     data = {
         "key": key, "detected": p.detected, "flagged_frames": p.flagged_frames,
-        "hidden": p.hidden, "refused": p.refused,
+        "hidden": p.hidden, "hidden_found": p.hidden_found, "refused": p.refused,
         "seconds": p.seconds, "areas": p.areas, "tiles": len(p.tiles),
         "boxes": [[_box_row(b) for b in frame] for frame in p.boxes],
         "people": [{"last": _box_row(t.last), "seen": t.seen, "head_px": t.head_px, "at": t.at,
@@ -491,7 +505,8 @@ def load_shot(path: Path, key: str, shot: Shot) -> ShotProof | None:
                 people=[Track(Box(*t["last"]), t["seen"], t["head_px"], t["at"],
                               seen_at=t["seen_at"], caption=t["caption"])
                         for t in data["people"]],
-                hidden=data["hidden"], refused=data["refused"],
+                hidden=data["hidden"], hidden_found=data["hidden_found"],
+                refused=data["refused"],
                 seconds=data["seconds"],
                 boxes=[[Box(*b) for b in frame] for frame in data["boxes"]],
                 areas=[[(a[0], a[1], a[2], a[3]) for a in frame] for frame in data["areas"]],
@@ -526,13 +541,16 @@ def summary_lines(shots: Sequence[ShotProof]) -> list[str]:
     lines.append(f"{clear} of {len(shots)} shots: no near miss")
     lines.append(f"{sum(p.hidden for p in shots)} short near miss(es) NOT shown "
                  "(seen in < proof.min_seen frames; per shot in proof.json)")  # fmt: skip
+    lines.append(f"{sum(len(p.hidden_found) for p in shots)} of these are faces or heads FOUND but "
+                 "not fully covered (times in proof.json)")  # fmt: skip
     lines.append("Near miss: a face, person or plate large enough to be identifiable, found just")
     lines.append("below the score it needs, or a smaller face or head that was found but is not")
     lines.append("fully covered: check it.")
     lines.append(f"NOT flagged: {sum(p.refused for p in shots)} boxes over all frames, found and "
                  "large enough but refused")  # fmt: skip
     lines.append("(score, shape, or a plate on no vehicle; per shot in proof.json), what is")
-    lines.append("smaller, and what was not found at all. Look at the sample frames too.")
+    lines.append("smaller, and what was not found at all. Where a head is, is estimated from the")
+    lines.append("person: one that sticks out of its blur is not flagged. Look at the frames too.")
     return lines
 
 
@@ -629,7 +647,8 @@ def prove(
         "near_misses_not_shown": sum(p.hidden for p in shots),  # seen < proof.min_seen frames
         "shots": [{"shot": p.shot, "clip": p.clip, "start": p.start, "end": p.end,
                    "detected": p.detected, "flagged_frames": p.flagged_frames,
-                   "near_misses_not_shown": p.hidden, "refused_boxes": p.refused,
+                   "near_misses_not_shown": p.hidden, "found_not_shown": p.hidden_found,
+                   "refused_boxes": p.refused,
                    "near_misses": [{"at": round(k.at, 3), "face_px": round(k.head_px, 1),
                                     "kind": k.last.kind, "last_score": round(k.last.score, 3)}
                                       for k in p.people]} for p in shots],

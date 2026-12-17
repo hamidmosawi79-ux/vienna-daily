@@ -26,6 +26,7 @@ from vienna_daily.render.masks import (
     hold,
     judge_boxes,
     near_misses,
+    near_px,
     output_areas,
     pixelate,
     plate_zone,
@@ -459,6 +460,8 @@ def test_every_face_or_head_found_is_flagged_unless_fully_covered() -> None:
     assert flags(face, areas=((100, 100, 120, 114),)) == []
     person = Box("person", 400, 400, 20, least / S.fallback.head_share + 1, 0.9)
     assert frame_areas([person], S, SIZE) == [] and flags(person) == ["near_person"]
+    bust = Box("near_person", 1340, 1247, 68, 72, 0.9)  # captioned by its head, not 22 %
+    assert near_px(bust, S, 0.64) == pytest.approx(0.6 * 68 * 0.64)
     on = Box("face", 402, 402, 12, least, S.accept.face_on_person)  # on a person found
     assert "near_face" in flags(person, on)
 
@@ -473,6 +476,9 @@ def test_refused_boxes_are_counted() -> None:
     assert judge_boxes(boxes, S, ()) == [] and refused(boxes, [], S) == 3
     assert refused(boxes, [(90, 90, 200, 200)], S) == 2  # covered anyway
     assert refused([sign], [(2000, 500, 2060, 525)], S) == 1  # 60 % of a plate is not enough
+    # large by the head, below person_min_px, too weak to count (review of PR #72)
+    doubtful = [Box("person", 1340, 1247, 68, 72, 0.4), Box("person", 2628, 1348, 76, 216, 0.4)]
+    assert refused(doubtful, [], S, [WIDE]) == 2
     assert refused([Box("face", 0, 0, 90, 90, 0.9), VEHICLE], [], S) == 0  # counted
 
 
