@@ -596,3 +596,9 @@ their own git worktree and log the commit SHA.
   refused boxes are counted on the summary; a migrated v4 file gets the 95 % face gate; tests
   for the mask key and the zone. Open, the lead's call (they change the sizes): people cut by
   the frame edge below 240 px, and masks that flicker when a person moves around the minimum.
+- 2026-12-17: the lead chose lower sizes in PR #72: faces >= 24 px, heads of people >= 145 px
+  (plates and vehicles unchanged). Measured at 82beba8 (log
+  `D:\ViennaDaily-wt\measure-82beba8.log`): faces 14/17 = 82.4 %, so the 95 % face gate FAILS
+  (with 40 px only 4 faces counted, 4/4); plates 69/69; pixelated 5.5 % / 5.4 % of the output.
+  Open, the lead's call: accept this face level or keep working on it. STOP: no merge and no
+  full proof before the lead approves the new 3-shot sample.

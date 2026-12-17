@@ -48,7 +48,8 @@ longer pixelated. Faces: 42 of 45 = 93.3 % (f030, a 12 px face, was hidden only 
 plates: 76 of 76. The rules were chosen on this check set, so these two numbers are not
 blind. The lead lowered the floor to 0.93.
 
-Identifiable at output size (lead 2026-12-15, privacy.yaml v5): only faces at least 40 px tall and
+Identifiable at output size (lead 2026-12-15, privacy.yaml v5; first with 40 px faces and 240 px
+people, which the rest of this paragraph and the table measure): only faces at least 40 px tall and
 plates at least 40 px wide in the output count and are pixelated (`need`); a face with no person
 around it needs a score of 0.75, a plate must lie on a vehicle and have a plate's shape
 (`accept`). Same check set, every 2nd frame, not blind (the values were chosen on it):
@@ -63,10 +64,17 @@ around it needs a score of 0.75, a plate must lie on a vehicle and have a plate'
 An area that holds the centre of any label counts as correct, also a whole plate zone around one
 small plate, so the share "on no labelled face or plate" is a lower bound of the false area.
 
-What this gives up: **only 4 labelled faces are 40 px or taller, so 95 % is hardly tested**, and
-smaller faces are now visible on purpose. Of the 17 labelled faces of 24 px or more, 8 are hidden
-(v4: all 17); with `face_min_px` 24 and `person_min_px` 145 it would be 14, for 0.08 points more pixelated area
-(faces cost almost no area: the vehicles' plate zones are nearly all of it).
+What 40 px gave up: only 4 labelled faces are that tall, so 95 % was hardly tested, and of the 17
+labelled faces of 24 px or more only 8 were hidden (v4: all 17).
+
+Lower sizes (lead 2026-12-17): `face_min_px` 24, `person_min_px` 145. Measured at 82beba8, same
+check set, not blind:
+- faces >= 24 px: **14 of 17 = 82.4 %, below the 95 % face gate, which therefore FAILS** (plan
+  frames and all frames). Missed (source px): f025 60 x 60 (90 % covered) and 38 x 40 (0 %), f042
+  35 x 40 (3 %); the proof flags none of the three;
+- plates >= 40 px: 69 of 69; pixelated in all, 16:9 / 9:16: 5.5 % / 5.4 %.
+
+The gate is unchanged: whether to accept this level is the lead's decision.
 
 Compensating controls: the lead's proof sheet before any render is accepted
 (`python -m vienna_daily.render.proof`), and a Stage 6 penalty for shots with people close to the
