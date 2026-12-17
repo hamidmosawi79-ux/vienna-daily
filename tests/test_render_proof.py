@@ -70,14 +70,16 @@ NEAR_PLATE = S.accept.plate - 0.01
 
 def test_near_misses_are_flagged_when_uncovered_and_large_enough() -> None:
     tall = Box("near_person", 100, 100, 200, 600, NEAR_PERSON)  # 300 px tall in the output
-    small = Box("near_person", 500, 100, 70, 280, NEAR_PERSON)  # 140 px: not identifiable
+    small = Box("near_person", 500, 100, 50, 200, NEAR_PERSON)  # a 22 px head: too small
     face = Box("near_face", 900, 100, 100, 100, NEAR_FACE)
     sure = Box("person", 1500, 100, 200, 600, 0.9)  # found: pixelated, not a flag
+    hidden = output_areas([sure], S, SIZE, [WIDE])
 
     def flags(boxes: list[Box], areas: list[Any], box: Any = REGION) -> list[Box]:
         return proof.flagged(boxes, areas, S, box, [WIDE])
 
-    assert flags([tall, small, face, sure], []) == [tall, face]
+    assert flags([tall, small, face, sure], hidden) == [tall, face]
+    assert [b.kind for b in flags([sure], [])] == ["near_person"]  # found, yet visible
     head = (100, 100, 300, 100 + int(600 * S.fallback.head_share) + 1)
     assert flags([tall], [head]) == []
     assert flags([face], [(880, 80, 1010, 210)]) == []
@@ -615,10 +617,11 @@ def test_tracks_match_the_best_overlap_first() -> None:
     assert got == [tracks[1], tracks[0]] and len(tracks) == 2
 
 
-def test_after_the_fallbacks_no_person_is_left_flagged() -> None:
+def test_after_the_fallbacks_only_a_small_head_is_left_flagged() -> None:
     people = [Box("person", 100 + 300 * i, 100, 40 + 20 * i, 200 + 150 * i, 0.9) for i in range(6)]
     areas = output_areas(people, S, SIZE, [WIDE])
-    assert proof.flagged(people, areas, S, REGION, [WIDE]) == []
+    small = Box("near_person", 100, 100, 40, 200, 0.9)  # a 22 px head: found, left visible
+    assert proof.flagged(people, areas, S, REGION, [WIDE]) == [small]
 
 
 def item_sha(path: Path) -> str:

@@ -4,16 +4,18 @@ Only what is identifiable at OUTPUT size is pixelated (lead 2026-12-15, `judge_b
 
 - a face at least `need.face_min_px` tall, found on a person, or sure enough to count alone
   (YuNet sees "faces" in windows and walls);
-- the head area (top `fallback.head_share`) of every sure person at least `need.person_min_px`
-  tall: a face seen from the side or behind is not found by YuNet;
+- the head area (`head_area`) of every sure person at least `need.person_min_px` tall, or whose
+  head area is at least `need.face_min_px` tall (only the upper body in view): a face seen from
+  the side or behind is not found by YuNet;
 - a plate at least `need.plate_min_px` wide, of a plate's shape, that lies on a vehicle (signs
   and the sky are not);
 - the plate zone of every vehicle at least `need.vehicle_min_px` wide, unless a sure plate was
   found inside it that no other vehicle holds (LPD-YuNet misses many Austrian plates).
 
 Everything else is left alone. Candidates of a sufficient size that fall just short of their
-score (`accept.flag_band`) are flagged on the proof (`near_misses`), never pixelated. Every area
-grows by a small margin and is held for a few frames before and after (movement between
+score (`accept.flag_band`) are flagged on the proof (`near_misses`), never pixelated. So is every
+face or head found that is smaller but at least `proof.flag_min_px`, unless fully covered. Every
+area grows by a small margin and is held for a few frames before and after (movement between
 detections).
 
 The pixelation is irreversible: each area becomes at most `blocks_across` blocks across its
@@ -140,7 +142,9 @@ def judge_boxes(boxes: Sequence[Box], s: PrivacySettings, windows: Sequence[Wind
             kind, near, large = "face", "near_face", b.h * scale >= need.face_min_px
             enough = a.face_on_person if on_person(b, people, s) else a.face_alone
         elif b.kind in ("person", "near_person"):
-            kind, near, large = "person", "near_person", b.h * scale >= need.person_min_px
+            kind, near = "person", "near_person"
+            large = (b.h * scale >= need.person_min_px
+                     or head_area(b, s)[3] * scale >= need.face_min_px)  # fmt: skip
             enough = a.person
         else:
             kind, near = "plate", "near_plate"
@@ -223,21 +227,49 @@ def near_px(b: Box, s: PrivacySettings, scale: float) -> float:
     return (b.w if b.kind == "near_plate" else b.h) * scale
 
 
+def found_small(
+    boxes: Sequence[Box], s: PrivacySettings, windows: Sequence[Window] = ()
+) -> list[Box]:
+    """Every face and person found with the score it needs whose face or head is at least
+    `proof.flag_min_px` tall in the output, whatever `need` says, as near misses: the labelled
+    faces f025 and f042 were found, then dropped as too small, and nobody was told."""
+    people = [b for b in boxes if b.kind == "person" and b.score >= s.accept.person]
+    result = []
+    for b in boxes:
+        kind: Kind
+        if b.kind == "face":
+            kind = "near_face"
+            enough = s.accept.face_on_person if on_person(b, people, s) else s.accept.face_alone
+        elif b.kind == "person":
+            kind, enough = "near_person", s.accept.person
+        else:
+            continue
+        near = Box(kind, b.x, b.y, b.w, b.h, b.score)
+        if (
+            b.score >= enough
+            and near_target(near, s)[3] * output_scale(b, windows) >= s.proof.flag_min_px
+        ):
+            result.append(near)
+    return result
+
+
 def near_misses(
     boxes: Sequence[Box], areas: Sequence[Rect], s: PrivacySettings,
     box: tuple[int, int, int, int], windows: Sequence[Window] = (),
 ) -> list[Box]:  # fmt: skip
-    """What the proof flags for the lead, never pixelated itself: the near misses of
-    `judge_boxes` that, inside the output region `box`, are covered less than
-    `proof.min_head_cover` (faces, heads) or `check.min_cover` (plates: half a plate is still
-    readable)."""
+    """What the proof flags for the lead, never pixelated itself, inside the output region `box`:
+    - the near misses of `judge_boxes` covered less than `proof.min_head_cover` (faces, heads:
+      doubtful ones) or `check.min_cover` (plates: half a plate is still readable);
+    - every face or head of `found_small` covered less than `check.min_cover` (a sure find must
+      be fully covered)."""
+    doubtful = [b for b in judge_boxes(boxes, s, windows) if b.kind.startswith("near_")]
+    sure = found_small(boxes, s, windows)
     found = []
-    for b in judge_boxes(boxes, s, windows):
-        if not b.kind.startswith("near_"):
-            continue
+    for i, b in enumerate([*doubtful, *sure]):
         x, y, w, h = near_target(b, s)
         x0, y0, x1, y1 = max(x, box[0]), max(y, box[1]), min(x + w, box[2]), min(y + h, box[3])
-        enough = s.check.min_cover if b.kind == "near_plate" else s.proof.min_head_cover
+        full = i >= len(doubtful) or b.kind == "near_plate"
+        enough = s.check.min_cover if full else s.proof.min_head_cover
         if x1 > x0 and y1 > y0 and cover((x0, y0, x1 - x0, y1 - y0), areas) < enough:
             found.append(b)
     return found

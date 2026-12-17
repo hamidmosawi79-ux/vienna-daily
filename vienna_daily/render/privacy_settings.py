@@ -116,6 +116,8 @@ class Check(_Strict):
 
 class Proof(_Strict):
     min_head_cover: float = Field(gt=0, le=1)  # a near miss is flagged below this cover
+    # a face or head FOUND (sure) and this tall in the output is flagged unless fully covered
+    flag_min_px: float = Field(default=14.0, gt=0)
     track_iou: float = Field(gt=0, lt=1)  # the same person in the next detected frame ...
     track_gap: int = Field(ge=1, le=30)  # ... at most this many detected frames later
     # the same person also when its centre is within this many box widths (small boxes

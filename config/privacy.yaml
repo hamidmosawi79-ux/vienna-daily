@@ -26,7 +26,10 @@ need:                         # WHAT IS IDENTIFIABLE, in OUTPUT pixels of the vi
                               # (16:9 or 9:16, the larger): smaller is never pixelated (lead
                               # 2026-12-15)
   face_min_px: 24             # face height (lead 2026-12-17; was 40)
-  person_min_px: 145          # person height: its head gets the head fallback (a 24 px face)
+  person_min_px: 145          # person height: its head gets the head fallback (a 24 px face);
+                              # also when its head area alone is face_min_px tall: a standing
+                              # person from about 109 px, or one of whom only the upper body
+                              # is found (so this limit decides nothing while it is above 109)
   plate_min_px: 40            # plate width
   vehicle_min_px: 100         # vehicle width: its plate zone is the fallback for a missed plate
                               # (check set: a vehicle is at least 2.4x as wide as its plate)
@@ -61,7 +64,8 @@ fallback:
 blur:
   dilate: 0.4                 # each face grows by this share of its size per side (YuNet's box
                               # is smaller than the head) ...
-  head_dilate: 0.1            # ... a person's head area by this ...
+  head_dilate: 0.25           # ... a person's head area by this (0.1 left the top of a head,
+                              # f025, visible: the person box starts too low) ...
   min_pad_px: 6               # ... and both by at least this many pixels
   plate_dilate: 0.2           # the same for a found plate
   plate_min_pad_px: 6
@@ -79,6 +83,8 @@ check:                        # the labelled check set in data/work/privacy_chec
 proof:                        # the lead's proof sheet (render/proof.py) before a render counts
   min_head_cover: 0.5         # a near miss (a face, or a person's head area) is flagged when
                               # less of it is pixelated
+  flag_min_px: 14             # a face or head FOUND and at least this tall in the output is
+                              # flagged unless fully covered (check.min_cover; lead 2026-12-17)
   track_iou: 0.3              # one tile per near miss per shot: a box overlapping this much,
   track_reach: 1.0            # or whose centre is within this many box widths, is the same
   track_gap: 15               # one up to this many detected frames later (about 1 s)

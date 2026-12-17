@@ -192,7 +192,7 @@ def test_privacy_version_4_gets_the_output_size_policy() -> None:
         "same_vehicle_iou": 0.6,
     }
     assert new["check"] == {"min_recall_face": 0.95, "min_cover": 0.95}
-    assert new["blur"] == {"head_dilate": 0.1, "dilate": 0.3}
+    assert new["blur"] == {"head_dilate": 0.25, "dilate": 0.3}
     strict = upgrade("privacy", {**old, "check": {"min_recall_face": 0.97}}, ValueError)
     assert strict["check"]["min_recall_face"] == 0.97  # never lowered
     shipped = yaml.safe_load((PROJECT_ROOT / "config" / "privacy.yaml").read_text("utf-8"))

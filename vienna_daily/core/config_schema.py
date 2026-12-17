@@ -281,7 +281,7 @@ def _privacy_4_to_5(data: dict[str, Any]) -> dict[str, Any]:
         "fallback": {"bust_head": 0.6, "same_vehicle_iou": 0.6,
                      **{k: v for k, v in fallback.items() if k not in gone},
                      "plate_zone": [0.0, 0.33, 1.0, 0.9]},
-        "blur": {"head_dilate": 0.1, **{k: v for k, v in blur.items() if k != "zone_dilate"}},
+        "blur": {"head_dilate": 0.25, **{k: v for k, v in blur.items() if k != "zone_dilate"}},
     }  # fmt: skip
 
 

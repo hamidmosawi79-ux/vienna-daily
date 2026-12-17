@@ -303,8 +303,12 @@ def test_faces_and_plates_are_grown_and_clipped() -> None:
 def test_only_what_is_identifiable_at_output_size_is_pixelated() -> None:
     for size, count in ((FACE, 1), (FACE - 1, 0)):
         assert len(frame_areas([Box("face", 0, 0, 30, size, 0.9)], S, SIZE)) == count
-    for size, count in ((PERSON, 1), (PERSON - 1, 0)):
-        assert len(frame_areas([Box("person", 0, 0, 90, size, 0.9)], S, SIZE)) == count
+    assert PERSON * S.fallback.head_share > FACE  # so a standing person counts by its head
+    for size, count in (
+        (FACE / S.fallback.head_share + 1, 1),
+        (FACE / S.fallback.head_share - 1, 0),
+    ):
+        assert len(frame_areas([Box("person", 0, 0, 30, size, 0.9)], S, SIZE)) == count
     for size, count in ((CAR, 1), (CAR - 1, 0)):
         assert len(frame_areas([Box("vehicle", 0, 0, size, 80, 0.9)], S, SIZE)) == count
     far = Box("vehicle", 1000, 1000, CAR - 1, 80, 0.9)  # too far away for its zone
@@ -360,10 +364,13 @@ def test_near_misses_are_large_enough_and_just_below_their_score() -> None:
     for score, flagged in ((a.face_alone - BAND, True), (a.face_alone - BAND - 0.01, False)):
         assert flags(Box("face", 0, 0, 90, 90, score)) == ["near_face"] * flagged
         assert flags(Box("face", 0, 0, 30, FACE - 1, score)) == []  # too small: noise
-    on = [Box("near_face", 500, 500, 90, 90, a.face_on_person - d) for d in (BAND, BAND + 0.01)]
-    assert flags(person, on[0]) == ["near_face"] and flags(person, on[1]) == []
+    on = [Box("near_face", 500, 800, 90, 90, a.face_on_person - d) for d in (BAND, BAND + 0.01)]
+    head = tuple(frame_areas([person], S, SIZE))  # covers the person's head, not these boxes
+    assert flags(person, on[0], areas=head) == ["near_face"]
+    assert flags(person, on[1], areas=head) == []
     assert flags(Box("person", 0, 0, 90, PERSON, a.person - BAND)) == ["near_person"]
-    assert flags(Box("person", 0, 0, 90, PERSON, a.person)) == []  # found: pixelated
+    sure = Box("person", 0, 0, 90, PERSON, a.person)
+    assert flags(sure, areas=tuple(frame_areas([sure], S, SIZE))) == []  # found: pixelated
     plate = Box("plate", 1150, 1150, 88, 22, a.plate - BAND)
     assert flags(VEHICLE, plate) == ["near_plate"] and flags(plate) == []  # a sign: no flag
     assert frame_areas([on[0], plate], S, SIZE) == []  # never pixelated themselves
@@ -417,6 +424,43 @@ def test_the_head_of_a_bust_is_covered() -> None:
     assert cover(head, frame_areas([bust], S, SIZE)) == 1.0
     standing = Box("person", 500, 1000, 100, 400, 0.9)  # narrow: the top 22 % as before
     assert head_area(standing, S)[3] == pytest.approx(400 * S.fallback.head_share)
+
+
+WIDE = Window("16:9", 422, 0, 2994, 1684, 1080 / 1684)  # the windows of s013 and s021
+
+
+def test_a_person_counts_by_the_size_of_its_head() -> None:
+    """The check set's f025 and f042 (2026-12-17): found, then dropped as too small."""
+    walking = Box("person", 2628, 1348, 76, 216, 0.89)  # 139 px tall in the output
+    upper = Box("person", 1340, 1247, 68, 72, 0.73)  # 46 px: only the upper body in view
+    for person, face in ((walking, (2645, 1352, 38, 40)), (upper, (1345, 1245, 35, 40))):
+        assert person.h * WIDE.scale < PERSON
+        assert cover(face, output_areas([person], S, SIZE, [WIDE])) == 1.0
+    tiny = Box("person", 2628, 1348, 50, 160, 0.89)  # a 23 px head: not identifiable
+    assert output_areas([tiny], S, SIZE, [WIDE]) == []
+
+
+def test_the_head_margin_covers_a_head_above_its_person_box() -> None:
+    found = [Box("person", 2115, 1322, 128, 349, 0.87)]  # f025: the head starts 14 px higher
+    assert cover((2190, 1308, 53, 60), output_areas(found, S, SIZE, [WIDE])) == 1.0
+
+
+def test_every_face_or_head_found_is_flagged_unless_fully_covered() -> None:
+    def flags(*boxes: Box, areas: tuple[Any, ...] = ()) -> list[str]:
+        return [b.kind for b in near_misses(boxes, areas, S, FRAME)]
+
+    least = S.proof.flag_min_px
+    sure = S.accept.face_alone
+    face = Box("face", 100, 100, 20, least, sure)  # below need: never pixelated
+    assert frame_areas([face], S, SIZE) == [] and flags(face) == ["near_face"]
+    assert flags(Box("face", 100, 100, 20, least - 1, sure)) == []
+    assert flags(Box("face", 100, 100, 20, least, sure - 0.01)) == []  # small and weak: noise
+    assert flags(face, areas=((100, 100, 120, 113),)) == ["near_face"]  # 93 % covered
+    assert flags(face, areas=((100, 100, 120, 114),)) == []
+    person = Box("person", 400, 400, 20, least / S.fallback.head_share + 1, 0.9)
+    assert frame_areas([person], S, SIZE) == [] and flags(person) == ["near_person"]
+    on = Box("face", 402, 402, 12, least, S.accept.face_on_person)  # on a person found
+    assert "near_face" in flags(person, on)
 
 
 def test_refused_boxes_are_counted() -> None:

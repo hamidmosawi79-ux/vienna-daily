@@ -527,7 +527,8 @@ def summary_lines(shots: Sequence[ShotProof]) -> list[str]:
     lines.append(f"{sum(p.hidden for p in shots)} short near miss(es) NOT shown "
                  "(seen in < proof.min_seen frames; per shot in proof.json)")  # fmt: skip
     lines.append("Near miss: a face, person or plate large enough to be identifiable, found just")
-    lines.append("below the score it needs: not pixelated, check it.")
+    lines.append("below the score it needs, or a smaller face or head that was found but is not")
+    lines.append("fully covered: check it.")
     lines.append(f"NOT flagged: {sum(p.refused for p in shots)} boxes over all frames, found and "
                  "large enough but refused")  # fmt: skip
     lines.append("(score, shape, or a plate on no vehicle; per shot in proof.json), what is")
