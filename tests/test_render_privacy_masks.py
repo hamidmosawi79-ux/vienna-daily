@@ -57,7 +57,7 @@ def test_masks_are_saved_and_checked(tmp_path: Path) -> None:
     assert masks.areas == [[(0, 0, 5, 6)], []] and masks.boxes[1] == []
     window = Window("16:9", 0, 0, 3840, 2160, 0.5)
     assert masks.found(S, [window]) == {"face": 1}
-    assert masks.found(S, [Window("16:9", 0, 0, 3840, 2160, 0.4)]) == {}  # 36 px: too small
+    assert masks.found(S, [Window("16:9", 0, 0, 3840, 2160, 0.25)]) == {}  # 22 px: too small
     assert store.load(shot, 2, 3).shot == shot.id  # 3 frames: detected 0 and 2
     with pytest.raises(MaskError, match="hold 2 detected frames, the shot needs 3"):
         store.load(shot, 2, 6)  # even one fewer is refused: never areas the lead did not see

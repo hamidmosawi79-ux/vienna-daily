@@ -183,7 +183,7 @@ def test_privacy_version_4_gets_the_output_size_policy() -> None:
         "check": {"min_recall_face": 0.93, "min_cover": 0.95},
     }  # fmt: skip
     new = upgrade("privacy", old, ValueError)
-    assert new["need"]["face_min_px"] == 40 and new["accept"]["face_alone"] == 0.75
+    assert new["need"]["face_min_px"] == 24 and new["accept"]["face_alone"] == 0.75
     assert "plausible" not in new
     assert new["fallback"] == {
         "head_share": 0.22,

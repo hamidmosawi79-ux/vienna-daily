@@ -70,7 +70,7 @@ NEAR_PLATE = S.accept.plate - 0.01
 
 def test_near_misses_are_flagged_when_uncovered_and_large_enough() -> None:
     tall = Box("near_person", 100, 100, 200, 600, NEAR_PERSON)  # 300 px tall in the output
-    small = Box("near_person", 500, 100, 100, 400, NEAR_PERSON)  # 200 px: not identifiable
+    small = Box("near_person", 500, 100, 70, 280, NEAR_PERSON)  # 140 px: not identifiable
     face = Box("near_face", 900, 100, 100, 100, NEAR_FACE)
     sure = Box("person", 1500, 100, 200, 600, 0.9)  # found: pixelated, not a flag
 

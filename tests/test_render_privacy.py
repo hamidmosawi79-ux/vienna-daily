@@ -58,7 +58,8 @@ def settings(**changes: Any) -> dict[str, Any]:
 def test_the_shipped_settings_load() -> None:
     assert S.detection.every_nth_frame == 2 and S.check.min_recall_plate == 0.95
     assert S.check.min_recall_face == 0.95  # of the faces from need.face_min_px
-    assert (S.need.face_min_px, S.need.plate_min_px) == (40, 40)  # output px (lead 2026-12-15)
+    assert (S.need.face_min_px, S.need.person_min_px) == (24, 145)  # output px (lead 2026-12-17)
+    assert S.need.plate_min_px == 40
     assert S.fallback.plate_zone == (0.0, 0.33, 1.0, 0.9)
 
 
@@ -313,7 +314,7 @@ def test_only_what_is_identifiable_at_output_size_is_pixelated() -> None:
 
 def test_the_size_is_judged_in_the_largest_output_that_shows_the_box() -> None:
     wide, tall = Window("16:9", 0, 0, 3840, 2160, 0.5), Window("9:16", 1312, 0, 1216, 2160, 0.9)
-    inside, side = (Box("face", x, 500, 50, 50, 0.9) for x in (1500, 100))  # 45 px / 25 px
+    inside, side = (Box("face", x, 500, 46, 46, 0.9) for x in (1500, 100))  # 41 px / 23 px
     assert len(output_areas([inside, side], S, SIZE, [wide, tall])) == 1
     assert output_areas([inside, side], S, SIZE, [wide]) == []
     assert kinds(Box("face", 3000, 500, 90, 90, 0.9), windows=(tall,)) == []  # in no video

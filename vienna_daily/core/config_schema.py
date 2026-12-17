@@ -275,7 +275,7 @@ def _privacy_4_to_5(data: dict[str, Any]) -> dict[str, Any]:
     return {
         **{k: v for k, v in data.items() if k != "plausible"},
         **gate,
-        "need": {"face_min_px": 40, "person_min_px": 240, "plate_min_px": 40,
+        "need": {"face_min_px": 24, "person_min_px": 145, "plate_min_px": 40,
                  "vehicle_min_px": 100},
         "accept": data.get("accept", accept),
         "fallback": {"bust_head": 0.6, "same_vehicle_iou": 0.6,

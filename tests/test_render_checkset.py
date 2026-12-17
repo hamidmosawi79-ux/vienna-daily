@@ -79,8 +79,8 @@ def a_clip(tmp_path: Path, name: str = "a.MP4") -> tuple[Path, CheckFrame]:
 def test_labels_count_by_their_size_in_the_output_where_they_appear() -> None:
     wide = Window("16:9", 0, 0, 3840, 2160, 0.5)  # 4K into 1920x1080
     tall = Window("9:16", 1000, 0, 1216, 2160, 0.9)  # 1080x1920 from 1216 x 2160 (rounded)
-    face = Label(kind="face", box=(1100, 100, 30, 50))  # 25 px tall in 16:9, 45 px in 9:16
-    assert judge(face, [wide], [], S) == (False, 0.0)  # 25 px < 40 px: not identifiable
+    face = Label(kind="face", box=(1100, 100, 30, 46))  # 23 px tall in 16:9, 41 px in 9:16
+    assert judge(face, [wide], [], S) == (False, 0.0)  # 23 px < 24 px: not identifiable
     assert judge(face, [wide, tall], [], S) == (True, 0.0)  # the larger output counts
     assert judge(face, [wide, tall], [(1090, 90, 1140, 160)], S) == (True, 1.0)
     plate = Label(kind="plate", box=(3000, 100, 80, 16))  # 40 px wide in 16:9, outside 9:16

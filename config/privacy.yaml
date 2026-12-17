@@ -25,8 +25,8 @@ detection:
 need:                         # WHAT IS IDENTIFIABLE, in OUTPUT pixels of the video where it appears
                               # (16:9 or 9:16, the larger): smaller is never pixelated (lead
                               # 2026-12-15)
-  face_min_px: 40             # face height
-  person_min_px: 240          # person height: its head gets the head fallback (a 40 px face)
+  face_min_px: 24             # face height (lead 2026-12-17; was 40)
+  person_min_px: 145          # person height: its head gets the head fallback (a 24 px face)
   plate_min_px: 40            # plate width
   vehicle_min_px: 100         # vehicle width: its plate zone is the fallback for a missed plate
                               # (check set: a vehicle is at least 2.4x as wide as its plate)
