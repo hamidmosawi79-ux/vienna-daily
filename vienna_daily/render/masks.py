@@ -10,7 +10,10 @@ Only what is identifiable at OUTPUT size is pixelated (lead 2026-12-15, `judge_b
 - a plate at least `need.plate_min_px` wide, of a plate's shape, that lies on a vehicle (signs
   and the sky are not);
 - the plate zone of every vehicle at least `need.vehicle_min_px` wide, unless a sure plate was
-  found inside it that no other vehicle holds (LPD-YuNet misses many Austrian plates).
+  found inside it that no other vehicle holds (LPD-YuNet misses many Austrian plates), or
+  unless the vehicle is at least `fallback.vehicle_trust_px` wide and no plate at all was found
+  on it (lead 2026-12-18: a close car with no plate in view, mostly seen from the side; the
+  proof flags each one, `open_zones`).
 
 Everything else is left alone. Candidates of a sufficient size that fall just short of their
 score (`accept.flag_band`) are flagged on the proof (`near_misses`), never pixelated. So is every
@@ -36,6 +39,7 @@ from vienna_daily.render.privacy_settings import PrivacySettings
 from vienna_daily.render.windows import Window, region
 
 Rect = tuple[int, int, int, int]  # x0, y0, x1, y1 in source pixels, x1/y1 exclusive
+PLATE_LIKE = ("near_plate", "near_vehicle")  # flags about plates: judged by width, own tracks
 
 
 def _grow(
@@ -179,9 +183,37 @@ def frame_areas(
             grown.append(_grow(*head_area(b, s), (s.blur.head_dilate, s.blur.min_pad_px), size))
         elif b.kind == "vehicle":
             zone = plate_zone(b, s)
-            if not any(_replaces_zone(p, b, zone, s) for p in _own_plates(b, plates, vehicles, s)):
+            own = _own_plates(b, plates, vehicles, s)
+            if not any(_replaces_zone(p, b, zone, s) for p in own) and not no_plate_in_view(
+                b, boxes, s, windows
+            ):
                 grown.append(_grow(*zone, (0.0, 0.0), size))
     return [r for r in grown if r is not None]
+
+
+def no_plate_in_view(
+    vehicle: Box, boxes: Sequence[Box], s: PrivacySettings, windows: Sequence[Window] = ()
+) -> bool:
+    """A vehicle at least `fallback.vehicle_trust_px` wide in the output on which the plate
+    finder found nothing, at any score it reports: at that size a plate in view is about 120 px
+    wide and found, so its zone is not pixelated (plan -03: half of all zone area was such
+    cars, mostly seen from the side). Every one is flagged on the proof (`open_zones`)."""
+    if vehicle.w * output_scale(vehicle, windows) < s.fallback.vehicle_trust_px:
+        return False
+    body = (vehicle.x, vehicle.y, vehicle.w, vehicle.h)
+    return not any(b.kind in ("plate", "near_plate") and _inside(b, body) for b in boxes)
+
+
+def open_zones(
+    boxes: Sequence[Box], s: PrivacySettings, windows: Sequence[Window] = ()
+) -> list[Box]:
+    """The plate zones left open by `no_plate_in_view`, as "near_vehicle" boxes (the zone) for
+    the proof: the lead checks that no plate is readable there."""
+    return [
+        Box("near_vehicle", *plate_zone(v, s), v.score)
+        for v in judge_boxes(boxes, s, windows)
+        if v.kind == "vehicle" and no_plate_in_view(v, boxes, s, windows)
+    ]
 
 
 def _same_box(a: Box, b: Box, least: float) -> bool:
@@ -227,9 +259,9 @@ def near_target(b: Box, s: PrivacySettings) -> tuple[float, float, float, float]
 
 
 def near_px(b: Box, s: PrivacySettings, scale: float) -> float:
-    """The size a near miss is judged by, in output px: a face's or head's height, a plate's
-    width."""
-    return (b.w if b.kind == "near_plate" else near_target(b, s)[3]) * scale
+    """The size a near miss is judged by, in output px: a face's or head's height, a plate's or
+    an open plate zone's width."""
+    return (b.w if b.kind in PLATE_LIKE else near_target(b, s)[3]) * scale
 
 
 def found_small(
@@ -266,9 +298,10 @@ def near_misses(
     - the near misses of `judge_boxes` covered less than `proof.min_head_cover` (faces, heads:
       doubtful ones) or `check.min_cover` (plates: half a plate is still readable);
     - every face or head of `found_small` covered less than `check.min_cover` (a sure find must
-      be fully covered)."""
+      be fully covered);
+    - every plate zone of `open_zones` covered less than `check.min_cover`."""
     doubtful = [b for b in judge_boxes(boxes, s, windows) if b.kind.startswith("near_")]
-    sure = found_small(boxes, s, windows)
+    sure = [*found_small(boxes, s, windows), *open_zones(boxes, s, windows)]
     found = []
     for i, b in enumerate([*doubtful, *sure]):
         x, y, w, h = near_target(b, s)

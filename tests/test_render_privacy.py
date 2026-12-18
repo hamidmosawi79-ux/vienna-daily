@@ -27,6 +27,7 @@ from vienna_daily.render.masks import (
     judge_boxes,
     near_misses,
     near_px,
+    open_zones,
     output_areas,
     pixelate,
     plate_zone,
@@ -387,16 +388,41 @@ def test_a_near_person_gets_its_head_area() -> None:
     assert head[3] == pytest.approx(400 * S.fallback.head_share * (1 + S.blur.head_dilate), abs=1)
 
 
+FAR = Box("vehicle", 1000, 1000, S.fallback.vehicle_trust_px - 20, 210, 0.9)  # zone even
+# with no plate found
+
+
 def test_a_vehicle_gets_its_plate_zone_unless_a_sure_plate_was_found_there() -> None:
-    (zone,) = frame_areas([VEHICLE], S, SIZE)
-    x, y, w, h = plate_zone(VEHICLE, S)
+    (zone,) = frame_areas([FAR], S, SIZE)
+    x, y, w, h = plate_zone(FAR, S)
     assert zone == pytest.approx((x, y, x + w, y + h), abs=1)  # no margin
     plate = Box("plate", 1150, 1150, 88, 22, S.fallback.plate_keep_confidence)
-    assert len(frame_areas([VEHICLE, plate], S, SIZE)) == 1  # only the plate itself
+    assert len(frame_areas([FAR, plate], S, SIZE)) == 1  # only the plate itself
     unsure = Box("plate", 1150, 1150, 88, 22, S.fallback.plate_keep_confidence - 0.01)
-    assert len(frame_areas([VEHICLE, unsure], S, SIZE)) == 2  # the zone stays
-    narrow = Box("plate", 1150, 1150, 40, 10, 0.9)  # sure, but cannot cover a 21 px plate
-    assert len(frame_areas([VEHICLE, narrow], S, SIZE)) == 2
+    assert len(frame_areas([FAR, unsure], S, SIZE)) == 2  # the zone stays
+    narrow = Box("plate", 1150, 1150, 40, 10, 0.9)  # sure, but cannot cover a 15 px plate
+    assert len(frame_areas([FAR, narrow], S, SIZE)) == 2
+
+
+def test_a_close_vehicle_with_no_plate_found_has_an_open_zone_on_the_proof() -> None:
+    """Lead 2026-12-18: a close car on which the plate finder found nothing (seen from the
+    side) is not pixelated; the proof flags its zone instead."""
+    trust = S.fallback.vehicle_trust_px
+    close = Box("vehicle", 1000, 1000, trust, 300, 0.9)
+    assert frame_areas([close], S, SIZE) == []
+    (flag,) = open_zones([close], S)
+    assert flag.kind == "near_vehicle" and (flag.x, flag.y, flag.w, flag.h) == plate_zone(close, S)
+    assert [b.kind for b in near_misses([close], [], S, FRAME)] == ["near_vehicle"]
+    zone = tuple(round(v) for v in plate_zone(close, S))
+    covered = ((zone[0], zone[1], zone[0] + zone[2], zone[1] + zone[3]),)
+    assert near_misses([close], covered, S, FRAME) == []  # covered by something else
+    for found in ("plate", "near_plate"):  # any plate found, however weak or refused: zone on
+        weak = Box(found, 1100, 1010, 30, 30, S.detection.plate_min_confidence)
+        assert len(frame_areas([close, weak], S, SIZE)) == 1 and open_zones([close, weak], S) == []
+    small = Window("16:9", 0, 0, 3840, 2160, (trust - 1) / trust)  # just below it in the video
+    assert len(frame_areas([close], S, SIZE, (small,))) == 1
+    assert open_zones([close], S, (small,)) == []
+    assert near_px(flag, S, 1.0) == trust  # judged by its width
 
 
 def test_a_sure_plate_outside_the_zone_leaves_it_on() -> None:

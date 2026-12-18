@@ -2,7 +2,7 @@
 # pixelated before anything else happens to the frame. Loaded by
 # vienna_daily/render/privacy_settings.py. Detection, fallback and blur sizes are SOURCE
 # pixels (4K, 3840x2160); need is OUTPUT pixels (render/windows.py).
-config_version: 5   # see vienna_daily/core/config_schema.py
+config_version: 6   # see vienna_daily/core/config_schema.py
 
 detection:
   every_nth_frame: 2          # every 2nd output frame, held over the frame between (measured
@@ -31,8 +31,9 @@ need:                         # WHAT IS IDENTIFIABLE, in OUTPUT pixels of the vi
                               # person from about 109 px, or one of whom only the upper body
                               # is found (so this limit decides nothing while it is above 109)
   plate_min_px: 40            # plate width
-  vehicle_min_px: 100         # vehicle width: its plate zone is the fallback for a missed plate
-                              # (check set: a vehicle is at least 2.4x as wide as its plate)
+  vehicle_min_px: 140         # vehicle width: its plate zone is the fallback for a missed plate
+                              # (check set: a vehicle is at least 2.4x as wide as its plate;
+                              # lead 2026-12-18: was 100, fewer zones on small far cars)
 
 accept:                       # the score each kind needs (render/masks.judge_boxes)
   face_on_person: 0.35        # a face on a person found: on the upper half, or anywhere when it
@@ -53,11 +54,16 @@ fallback:
   bust_head: 0.6              # ... but at least this share of the box's WIDTH tall (a person cut
                               # by the frame: the box is wide, the head a large part of it)
   vehicle_plate_ratio: 0.07   # expected plate height / vehicle box height
-  plate_keep_confidence: 0.6  # a found plate replaces its vehicle's zone only when this sure
+  plate_keep_confidence: 0.45 # a found plate replaces its vehicle's zone only when this sure
+                              # (lead 2026-12-18: was 0.6)
   plate_aspect: 4.7           # ... AND its pixelated area covers a plate of the expected size
                               # (vehicle_plate_ratio x vehicle height, this wide per height)
   same_vehicle_iou: 0.6       # ... AND no other vehicle holds that plate too (two boxes that
                               # overlap this much are one vehicle found twice)
+  vehicle_trust_px: 300       # OUTPUT px: a vehicle at least this wide on which no plate was
+                              # found at all gets NO zone, and the proof flags it "OPEN ZONE"
+                              # (lead 2026-12-18; plan -03: half of all zone area, mostly cars
+                              # seen from the side; a plate in view is about 120 px there)
   plate_zone: [0.0, 0.33, 1.0, 0.9]  # x0 y0 x1 y1 (shares of a vehicle box) that may hold a
                                      # plate (the labelled ones); pixelated when none was found
 
