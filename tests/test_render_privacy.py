@@ -25,9 +25,11 @@ from vienna_daily.render.masks import (
     head_area,
     hold,
     judge_boxes,
+    labelled_areas,
     near_misses,
     near_px,
     output_areas,
+    output_labelled_areas,
     pixelate,
     plate_zone,
     refused,
@@ -643,3 +645,19 @@ def test_near_misses_are_found_below_the_thresholds_and_never_pixelated(
         "face", "near_face"]  # fmt: skip
     near = [Box("near_face", 0, 0, 50, 50, 0.3), Box("near_person", 0, 0, 100, 400, 0.25)]
     assert frame_areas(near, S, SIZE) == []  # flagged by the proof, not pixelated
+
+
+def test_each_area_says_what_made_it() -> None:
+    """The proof sheet colours areas by kind (lead 2026-12-18); the areas stay the same."""
+    person = Box("person", 2000, 100, 100, 400, 0.9)
+    face = Box("face", 100, 100, 50, 50, 0.9)
+    plate = Box("plate", 1150, 1150, 88, 22, 0.9)
+    lone = Box("vehicle", 3000, 1000, 400, 300, 0.9)  # no plate found: its zone
+    boxes = [face, person, VEHICLE, plate, lone]
+    labelled = labelled_areas(boxes, S, SIZE)
+    assert sorted(k for k, _ in labelled) == ["face", "head", "plate", "plate_zone"]
+    assert [r for _, r in labelled] == frame_areas(boxes, S, SIZE)
+    window = Window("16:9", 0, 0, 2400, 1350, 1080 / 1350)
+    out = output_labelled_areas(boxes, S, SIZE, (window,))
+    assert [r for _, r in out] == output_areas(boxes, S, SIZE, (window,))
+    assert "plate_zone" not in [k for k, _ in out]  # the lone car is outside the video

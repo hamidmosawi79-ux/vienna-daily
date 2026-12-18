@@ -7,8 +7,9 @@ known face limit (docs/MODELS.md). No render is accepted before the lead has loo
 counts as the plan's proof (the render reads <plan stem> only) and leaves that one as it is.
 
 Every shot is detected as the render detects it (the source, every `every_nth_frame` output
-frame, only inside the output windows). The sheet shows, with the windows (white), the
-pixelated areas (cyan) and the flagged near misses (magenta):
+frame, only inside the output windows). The sheet shows the windows, the pixelated areas
+(one colour per kind: face, head, found plate, plate zone) and the flagged near misses; a
+legend below every page says which colour is which (`LEGEND`):
 
 - a summary page first: the flagged near misses per shot, most first;
 - 3 sample frames per shot: its first, middle and last detected frame;
@@ -61,11 +62,12 @@ from vienna_daily.ingest.settings import load_ingest_settings
 from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
 from vienna_daily.render.inputs import RenderInputError, approved_plan, check_sources
 from vienna_daily.render.masks import (
+    AreaKind,
     Rect,
     found_small,
     near_misses,
     near_px,
-    output_areas,
+    output_labelled_areas,
     refused,
 )
 from vienna_daily.render.privacy_masks import FOLDER as MASKS
@@ -89,7 +91,21 @@ OUTPUT_RATE = "30000/1001"  # the same, exact, for ffmpeg
 TILE = (640, 360)
 COLUMNS, ROWS = 4, 3
 TIMEOUT = 1800.0  # seconds for one shot (a hung ffmpeg is killed)
-WHITE, CYAN, MAGENTA = (255, 255, 255), (255, 255, 0), (255, 0, 255)
+WHITE, MAGENTA = (255, 255, 255), (255, 0, 255)  # BGR
+# what made each pixelated area: its colour and its name in the legend (lead 2026-12-18: one
+# colour for every kind could not be read)
+AREA_COLOURS: dict[AreaKind, tuple[tuple[int, int, int], str]] = {
+    "face": ((0, 255, 0), "blurred face"),
+    "head": ((0, 255, 255), "blurred head of a person"),
+    "plate": ((255, 255, 0), "blurred plate (found)"),
+    "plate_zone": ((0, 140, 255), "blurred plate zone (car, plate not found)"),
+}
+LEGEND = [
+    *AREA_COLOURS.values(),
+    (MAGENTA, "flagged: check it (thick)"),
+    (WHITE, "edge of the video (16:9 / 9:16 crop)"),
+]
+LEGEND_H = 40  # px below every page
 
 # (shot, output region x0 y0 x1 y1, every) -> (seconds from the shot start, region frame) of
 # every `every`th frame of the output grid (OUTPUT_FPS): the proof and the render read the
@@ -99,7 +115,8 @@ Frames = Callable[
 ]
 
 
-Kept = tuple[float, np.ndarray[Any, Any], list[Rect], list[Box]]  # (seconds, frame, areas, people)
+# (seconds, frame, areas with what made them, people)
+Kept = tuple[float, np.ndarray[Any, Any], list[tuple[AreaKind, Rect]], list[Box]]
 
 
 class ProofError(Exception):
@@ -250,9 +267,10 @@ class ShotProof:
 
 def _tile(
     image: np.ndarray[Any, Any], origin: tuple[int, int], windows: Sequence[Window],
-    areas: Sequence[Rect], people: Sequence[Box], text: str,
+    areas: Sequence[tuple[AreaKind, Rect]], people: Sequence[Box], text: str,
 ) -> np.ndarray[Any, Any]:  # fmt: skip
-    """The output region, scaled to TILE (letterboxed), with the boxes drawn."""
+    """The output region, scaled to TILE (letterboxed), with the boxes drawn in the colours
+    of `LEGEND`."""
     ox, oy = origin
     h, w = image.shape[:2]
     scale = min(TILE[0] / w, TILE[1] / h)
@@ -268,8 +286,8 @@ def _tile(
 
     for win in windows:
         rect(win.x, win.y, win.x + win.w - 1, win.y + win.h - 1, WHITE)
-    for x0, y0, x1, y1 in areas:
-        rect(x0, y0, x1, y1, CYAN)
+    for kind, (x0, y0, x1, y1) in areas:
+        rect(x0, y0, x1, y1, AREA_COLOURS[kind][0])
     for p in people:
         rect(p.x, p.y, p.x1, p.y1, MAGENTA)
     caption(canvas, text)
@@ -309,7 +327,8 @@ def prove_shot(
     for t, image in frames(shot, box, every):
         found = [Box(b.kind, b.x + x0, b.y + y0, b.w, b.h, b.score)
                  for b in detectors.detect(image)]  # fmt: skip
-        areas = output_areas(found, s, size, windows)
+        labelled = output_labelled_areas(found, s, size, windows)
+        areas = [r for _, r in labelled]
         people = flagged(found, areas, s, box, windows)
         proof.boxes.append(found)
         proof.areas.append(areas)
@@ -330,8 +349,8 @@ def prove_shot(
                 track.caption = (f"{shot.id} {name} {at:.2f}s {WHAT[one.kind]} {NUMBER} score "
                                  f"{one.score:.2f} {size_of} {face:.0f}px")  # fmt: skip
                 track.head_px, track.at = face, at
-                track.tile = _tile(image, (x0, y0), windows, areas, members, track.caption)
-        last = (at, image, areas, people)  # only three frames are kept per shot
+                track.tile = _tile(image, (x0, y0), windows, labelled, members, track.caption)
+        last = (at, image, labelled, people)  # only three frames are kept per shot
         first = first or last
         if proof.detected - 1 == middle_index:
             middle = last
@@ -342,9 +361,9 @@ def prove_shot(
                          f"the shot needs {expected}")  # fmt: skip
     reject = f"reject: {shot.id} {name} {shot.start:.0f} {shot.end:.0f}"
     for label, pick in (("start", first), ("middle", middle or last), ("end", last)):
-        at, image, areas, people = pick
+        at, image, kept, people = pick
         text = f"{reject}  {label} {at:.2f}s"
-        proof.tiles.append(_tile(image, (x0, y0), windows, areas, people, text))
+        proof.tiles.append(_tile(image, (x0, y0), windows, kept, people, text))
     # only near misses seen in enough detected frames are shown (one-frame flags are texture);
     # the others are counted, never dropped silently (summary page, proof.json)
     proof.people = [t for t in tracks if len(t.seen_at) >= s.proof.min_seen]
@@ -520,14 +539,26 @@ def _box_row(b: Box) -> tuple[str, float, float, float, float, float]:
     return (b.kind, b.x, b.y, b.w, b.h, b.score)
 
 
+def legend(width: int) -> np.ndarray[Any, Any]:
+    """The strip below every page: each colour of the sheet and what it means."""
+    strip = np.zeros((LEGEND_H, width, 3), np.uint8)
+    x = 12
+    for colour, text in LEGEND:
+        cv2.rectangle(strip, (x, 12), (x + 26, 28), colour, 2 if colour == MAGENTA else 1)
+        cv2.putText(strip, text, (x + 34, 26), cv2.FONT_HERSHEY_SIMPLEX, 0.5, WHITE, 1,
+                    cv2.LINE_AA)  # fmt: skip
+        x += 34 + cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0][0] + 28
+    return strip
+
+
 def pages(tiles: Sequence[np.ndarray[Any, Any]]) -> list[np.ndarray[Any, Any]]:
     out = []
     per = COLUMNS * ROWS
     for i in range(0, len(tiles), per):
         chunk = list(tiles[i : i + per])
         chunk += [np.zeros_like(chunk[0])] * (per - len(chunk))
-        out.append(np.vstack([np.hstack(chunk[r * COLUMNS : (r + 1) * COLUMNS])
-                              for r in range(ROWS)]))  # fmt: skip
+        grid = np.vstack([np.hstack(chunk[r * COLUMNS : (r + 1) * COLUMNS]) for r in range(ROWS)])
+        out.append(np.vstack([grid, legend(grid.shape[1])]))
     return out
 
 
@@ -575,7 +606,7 @@ def summary_pages(shots: Sequence[ShotProof], title: str = "PROOF") -> list[np.n
             y = top + (i % per_column) * line + 20
             cv2.putText(page, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.65, WHITE, 1,
                         cv2.LINE_AA)  # fmt: skip
-        out.append(page)
+        out.append(np.vstack([page, legend(width)]))
     return out
 
 
