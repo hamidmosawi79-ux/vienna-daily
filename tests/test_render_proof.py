@@ -19,7 +19,7 @@ from test_render_inputs import AT, a_plan
 from vienna_daily.contracts.scenes import Shot
 from vienna_daily.render import privacy_masks, proof
 from vienna_daily.render.detectors import Box
-from vienna_daily.render.masks import near_face_px, output_areas
+from vienna_daily.render.masks import near_px, output_areas
 from vienna_daily.render.privacy_masks import MaskStore
 from vienna_daily.render.privacy_settings import load_privacy_settings
 from vienna_daily.render.windows import Window, shot_windows
@@ -62,19 +62,29 @@ def frames_of(count: int | None = None) -> proof.Frames:
 
 
 REGION = (0, 0, 3840, 2160)
+# scores just below what each kind needs: flagged on the proof
+NEAR_FACE = S.accept.face_alone - 0.01
+NEAR_PERSON = S.accept.person - 0.01
+NEAR_PLATE = S.accept.plate - 0.01
 
 
-def test_near_misses_are_flagged_when_uncovered_and_readable() -> None:
-    tall = Box("near_person", 100, 100, 40, 200, 0.25)  # face ~8.5 px out (scale 0.5)
-    small = Box("near_person", 500, 100, 10, 120, 0.25)  # face ~5 px: never readable
-    face = Box("near_face", 900, 100, 20, 20, 0.3)  # 10 px wide in the output
-    sure = Box("person", 1500, 100, 40, 200, 0.9)  # found: the fallbacks, not a flag
-    assert proof.flagged([tall, small, face, sure], [], S, 0.5, REGION) == [tall, face]
-    head = (100, 100, 140, 100 + int(200 * S.fallback.head_share) + 1)
-    assert proof.flagged([tall], [head], S, 0.5, REGION) == []
-    assert proof.flagged([face], [(880, 80, 930, 130)], S, 0.5, REGION) == []
-    assert proof.flagged([tall], [], S, 0.5, (2000, 0, 3840, 2160)) == []  # outside
-    assert proof.flagged([face], [], S, 0.5, (0, 0, 3840, 105)) == [face]  # partly visible
+def test_near_misses_are_flagged_when_uncovered_and_large_enough() -> None:
+    tall = Box("near_person", 100, 100, 200, 600, NEAR_PERSON)  # 300 px tall in the output
+    small = Box("near_person", 500, 100, 50, 200, NEAR_PERSON)  # a 22 px head: too small
+    face = Box("near_face", 900, 100, 100, 100, NEAR_FACE)
+    sure = Box("person", 1500, 100, 200, 600, 0.9)  # found: pixelated, not a flag
+    hidden = output_areas([sure], S, SIZE, [WIDE])
+
+    def flags(boxes: list[Box], areas: list[Any], box: Any = REGION) -> list[Box]:
+        return proof.flagged(boxes, areas, S, box, [WIDE])
+
+    assert flags([tall, small, face, sure], hidden) == [tall, face]
+    assert [b.kind for b in flags([sure], [])] == ["near_person"]  # found, yet visible
+    head = (100, 100, 300, 100 + int(600 * S.fallback.head_share) + 1)
+    assert flags([tall], [head]) == []
+    assert flags([face], [(880, 80, 1010, 210)]) == []
+    assert flags([tall], [], (2000, 0, 3840, 2160)) == []  # outside
+    assert flags([face], [], (0, 0, 3840, 125)) == [face]  # partly visible
 
 
 def test_the_same_person_is_one_track() -> None:
@@ -101,7 +111,7 @@ def test_near_boxes_of_one_frame_are_grouped() -> None:
     assert [neighbour] in groups
     merged = proof.union(next(g for g in groups if len(g) == 3), S, 0.5)
     assert (merged.x, merged.y, merged.x1, merged.y1) == (100, 100, 142, 300)
-    best = max([person, face, twin], key=lambda b: near_face_px(b, S, 0.5))
+    best = max([person, face, twin], key=lambda b: near_px(b, S, 0.5))
     assert (merged.kind, merged.score) == (best.kind, best.score)
     assert proof.group([], S) == []
     assert proof.inside_share(person, neighbour) == 0.0
@@ -150,8 +160,8 @@ def test_a_queue_of_people_never_chains_into_one_group() -> None:
 def test_short_near_misses_are_counted_and_the_shown_ones_numbered(tmp_path: Path) -> None:
     long = a_plan(tmp_path).shots[0]
     shot = long.model_copy(update={"end": long.start + 0.4})  # 6 detected frames
-    steady = Box("near_face", 3000, 100, 40, 40, 0.3)
-    flicker = Box("near_face", 200, 900, 40, 40, 0.3)  # far away: its own track
+    steady = Box("near_face", 3000, 100, 100, 100, NEAR_FACE)
+    flicker = Box("near_face", 200, 900, 100, 100, NEAR_FACE)  # far away: its own track
 
     class Mixed(FakeDetectors):
         def __init__(self) -> None:
@@ -175,14 +185,34 @@ def test_short_near_misses_are_counted_and_the_shown_ones_numbered(tmp_path: Pat
                for line in proof.summary_lines([result]))  # fmt: skip
 
 
+def test_a_found_face_seen_briefly_is_counted_with_its_time(tmp_path: Path) -> None:
+    """Shown only from proof.min_seen frames on (lead 2026-12-14), but never silently dropped."""
+    long = a_plan(tmp_path).shots[0]
+    shot = long.model_copy(update={"end": long.start + 0.6})  # 9 detected frames
+    small = Box("face", 3000, 100, 30, 40, S.accept.face_alone)  # 20 px: found, not pixelated
+    few = S.proof.min_seen - 1
+    brief = proof.prove_shot(shot, [WIDE], frames_of(), FirstFrames([small], few), S, SIZE)  # type: ignore[arg-type]
+    assert (brief.people, brief.hidden, brief.hidden_found) == ([], 1, [shot.start])
+    assert any(line.startswith("1 of these are faces") for line in proof.summary_lines([brief]))
+    steady = proof.prove_shot(shot, [WIDE], frames_of(), FirstFrames([small], few + 1), S, SIZE)  # type: ignore[arg-type]
+    assert (len(steady.people), steady.hidden_found) == (1, [])
+    doubtful = Box("near_face", 3000, 100, 100, 100, NEAR_FACE)
+    weak = proof.prove_shot(shot, [WIDE], frames_of(), FirstFrames([doubtful], few), S, SIZE)  # type: ignore[arg-type]
+    assert (weak.hidden, weak.hidden_found) == (1, [])
+    path = tmp_path / "shot.npz"
+    proof.save_shot(path, "key", brief)
+    kept = proof.load_shot(path, "key", shot)
+    assert kept is not None and kept.hidden_found == brief.hidden_found
+
+
 def test_grouping_changes_only_the_flags_never_the_masks(tmp_path: Path) -> None:
     long = a_plan(tmp_path).shots[0]
     shot = long.model_copy(update={"end": long.start + 0.3})
     crowd = [
-        Box("near_person", 2000, 100, 40, 200, 0.25),
-        Box("near_person", 2002, 101, 40, 198, 0.22),  # a second pass of the same person
-        Box("near_face", 2010, 105, 20, 20, 0.3),
-        Box("person", 100, 100, 40, 200, 0.9),  # found: pixelated
+        Box("near_person", 2000, 100, 200, 600, NEAR_PERSON),
+        Box("near_person", 2002, 101, 200, 598, NEAR_PERSON),  # a second pass of the same person
+        Box("near_face", 2050, 105, 100, 100, NEAR_FACE),
+        Box("person", 100, 100, 200, 600, 0.9),  # found: pixelated
     ]
     grouped = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors(crowd), S, SIZE)  # type: ignore[arg-type]
     loose = S.model_copy(update={"proof": S.proof.model_copy(update={"group_overlap": 1.0})})
@@ -207,7 +237,7 @@ class FirstFrames(FakeDetectors):
 def test_a_near_miss_is_shown_only_when_seen_often_enough(tmp_path: Path, seen: int) -> None:
     long = a_plan(tmp_path).shots[0]
     shot = long.model_copy(update={"end": long.start + 0.4})  # 12 output frames: 6 detected
-    near = Box("near_face", 3000, 100, 40, 40, 0.3)
+    near = Box("near_face", 3000, 100, 100, 100, NEAR_FACE)
     result = proof.prove_shot(shot, [WIDE], frames_of(), FirstFrames([near], seen), S, SIZE)  # type: ignore[arg-type]
     shown = seen >= S.proof.min_seen
     assert len(result.people) == int(shown)
@@ -216,27 +246,18 @@ def test_a_near_miss_is_shown_only_when_seen_often_enough(tmp_path: Path, seen: 
     assert len(result.boxes) == result.detected  # the masks keep every detected frame
 
 
-@pytest.mark.parametrize("seen", [S.proof.min_seen - 1, S.proof.min_seen])
-def test_a_refused_plate_in_a_larger_refused_face_is_its_own_flag(
-    tmp_path: Path, seen: int
-) -> None:
+def test_a_near_plate_in_a_larger_near_face_is_its_own_flag(tmp_path: Path) -> None:
     """Review of PR #71: the plate joined the wall's track and was on no tile and in no count."""
     long = a_plan(tmp_path).shots[0]
     shot = long.model_copy(update={"end": long.start + 0.4})  # 6 detected frames
-    wall = Box("face", 1000, 400, 1200, 1200, 0.4)
-    plate = Box("plate", 1500, 900, 200, 50, 0.4)  # on no vehicle
-
-    class Wall(FirstFrames):
-        def detect(self, image: Any) -> list[Box]:
-            return [wall, *super().detect(image)]
-
-    result = proof.prove_shot(shot, [WIDE], frames_of(), Wall([plate], seen), S, SIZE)  # type: ignore[arg-type]
-    shown = ["refused_face"] + (["refused_plate"] if seen >= S.proof.min_seen else [])
-    assert [t.last.kind for t in result.people] == shown
-    assert result.refused_hidden == ([] if len(shown) == 2 else [round(shot.start, 3)])
-    assert "REFUSED FACE" in result.people[0].caption
-    count = f"{len(result.refused_hidden)} of these hold a found face or plate"
-    assert any(line.startswith(count) for line in proof.summary_lines([result]))
+    boxes = [
+        Box("vehicle", 1400, 800, 190, 500, 0.9),  # too narrow for its zone: 95 px
+        Box("near_face", 1000, 400, 1200, 1200, NEAR_FACE),
+        Box("plate", 1420, 1000, 130, 30, NEAR_PLATE),
+    ]
+    result = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors(boxes), S, SIZE)  # type: ignore[arg-type]
+    assert [t.last.kind for t in result.people] == ["near_face", "near_plate"]
+    assert "NEAR PLATE" in result.people[1].caption and "plate 65px" in result.people[1].caption
 
 
 def test_the_summary_page_ranks_shots_by_flagged_people() -> None:
@@ -253,7 +274,7 @@ def test_a_shot_gives_three_frames_and_one_tile_per_near_miss(
 ) -> None:
     long = a_plan(tmp_path).shots[0]
     shot = long.model_copy(update={"end": long.start + 0.3})  # 9 output frames: 5 detected
-    person = Box("person", 100, 100, 40, 200, 0.9)  # found: pixelated, never flagged
+    person = Box("person", 100, 100, 200, 600, 0.9)  # found: pixelated, never flagged
     plain = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([]), S, SIZE)  # type: ignore[arg-type]
     assert plain.detected == 5 and plain.flagged_frames == []
     assert (
@@ -262,8 +283,8 @@ def test_a_shot_gives_three_frames_and_one_tile_per_near_miss(
     assert all(t.shape == (proof.TILE[1], proof.TILE[0], 3) for t in plain.tiles)
     covered = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([person]), S, SIZE)  # type: ignore[arg-type]
     assert covered.flagged_frames == [] and len(covered.tiles) == 3  # the fallbacks cover it
-    near = Box("near_person", 2000, 100, 40, 200, 0.25)
-    face = Box("near_face", 3000, 100, 40, 40, 0.3)
+    near = Box("near_person", 2000, 100, 200, 600, NEAR_PERSON)
+    face = Box("near_face", 3000, 100, 100, 100, NEAR_FACE)
     busy = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors([person, near, face]), S, SIZE)  # type: ignore[arg-type]
     assert len(busy.flagged_frames) == 5 and len(busy.people) == 2
     assert len(busy.tiles) == 3 + 2  # one tile per near miss, not per frame
@@ -306,7 +327,7 @@ def test_prove_keeps_no_tile_in_memory_and_puts_the_summary_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     plan = a_plan(tmp_path / "used")
-    near = Box("near_person", 2000, 100, 40, 200, 0.25)  # one flagged near miss per shot
+    near = Box("near_person", 2000, 100, 200, 600, NEAR_PERSON)  # one flagged near miss per shot
     folder = tmp_path / "proof"
     folder.mkdir()
     (folder / "proof-99.png").write_bytes(b"old")  # a re-run replaces the sheets
@@ -352,7 +373,7 @@ def test_a_stopped_run_leaves_the_last_proof_exactly_as_it_was(
     tmp_path: Path, error: BaseException
 ) -> None:
     plan = a_plan(tmp_path / "used")
-    crowd = [Box("near_person", 100 + 120 * i, 100, 40, 200, 0.25) for i in range(30)]
+    crowd = [Box("near_person", 100 + 120 * i, 100, 100, 600, NEAR_PERSON) for i in range(30)]
     key = privacy_masks.mask_key("0" * 64, S, "ffmpeg version test")
     folder = tmp_path / "proof"
     proof.prove(plan, key, frames_of(), FakeDetectors(crowd), S, folder)  # type: ignore[arg-type]  # the fake has detect() only
@@ -378,8 +399,8 @@ def files_of(folder: Path) -> dict[Path, bytes]:
 def stopped_run(tmp_path: Path) -> tuple[Any, dict[str, Any], list[Box], Path]:
     """A run that crashed in its 2nd shot: (plan, key, boxes, folder)."""
     plan = a_plan(tmp_path / "used")
-    crowd = [Box("near_person", 100 + 120.3 * i, 100, 40, 200, 0.25) for i in range(5)]
-    crowd.append(Box("face", 3000.7, 500, 60, 60, 0.9))  # pixelated: areas are kept too
+    crowd = [Box("near_person", 100 + 120.3 * i, 100, 100, 600, NEAR_PERSON) for i in range(5)]
+    crowd.append(Box("face", 3000.7, 500, 90, 90, 0.9))  # pixelated: areas are kept too
     key = privacy_masks.mask_key("0" * 64, S, "ffmpeg version test")
     folder = tmp_path / "proof"
     calls = detected(plan.shots[0], S.detection.every_nth_frame) + 1
@@ -455,8 +476,8 @@ def test_numpy_detections_can_be_saved(tmp_path: Path) -> None:
     plan = a_plan(tmp_path / "used")
     f = np.float32
     boxes = [
-        Box("near_face", f(2000), f(100), f(40), f(40), f(0.25)),  # type: ignore[arg-type]  # what the model really gives
-        Box("face", f(3000), f(100), f(60), f(60), f(0.9)),  # type: ignore[arg-type]  # what the model really gives
+        Box("near_face", f(2000), f(100), f(100), f(100), f(NEAR_FACE)),  # type: ignore[arg-type]  # what the model really gives
+        Box("face", f(3000), f(100), f(90), f(90), f(0.9)),  # type: ignore[arg-type]  # what the model really gives
     ]
     assert all(type(v) is float for b in boxes for v in (b.x, b.y, b.w, b.h, b.score))
     key = privacy_masks.mask_key("0" * 64, S, "ffmpeg version test")
@@ -467,7 +488,7 @@ def test_numpy_detections_can_be_saved(tmp_path: Path) -> None:
 
 def test_over_99_sheets_are_named_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     plan = a_plan(tmp_path / "used")
-    crowd = [Box("near_person", 100 + 120 * i, 100, 40, 200, 0.25) for i in range(30)]
+    crowd = [Box("near_person", 100 + 120 * i, 100, 100, 600, NEAR_PERSON) for i in range(30)]
     monkeypatch.setattr(proof, "COLUMNS", 1)  # one tile per sheet
     monkeypatch.setattr(proof, "ROWS", 1)
     key = privacy_masks.mask_key("0" * 64, S, "ffmpeg version test")
@@ -590,6 +611,19 @@ def test_the_cli_proves_an_approved_plan_only(
     assert summary["near_misses"] == 0  # a found person is pixelated, not flagged
     assert all(s["near_misses"] == [] for s in summary["shots"])
     assert not (folder / "proof-old.png").exists() and (folder / "proof-01.png").exists()
+    before = files_of(folder)  # a sample of one shot goes beside it and changes nothing here
+    assert proof.main(["--plan", path.name, "--shots", first.id]) == 0
+    assert "a SAMPLE, not the proof" in capsys.readouterr().out
+    sample = folder.with_name(folder.name + "-sample")
+    assert [f.stem for f in (sample / "masks").glob("*.json")] == [first.id]
+    assert files_of(folder) == before
+    assert proof.main(["--plan", path.name, "--shots", f"{first.id},s999"]) == 1
+    assert "not in the plan: s999" in capsys.readouterr().err
+    for none in (",", ""):  # never the full proof
+        assert proof.main(["--plan", path.name, "--shots", none]) == 1
+        assert "names no shot" in capsys.readouterr().err and files_of(folder) == before
+    title = proof.summary_pages([], "SAMPLE (not the proof)")[0]
+    assert not np.array_equal(title, proof.summary_pages([])[0])  # said on the sheet too
     assert [w.profile for w in shot_windows(plan, plan.shots[0].id)]  # the plan has windows
 
 
@@ -603,10 +637,11 @@ def test_tracks_match_the_best_overlap_first() -> None:
     assert got == [tracks[1], tracks[0]] and len(tracks) == 2
 
 
-def test_after_the_fallbacks_no_person_is_left_flagged() -> None:
+def test_after_the_fallbacks_only_a_small_head_is_left_flagged() -> None:
     people = [Box("person", 100 + 300 * i, 100, 40 + 20 * i, 200 + 150 * i, 0.9) for i in range(6)]
     areas = output_areas(people, S, SIZE, [WIDE])
-    assert proof.flagged(people, areas, S, 0.5, REGION) == []
+    small = Box("near_person", 100, 100, 40, 200, 0.9)  # a 22 px head: found, left visible
+    assert proof.flagged(people, areas, S, REGION, [WIDE]) == [small]
 
 
 def item_sha(path: Path) -> str:

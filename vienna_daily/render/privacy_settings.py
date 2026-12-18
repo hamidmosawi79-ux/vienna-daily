@@ -52,27 +52,41 @@ class Detection(_Strict):
         return self
 
 
-class Need(_Strict):  # in OUTPUT pixels (see render/windows.py)
-    min_face_px: float = Field(gt=0)
-    min_plate_height_px: float = Field(gt=0)
+class Need(_Strict):  # the smallest identifiable sizes, in OUTPUT pixels (render/windows.py)
+    face_min_px: float = Field(gt=0)  # face height
+    person_min_px: float = Field(gt=0)  # person height
+    plate_min_px: float = Field(gt=0)  # plate width
+    vehicle_min_px: float = Field(gt=0)  # vehicle width
 
 
-class Plausible(_Strict):  # weak boxes of an impossible size are not faces or plates
-    face_big_px: float = Field(gt=0)  # output px
-    face_big_confidence: float = Field(gt=0, lt=1)
+class Accept(_Strict):  # what counts as a face, person or plate (masks.judge_boxes)
+    face_on_person: float = Field(gt=0, lt=1)  # score of a face on a person found
+    face_alone: float = Field(gt=0, lt=1)  # score of a face with no person around it
     close_up_share: float = Field(gt=0, le=1)  # face / person box height: a close-up
+    person: float = Field(gt=0, lt=1)
+    plate: float = Field(gt=0, lt=1)
+    plate_min_aspect: float = Field(gt=0)
+    plate_max_aspect: float = Field(gt=0)
+    plate_inside: float = Field(gt=0, le=1)  # share of the plate box inside its vehicle's
     plate_max_share: float = Field(gt=0, le=1)  # of its vehicle's height
-    vehicle_margin: float = Field(ge=0, le=0.5)  # a plate this close to a vehicle is on it
+    flag_band: float = Field(ge=0, le=0.2)  # this much below a score: flagged on the proof
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.plate_min_aspect >= self.plate_max_aspect:
+            raise ValueError("accept.plate_min_aspect must be below accept.plate_max_aspect")
+        if self.face_on_person > self.face_alone:
+            raise ValueError("face_on_person must not be above face_alone")
+        return self
 
 
 class Fallback(_Strict):
-    margin: float = Field(gt=0, le=1)
-    person_face_ratio: float = Field(gt=0, le=1)
-    head_share: float = Field(gt=0, le=1)  # also the size of the head fallback's region
-    head_min_cover: float = Field(gt=0, le=1)  # head fallback: below this cover, pixelated
+    head_share: float = Field(gt=0, le=1)
+    bust_head: float = Field(gt=0, le=2)  # the head is at least this share of the box's WIDTH
     vehicle_plate_ratio: float = Field(gt=0, le=1)
     plate_keep_confidence: float = Field(gt=0, lt=1)
     plate_aspect: float = Field(gt=1)
+    same_vehicle_iou: float = Field(gt=0, lt=1)  # two vehicle boxes overlapping this much: one
     plate_zone: tuple[float, float, float, float]
 
     @model_validator(mode="after")
@@ -85,10 +99,10 @@ class Fallback(_Strict):
 
 class Blur(_Strict):
     dilate: float = Field(ge=0, le=2)
+    head_dilate: float = Field(ge=0, le=2)
     min_pad_px: int = Field(ge=0)
     plate_dilate: float = Field(ge=0, le=2)
     plate_min_pad_px: int = Field(ge=0)
-    zone_dilate: float = Field(ge=0, le=2)
     hold_frames: int = Field(ge=0, le=30)
     blocks_across: int = Field(ge=1, le=8)  # more blocks would start to show detail
     min_block_px: int = Field(ge=4)
@@ -102,6 +116,8 @@ class Check(_Strict):
 
 class Proof(_Strict):
     min_head_cover: float = Field(gt=0, le=1)  # a near miss is flagged below this cover
+    # a face or head FOUND (sure) and this tall in the output is flagged unless fully covered
+    flag_min_px: float = Field(default=14.0, gt=0)
     track_iou: float = Field(gt=0, lt=1)  # the same person in the next detected frame ...
     track_gap: int = Field(ge=1, le=30)  # ... at most this many detected frames later
     # the same person also when its centre is within this many box widths (small boxes
@@ -119,7 +135,7 @@ class PrivacySettings(_Strict):
     # config_version is checked and removed by core.config_schema.upgrade
     detection: Detection
     need: Need
-    plausible: Plausible
+    accept: Accept
     fallback: Fallback
     blur: Blur
     check: Check
@@ -132,6 +148,14 @@ class PrivacySettings(_Strict):
                 "blur.hold_frames must cover the frames between detections "
                 "(at least detection.every_nth_frame - 1)"
             )
+        d, a = self.detection, self.accept
+        for name, floor, score in (
+            ("face_on_person", min(d.face_flag_min, d.face_min_confidence), a.face_on_person),
+            ("person", min(d.person_flag_min, d.object_min_confidence), a.person),
+            ("plate", d.plate_min_confidence, a.plate),
+        ):
+            if score - a.flag_band < floor - 1e-9:  # the detector drops what should be flagged
+                raise ValueError(f"accept.{name} - flag_band is below the detection minimum")
         return self
 
 

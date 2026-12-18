@@ -34,13 +34,22 @@ def test_the_key_names_plan_models_settings_and_grid() -> None:
     blur = S.model_copy(update={"blur": S.blur.model_copy(update={"dilate": 0.5})})
     proof = S.model_copy(update={"proof": S.proof.model_copy(update={"min_head_cover": 0.9})})
     assert settings_sha256(blur) != key["privacy_sha256"]  # shapes the masks
+    for section, name, value in (
+        ("detection", "plate_min_confidence", 0.2),
+        ("need", "face_min_px", 80.0),
+        ("accept", "face_alone", 0.9),
+        ("fallback", "head_share", 0.3),
+    ):
+        part = getattr(S, section).model_copy(update={name: value})
+        changed = S.model_copy(update={section: part})
+        assert settings_sha256(changed) != key["privacy_sha256"], section
     assert settings_sha256(proof) == key["privacy_sha256"]  # only the sheet's flags
 
 
 def test_masks_are_saved_and_checked(tmp_path: Path) -> None:
     shot = a_plan(tmp_path).shots[0]
     key = mask_key("ab" * 32, S, "ffmpeg version 9.1")
-    face = Box("face", 1, 2, 3, 4, 0.9)
+    face = Box("face", 1, 2, 90, 90, 0.9)
     folder = tmp_path / "masks"
     write_all(folder, [shot_masks(key, shot, [[face], []], [[(0, 0, 5, 6)], []])])
     store = MaskStore(folder, key)
@@ -48,6 +57,7 @@ def test_masks_are_saved_and_checked(tmp_path: Path) -> None:
     assert masks.areas == [[(0, 0, 5, 6)], []] and masks.boxes[1] == []
     window = Window("16:9", 0, 0, 3840, 2160, 0.5)
     assert masks.found(S, [window]) == {"face": 1}
+    assert masks.found(S, [Window("16:9", 0, 0, 3840, 2160, 0.25)]) == {}  # 22 px: too small
     assert store.load(shot, 2, 3).shot == shot.id  # 3 frames: detected 0 and 2
     with pytest.raises(MaskError, match="hold 2 detected frames, the shot needs 3"):
         store.load(shot, 2, 6)  # even one fewer is refused: never areas the lead did not see

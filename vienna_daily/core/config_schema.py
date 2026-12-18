@@ -251,6 +251,56 @@ def _privacy_3_to_4(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _privacy_4_to_5(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 5 (lead 2026-12-15): only what is identifiable at output size is pixelated. The
+    sizes (`need`) and scores (`accept`) are new rules, so the shipped values replace the old
+    sections; `plausible` and the fallbacks' own size rules are gone."""
+    detection, fallback, blur = (data.get(k) for k in ("detection", "fallback", "blur"))
+    if not (
+        isinstance(detection, Mapping)
+        and isinstance(fallback, Mapping)
+        and isinstance(blur, Mapping)
+    ):
+        return data  # the parser reports the problem
+    gone = ("margin", "person_face_ratio", "head_min_cover")
+    check = data.get("check")
+    gate = {}
+    if isinstance(check, Mapping):
+        old = check.get("min_recall_face")
+        stricter = old if isinstance(old, float) and old > 0.95 else 0.95
+        gate = {"check": {**check, "min_recall_face": stricter}}
+    accept = {"face_on_person": 0.35, "close_up_share": 0.4, "face_alone": 0.75, "person": 0.5,
+              "plate": 0.35, "plate_min_aspect": 2.2, "plate_max_aspect": 6.0,
+              "plate_inside": 0.7, "plate_max_share": 0.3, "flag_band": 0.05}  # fmt: skip
+    return {
+        **{k: v for k, v in data.items() if k != "plausible"},
+        **gate,
+        "need": {"face_min_px": 24, "person_min_px": 145, "plate_min_px": 40,
+                 "vehicle_min_px": 100},
+        "accept": data.get("accept", accept),
+        "fallback": {"bust_head": 0.6, "same_vehicle_iou": 0.6,
+                     **{k: v for k, v in fallback.items() if k not in gone},
+                     "plate_zone": [0.0, 0.33, 1.0, 0.9]},
+        "blur": {"head_dilate": 0.25, **{k: v for k, v in blur.items() if k != "zone_dilate"}},
+    }  # fmt: skip
+
+
+def _privacy_5_to_6(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 6 (lead 2026-12-18): fewer plate zones. The shipped `need.vehicle_min_px` 100
+    becomes 140 and `fallback.plate_keep_confidence` 0.6 becomes 0.45. Values a user changed
+    are kept."""
+    need, fallback = data.get("need"), data.get("fallback")
+    if not (isinstance(need, Mapping) and isinstance(fallback, Mapping)):
+        return data  # the parser reports the problem
+    shipped = {("need", "vehicle_min_px"): (100, 140),
+               ("fallback", "plate_keep_confidence"): (0.6, 0.45)}  # fmt: skip
+    new = {"need": dict(need), "fallback": dict(fallback)}
+    for (section, key), (old, value) in shipped.items():
+        if new[section].get(key) == old:
+            new[section][key] = value
+    return {**data, **new}
+
+
 @dataclass(frozen=True)
 class Schema:
     file: str  # e.g. "settings.yaml"
@@ -271,8 +321,15 @@ SCHEMAS: Mapping[str, Schema] = {
     "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
     "privacy": Schema(
         "privacy.yaml",
-        4,
-        {0: _unchanged, 1: _privacy_1_to_2, 2: _privacy_2_to_3, 3: _privacy_3_to_4},
+        6,
+        {
+            0: _unchanged,
+            1: _privacy_1_to_2,
+            2: _privacy_2_to_3,
+            3: _privacy_3_to_4,
+            4: _privacy_4_to_5,
+            5: _privacy_5_to_6,
+        },
     ),
 }
 

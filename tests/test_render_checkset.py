@@ -38,7 +38,8 @@ from vienna_daily.scenes.analysis import Tools
 from vienna_daily.scenes.plan import write_plan
 
 S = load_privacy_settings()
-FACE = Box("face", 100, 100, 40, 40, 0.9)
+FACE = Box("face", 100, 100, 90, 90, 0.9)
+CAR = Box("vehicle", 1900, 1300, 400, 300, 0.9)
 
 
 class FakeDetectors:
@@ -78,17 +79,24 @@ def a_clip(tmp_path: Path, name: str = "a.MP4") -> tuple[Path, CheckFrame]:
 def test_labels_count_by_their_size_in_the_output_where_they_appear() -> None:
     wide = Window("16:9", 0, 0, 3840, 2160, 0.5)  # 4K into 1920x1080
     tall = Window("9:16", 1000, 0, 1216, 2160, 0.9)  # 1080x1920 from 1216 x 2160 (rounded)
-    face = Label(kind="face", box=(1100, 100, 20, 20))  # 10 px in 16:9, 18 px in 9:16
-    assert judge(face, [wide], [], S) == (False, 0.0)  # 10 px < 12 px: unreadable
+    face = Label(kind="face", box=(1100, 100, 30, 46))  # 23 px tall in 16:9, 41 px in 9:16
+    assert judge(face, [wide], [], S) == (False, 0.0)  # 23 px < 24 px: not identifiable
     assert judge(face, [wide, tall], [], S) == (True, 0.0)  # the larger output counts
-    assert judge(face, [wide, tall], [(1090, 90, 1130, 130)], S) == (True, 1.0)
-    plate = Label(kind="plate", box=(3000, 100, 60, 22))  # 11 px tall in 16:9, outside 9:16
+    assert judge(face, [wide, tall], [(1090, 90, 1140, 160)], S) == (True, 1.0)
+    plate = Label(kind="plate", box=(3000, 100, 80, 16))  # 40 px wide in 16:9, outside 9:16
     assert judge(plate, [wide, tall], [], S) == (True, 0.0)
-    assert judge(Label(kind="plate", box=(3000, 100, 60, 18)), [wide], [], S)[0] is False
-    outside = Label(kind="face", box=(5000, 100, 40, 40))  # in no window: never in a video
+    assert judge(Label(kind="plate", box=(3000, 100, 78, 30)), [wide], [], S)[0] is False
+    outside = Label(kind="face", box=(5000, 100, 90, 90))  # in no window: never in a video
     assert judge(outside, [wide, tall], [], S) == (False, 0.0)
-    half = Label(kind="face", box=(990, 100, 40, 40))  # the part inside 9:16: 30 px x 0.9
-    assert judge(half, [tall], [(1000, 90, 1040, 150)], S) == (True, 1.0)
+    half = Label(kind="face", box=(990, 100, 40, 50))  # the part inside 9:16
+    assert judge(half, [tall], [(1000, 90, 1040, 160)], S) == (True, 1.0)
+
+
+def test_false_areas_hold_no_label() -> None:
+    face = Label(kind="face", box=(100, 100, 20, 20))
+    on, off = (90, 90, 130, 130), (500, 500, 600, 600)
+    assert checkset.false_areas([on, off], [face]) == [off]
+    assert checkset.false_areas([on, off], []) == [on, off]
 
 
 def test_recall_counts_hidden_counted_labels_of_a_kind() -> None:
@@ -244,8 +252,8 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     plan_module.decide(cli.path, "approved", 30, AT)
     assert checkset.main(["pick", "--date", cli.plan.date, "--extra", "0"]) == 0
     frames = Frames.model_validate_json((cli.folder / "frames.json").read_text("utf-8"))
-    face = Label(kind="face", box=(105, 105, 30, 30))
-    plate = Label(kind="plate", box=(2000, 1500, 80, 20))
+    face = Label(kind="face", box=(105, 105, 80, 80))
+    plate = Label(kind="plate", box=(2000, 1400, 88, 22))
     labels: dict[str, tuple[Label, ...]] = {f.id: (face,) for f in frames.frames}
     draft = cli.folder / "draft.json"
     draft.write_text(Labels(blind=False, labels=labels).model_dump_json(), "utf-8")
@@ -259,22 +267,22 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     labels = {f.id: (face, plate) for f in frames.frames}
     draft.write_text(Labels(blind=True, labels=labels).model_dump_json(), "utf-8")
     assert checkset.main(["labels", "--file", str(draft)]) == 0
-    cli.fake.boxes = [FACE, Box("plate", 2010, 1500, 80, 20, 0.9)]  # a plate shifted 10 px ...
+    cli.fake.boxes = [FACE, CAR, Box("plate", 2010, 1400, 88, 22, 0.9)]  # shifted 10 px ...
     assert checkset.main(["measure"]) == 0  # ... still fully covered after the margin
     cli.fake.boxes = [FACE]  # the plate is missed: listed with its covered share
     assert checkset.main(["measure", "--every", "2"]) == 1
     out = capsys.readouterr().out
     assert "MISS f001 plate" in out and "flagged as a near miss: no" in out
-    cli.fake.boxes = [FACE, Box("near_face", 2000, 1500, 80, 20, 0.3)]  # on a missed PLATE:
+    cli.fake.boxes = [FACE, Box("near_face", 1990, 1380, 100, 100, 0.74)]  # on a PLATE:
     assert checkset.main(["measure", "--every", "2"]) == 1  # never counted as a flagged face
     assert "flagged as a near miss: no" in capsys.readouterr().out
-    near = Box("near_face", 105, 105, 30, 30, 0.3)  # the face nearly found: missed, flagged
-    cli.fake.boxes = [near, Box("plate", 2000, 1500, 80, 20, 0.9)]
+    near = Box("near_face", 105, 105, 80, 80, 0.74)  # the face nearly found: missed, flagged
+    cli.fake.boxes = [near, CAR, Box("plate", 2000, 1400, 88, 22, 0.9)]
     assert checkset.main(["measure", "--every", "2"]) == 1
     out = capsys.readouterr().out
     assert "MISS f001 face" in out and "flagged as a near miss: YES" in out
     assert "near misses flagged: " in out
-    cli.fake.boxes = [FACE, Box("plate", 2000, 1500, 80, 20, 0.9)]
+    cli.fake.boxes = [FACE, CAR, Box("plate", 2000, 1400, 88, 22, 0.9)]
     assert checkset.main(["measure", "--every", "2", "--also-without", "f001"]) == 0
     assert "plan_without plate: " in capsys.readouterr().out
     result = json.loads((cli.folder / "result-every2.json").read_text("utf-8"))
@@ -282,7 +290,8 @@ def test_measure_passes_or_fails_on_recall(cli: SimpleNamespace, capsys: Any) ->
     assert result["plan"]["gated"] and not result["plan_without"]["gated"]
     assert result["plan_without"]["without"] == ["f001"]
     cost = result["plan"]["pixelated"]["16:9"]
-    assert 0 < cost["mean"] <= cost["max"] < 1 and result["seconds_per_frame"] >= 0
+    assert 0 < cost["mean"] <= cost["max"] < 1 and cost["false_mean"] == 0
+    assert result["seconds_per_frame"] >= 0
     assert checkset.main(["measure", "--also-without", "f999"]) == 1
     assert "not in the check set: ['f999']" in capsys.readouterr().err
     assert result["labelled"] == "blind" and result["min_cover"] == 0.95
@@ -327,11 +336,11 @@ def test_pixelated_share_counts_overlaps_once() -> None:
 
 
 def test_only_the_output_region_is_detected_and_pixelated() -> None:
-    fake = FakeDetectors([FACE, Box("plate", 3000, 1000, 80, 20, 0.9)])
+    fake = FakeDetectors([FACE, Box("face", 3000, 1000, 90, 90, 0.9)])
     full = np.zeros((2160, 3840, 3), np.uint8)
     windows = [Window("16:9", 0, 0, 2000, 1125, 0.96), Window("9:16", 500, 0, 632, 1124, 1.7)]
     found = areas_at(fake, lambda t: full, 1.0, 1, S, windows)  # type: ignore[arg-type]  # a fake
-    assert len(found) == 1 and found[0][2] <= 2000  # the plate at x 3000 is outside: dropped
+    assert len(found) == 1 and found[0][2] <= 2000  # the face at x 3000 is outside: dropped
     assert areas_at(fake, lambda t: full, 1.0, 1, S, []) == []  # type: ignore[arg-type]
 
 

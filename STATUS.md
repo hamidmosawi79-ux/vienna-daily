@@ -580,3 +580,44 @@ their own git worktree and log the commit SHA.
   counted with their times (proof.json refused_not_shown). Second review pass: a refused plate
   inside a larger flagged box is its own flag; a close-up face cut at the neck is pixelated.
   Existing proof masks no longer match: the proof must be re-run.
+- 2026-12-15: privacy policy v5 (lead review of the -03 proof, s001): only what is identifiable
+  at OUTPUT size is pixelated: faces >= 40 px tall, heads of people >= 240 px, plates >= 40 px
+  wide on a vehicle, plate zones of vehicles >= 100 px wide (`need`, `accept` in privacy.yaml).
+  The refused_* flags of v4 are gone; a flag is now a large enough candidate at most 0.05 below
+  its score. The box in the sky (s001, 145.94 s) was LPD-YuNet (a "plate" of 489 x 325 px, score
+  0.39); the ones on windows were YuNet "faces" with no person (0.20 to 0.58).
+  Numbers, and what it gives up (8 of 17 faces >= 24 px hidden, before 17): docs/MODELS.md.
+  Plan -03, stored boxes: 895 flags -> 0 shown, 116 short ones counted; masks 5.3 -> 3.8 %.
+  `render.proof --shots s001,s004` proves single shots into `<plan>-sample` (never the proof).
+  STOP: the full proof is not re-run before the lead approves the sample.
+  privacy-engineer review of PR #72 (no blocker, 6 should fix). Fixed: a plate that another
+  vehicle holds too no longer switches off a plate zone; a bust's head is sized by its width;
+  strongly overlapping cars keep their own zones (second pass);
+  refused boxes are counted on the summary; a migrated v4 file gets the 95 % face gate; tests
+  for the mask key and the zone. Open, the lead's call (they change the sizes): people cut by
+  the frame edge below 240 px, and masks that flicker when a person moves around the minimum.
+- 2026-12-17: the lead chose lower sizes in PR #72: faces >= 24 px, heads of people >= 145 px
+  (plates and vehicles unchanged). Measured at 82beba8 (log
+  `D:\ViennaDaily-wt\measure-82beba8.log`): faces 14/17 = 82.4 %, so the 95 % face gate FAILS
+  (with 40 px only 4 faces counted, 4/4); plates 69/69; pixelated 5.5 % / 5.4 % of the output.
+- 2026-12-17: the 3 missed faces (f025 twice, f042) had been found, then dropped as too small or
+  covered too low. Lead: fix both the blur and the proof (PR #72): people count by head size too
+  (a standing person from about 109 px), head margin 25 %, the proof flags every found face or
+  head from 14 px that is not fully covered. Measured at e0e92ca (log
+  `D:\ViennaDaily-wt\measure-e0e92ca.log`): faces 17/17, plates 69/69, the 95 % gates pass
+  (unchanged); pixelated 5.6 % / 5.4 %. Not blind: the fixes were made for these faces.
+  privacy-engineer review, fixed: doubtful people are counted as refused by the same size rule;
+  found faces seen in < proof.min_seen frames are counted apart with their times (not shown: lead
+  rule 2026-12-14); a bust's flag shows its real head size. Open (low): lone faces of 14-23 px
+  with a score of 0.35-0.74 and doubtful faces covered 50-94 % are neither flagged nor counted.
+  STOP: no merge and no full proof before the lead approves the new 3-shot sample.
+- 2026-12-18: fewer plate zones (lead: the blur is still too large), privacy.yaml v6. On the
+  stored -03 boxes plate zones were 92 % of the pixelated area. Tried: no zone on a car >= 300 px
+  with no plate found (6824fd0, log `D:\ViennaDaily-wt\measure-6824fd0.log`): plates 63/69 =
+  91.3 %, the gate FAILED (five real plates on close cars were never found), so it was removed.
+  A smaller zone was not tried: sure plates lie all over the car box (only 86 % inside it).
+  Kept (a2e8f91, log `D:\ViennaDaily-wt\measure-a2e8f91.log`): vehicles need 140 px for a zone
+  (was 100), a found plate replaces its zone from 0.45 (was 0.6). Faces 17/17, plates 68/69 =
+  98.6 % (f023, a 47 px plate, 21 % covered, not flagged); pixelated 16:9 / 9:16 5.6 / 5.4 ->
+  5.3 / 5.0 %. New 3-shot sample (s001, s004, s005; log `D:\ViennaDaily-wt\sample-a2e8f91.log`).
+  STOP: no merge and no full proof before the lead approves this sample.

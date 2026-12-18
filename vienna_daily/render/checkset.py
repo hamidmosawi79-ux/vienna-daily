@@ -136,16 +136,16 @@ def judge(
     label: Label, windows: Sequence[Window], areas: Sequence[Rect], s: PrivacySettings
 ) -> tuple[bool, float]:
     """(counted, share hidden) of a label, in OUTPUT pixels: counted when the part of it inside
-    some output window is readable there (need: face width, plate height, at that window's
+    some output window is identifiable there (need: face height, plate width, at that window's
     scale); the share is the least covered of those parts. Outside every window: never in a
     video, not counted."""
-    need = s.need.min_face_px if label.kind == "face" else s.need.min_plate_height_px
+    need = s.need.face_min_px if label.kind == "face" else s.need.plate_min_px
     shares = []
     for window in windows:
         part = window.clip(label.box)
         if (
             part is not None
-            and (part[2] if label.kind == "face" else part[3]) * window.scale >= need
+            and (part[3] if label.kind == "face" else part[2]) * window.scale >= need
         ):
             shares.append(cover(part, areas))
     return bool(shares), min(shares, default=0.0)
@@ -172,6 +172,15 @@ def pixelated_share(areas: Sequence[Rect], size: tuple[int, int]) -> float:
     for x0, y0, x1, y1 in areas:
         mask[y0:y1, x0:x1] = True
     return float(mask.mean())
+
+
+def false_areas(areas: Sequence[Rect], labels: Sequence[Label]) -> list[Rect]:
+    """The pixelated areas that hold the centre of no labelled face or plate (of any size)."""
+    centres = [(x + w / 2, y + h / 2) for x, y, w, h in (label.box for label in labels)]
+    return [
+        (a, b, c, d) for a, b, c, d in areas
+        if not any(a <= x < c and b <= y < d for x, y in centres)
+    ]  # fmt: skip
 
 
 GATED = ("all", "plan")  # the recall gate must pass on every frame AND on the plan's own frames
@@ -230,7 +239,7 @@ def areas_at(
     """The pixelated areas of the frame at `time` as the render makes them: with --every 2 the
     frame itself is not detected and gets its neighbours' areas (held one frame). With
     `windows`, only the region around them is detected and pixelated (nothing else reaches a
-    video) and the fallbacks use their largest output scale. `flags` receives the near misses
+    video). `flags` receives the near misses
     the proof would flag on the detected frame(s) (masks.near_misses)."""
     image = frame_at(time)
     width, height = image.shape[1], image.shape[0]
@@ -246,7 +255,7 @@ def areas_at(
                  for b in detectors.detect(frame[y0:y1, x0:x1])]  # fmt: skip
         result = output_areas(found, s, (width, height), windows)
         if flags is not None:
-            flags.extend(near_misses(found, result, s, max(w.scale for w in windows), box, windows))
+            flags.extend(near_misses(found, result, s, box, windows))
         return result
 
     if every == 1:
@@ -521,12 +530,15 @@ def _measure(
     outcomes, areas = done.outcomes, done.areas
     tiles = []
     shares: dict[str, dict[str, float]] = {}  # frame -> profile -> share of the output
+    false: dict[str, dict[str, float]] = {}  # the same, of false_areas
     for frame in frames.frames:
         image = cv2.imread(str(folder / "frames" / f"{frame.id}.jpg"))
         if image is None:
             raise CheckSetError(f"{frame.id}.jpg is missing in {folder / 'frames'}")
         windows = done.windows[frame.id]
         shares[frame.id] = {w.profile: window_share(areas[frame.id], w) for w in windows}
+        wrong = false_areas(areas[frame.id], labels.labels[frame.id])
+        false[frame.id] = {w.profile: window_share(wrong, w) for w in windows}
         mine = [o for o in outcomes if o.frame == frame.id]
         tiles.append(tile(frame, image, mine, areas[frame.id], s, windows))
     for i, page in enumerate(pages(tiles), 1):
@@ -551,8 +563,10 @@ def _measure(
         part: dict[str, Any] = {"frames": len(ids), "gated": gated, "pixelated": {}}
         for profile in ("16:9", "9:16"):
             cost = [shares[i][profile] for i in sorted(ids) if profile in shares[i]]
+            wrong_cost = [false[i][profile] for i in sorted(ids) if profile in false[i]]
             part["pixelated"][profile] = {
                 "frames": len(cost),
+                "false_mean": sum(wrong_cost) / len(cost) if cost else math.nan,
                 "mean": sum(cost) / len(cost) if cost else math.nan,
                 "max": max(cost, default=math.nan),
             }
@@ -572,12 +586,12 @@ def _measure(
             print(f"{name} {kind}: {hidden}/{total} hidden = {shown} ({verdict})")
         result[name] = part
         for profile, c in part["pixelated"].items():
-            print(f"{name} pixelated {profile}: mean {c['mean']:.1%}, max {c['max']:.1%} of the "
-                  f"output ({c['frames']} frames)")  # fmt: skip
+            print(f"{name} pixelated {profile}: mean {c['mean']:.1%}, max {c['max']:.1%}, on no "
+                  f"label {c['false_mean']:.1%} of the output ({c['frames']} frames)")  # fmt: skip
     result["misses"] = [
         {"frame": o.frame, "kind": o.label.kind, "box": o.label.box, "share": o.share,
          "flagged": any(
-             (o.label.kind == "plate") == (b.kind == "refused_plate") and
+             (o.label.kind == "plate") == (b.kind == "near_plate") and
              cover(o.label.box, [_rect(near_target(b, s))]) >= 0.5
              for b in done.flags.get(o.frame, []))}
         for o in outcomes

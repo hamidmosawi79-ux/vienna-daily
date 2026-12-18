@@ -169,3 +169,45 @@ def test_privacy_version_3_gets_plausible_sizes_and_a_plate_margin() -> None:
     assert new["blur"] == {"plate_dilate": 0.2, "plate_min_pad_px": 6, "zone_dilate": 0.05,
                            "dilate": 0.4}  # fmt: skip
     assert upgrade("privacy", {"config_version": 3, "blur": None}, ValueError) == {"blur": None}
+
+
+def test_privacy_version_5_gets_fewer_plate_zones() -> None:
+    old = {"config_version": 5, "need": {"vehicle_min_px": 100, "face_min_px": 24},
+           "fallback": {"plate_keep_confidence": 0.6, "head_share": 0.22}}  # fmt: skip
+    new = upgrade("privacy", old, ValueError)
+    assert new["need"] == {"vehicle_min_px": 140, "face_min_px": 24}
+    assert new["fallback"] == {"plate_keep_confidence": 0.45, "head_share": 0.22}
+    own = {"config_version": 5, "need": {"vehicle_min_px": 90},
+           "fallback": {"plate_keep_confidence": 0.7}}  # fmt: skip
+    kept = upgrade("privacy", own, ValueError)  # values the user chose are kept
+    assert kept["need"] == {"vehicle_min_px": 90}
+    assert kept["fallback"] == {"plate_keep_confidence": 0.7}
+    assert upgrade("privacy", {"config_version": 5, "need": None}, ValueError) == {"need": None}
+
+
+def test_privacy_version_4_gets_the_output_size_policy() -> None:
+    old = {
+        "config_version": 4,
+        "detection": {"face_flag_min": 0.2},
+        "need": {"min_face_px": 12, "min_plate_height_px": 10},
+        "plausible": {"face_big_px": 60},
+        "fallback": {"margin": 0.7, "person_face_ratio": 0.085, "head_min_cover": 0.5,
+                     "head_share": 0.22, "plate_zone": [0.05, 0.35, 0.95, 1.0]},
+        "blur": {"dilate": 0.3, "zone_dilate": 0.05},
+        "check": {"min_recall_face": 0.93, "min_cover": 0.95},
+    }  # fmt: skip
+    new = upgrade("privacy", old, ValueError)
+    assert new["need"]["face_min_px"] == 24 and new["accept"]["face_alone"] == 0.75
+    assert "plausible" not in new
+    assert new["fallback"] == {
+        "head_share": 0.22,
+        "plate_zone": [0.0, 0.33, 1.0, 0.9],
+        "bust_head": 0.6,
+        "same_vehicle_iou": 0.6,
+    }
+    assert new["check"] == {"min_recall_face": 0.95, "min_cover": 0.95}
+    assert new["blur"] == {"head_dilate": 0.25, "dilate": 0.3}
+    strict = upgrade("privacy", {**old, "check": {"min_recall_face": 0.97}}, ValueError)
+    assert strict["check"]["min_recall_face"] == 0.97  # never lowered
+    shipped = yaml.safe_load((PROJECT_ROOT / "config" / "privacy.yaml").read_text("utf-8"))
+    assert new["need"] == shipped["need"] and new["accept"] == shipped["accept"]
