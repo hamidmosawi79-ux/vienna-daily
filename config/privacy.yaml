@@ -60,10 +60,6 @@ fallback:
                               # (vehicle_plate_ratio x vehicle height, this wide per height)
   same_vehicle_iou: 0.6       # ... AND no other vehicle holds that plate too (two boxes that
                               # overlap this much are one vehicle found twice)
-  vehicle_trust_px: 300       # OUTPUT px: a vehicle at least this wide on which no plate was
-                              # found at all gets NO zone, and the proof flags it "OPEN ZONE"
-                              # (lead 2026-12-18; plan -03: half of all zone area, mostly cars
-                              # seen from the side; a plate in view is about 120 px there)
   plate_zone: [0.0, 0.33, 1.0, 0.9]  # x0 y0 x1 y1 (shares of a vehicle box) that may hold a
                                      # plate (the labelled ones); pixelated when none was found
 

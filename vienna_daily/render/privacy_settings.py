@@ -85,8 +85,6 @@ class Fallback(_Strict):
     bust_head: float = Field(gt=0, le=2)  # the head is at least this share of the box's WIDTH
     vehicle_plate_ratio: float = Field(gt=0, le=1)
     plate_keep_confidence: float = Field(gt=0, lt=1)
-    vehicle_trust_px: float = Field(gt=0)  # OUTPUT px: a vehicle this wide with no plate found
-    # anywhere on it keeps its plate zone open (masks.no_plate_in_view), flagged on the proof
     plate_aspect: float = Field(gt=1)
     same_vehicle_iou: float = Field(gt=0, lt=1)  # two vehicle boxes overlapping this much: one
     plate_zone: tuple[float, float, float, float]

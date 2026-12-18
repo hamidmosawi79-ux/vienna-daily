@@ -664,24 +664,3 @@ def test_the_proof_reads_the_render_frames_with_real_ffmpeg(tmp_path: Path) -> N
     assert len(full) == 30 and len(half) == 15
     assert all(np.array_equal(f, full[2 * k]) for k, (_, f) in enumerate(half))
     assert half[1][0] == pytest.approx(2 / proof.OUTPUT_FPS)
-
-
-def test_an_open_plate_zone_is_its_own_flag(tmp_path: Path) -> None:
-    """Lead 2026-12-18: a close car with no plate found is not pixelated, so the proof shows its
-    zone; a doubtful plate on another car stays a flag of its own."""
-    long = a_plan(tmp_path).shots[0]
-    shot = long.model_copy(update={"end": long.start + 0.4})  # 6 detected frames
-    width = S.fallback.vehicle_trust_px / WIDE.scale
-    boxes = [
-        Box("vehicle", 1000, 800, width, 500, 0.9),  # no plate found on it: open zone
-        Box("vehicle", 2400, 800, 260, 400, 0.9),  # too narrow for its zone: 130 px
-        Box("plate", 2450, 1000, 130, 30, NEAR_PLATE),
-    ]
-    result = proof.prove_shot(shot, [WIDE], frames_of(), FakeDetectors(boxes), S, SIZE)  # type: ignore[arg-type]
-    assert sorted(t.last.kind for t in result.people) == ["near_plate", "near_vehicle"]
-    open_zone = next(t for t in result.people if t.last.kind == "near_vehicle")
-    assert "OPEN ZONE" in open_zone.caption and f"vehicle {S.fallback.vehicle_trust_px:.0f}px" in (
-        open_zone.caption
-    )
-    assert not proof.same_class(open_zone.last, Box("near_plate", 0, 0, 1, 1, 0.5))
-    assert proof.same_class(Box("near_face", 0, 0, 1, 1, 0.5), Box("near_person", 0, 0, 1, 1, 0.5))

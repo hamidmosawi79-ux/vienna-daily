@@ -286,16 +286,15 @@ def _privacy_4_to_5(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _privacy_5_to_6(data: dict[str, Any]) -> dict[str, Any]:
-    """Version 6 (lead 2026-12-18): fewer and smaller plate zones. A close vehicle with no plate
-    found on it keeps its zone open (`fallback.vehicle_trust_px`, flagged on the proof); the
-    shipped `need.vehicle_min_px` 100 becomes 140 and `fallback.plate_keep_confidence` 0.6
-    becomes 0.45. Values a user changed are kept."""
+    """Version 6 (lead 2026-12-18): fewer plate zones. The shipped `need.vehicle_min_px` 100
+    becomes 140 and `fallback.plate_keep_confidence` 0.6 becomes 0.45. Values a user changed
+    are kept."""
     need, fallback = data.get("need"), data.get("fallback")
     if not (isinstance(need, Mapping) and isinstance(fallback, Mapping)):
         return data  # the parser reports the problem
     shipped = {("need", "vehicle_min_px"): (100, 140),
                ("fallback", "plate_keep_confidence"): (0.6, 0.45)}  # fmt: skip
-    new = {"need": dict(need), "fallback": {"vehicle_trust_px": 300, **fallback}}
+    new = {"need": dict(need), "fallback": dict(fallback)}
     for (section, key), (old, value) in shipped.items():
         if new[section].get(key) == old:
             new[section][key] = value

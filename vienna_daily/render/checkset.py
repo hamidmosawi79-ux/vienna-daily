@@ -40,15 +40,7 @@ from vienna_daily.contracts.base import describe_errors
 from vienna_daily.core import ConfigError, build_paths, load_config
 from vienna_daily.ingest.index import fingerprint
 from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
-from vienna_daily.render.masks import (
-    PLATE_LIKE,
-    Rect,
-    cover,
-    hold,
-    near_misses,
-    near_target,
-    output_areas,
-)
+from vienna_daily.render.masks import Rect, cover, hold, near_misses, near_target, output_areas
 from vienna_daily.render.privacy_settings import PrivacySettings, load_privacy_settings
 from vienna_daily.render.windows import Window, WindowError, frame_windows, region
 from vienna_daily.scenes.analysis import AnalysisError, Tools
@@ -599,7 +591,7 @@ def _measure(
     result["misses"] = [
         {"frame": o.frame, "kind": o.label.kind, "box": o.label.box, "share": o.share,
          "flagged": any(
-             (o.label.kind == "plate") == (b.kind in PLATE_LIKE) and
+             (o.label.kind == "plate") == (b.kind == "near_plate") and
              cover(o.label.box, [_rect(near_target(b, s))]) >= 0.5
              for b in done.flags.get(o.frame, []))}
         for o in outcomes

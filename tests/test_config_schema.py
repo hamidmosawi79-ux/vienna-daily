@@ -176,13 +176,12 @@ def test_privacy_version_5_gets_fewer_plate_zones() -> None:
            "fallback": {"plate_keep_confidence": 0.6, "head_share": 0.22}}  # fmt: skip
     new = upgrade("privacy", old, ValueError)
     assert new["need"] == {"vehicle_min_px": 140, "face_min_px": 24}
-    assert new["fallback"] == {"vehicle_trust_px": 300, "plate_keep_confidence": 0.45,
-                               "head_share": 0.22}  # fmt: skip
+    assert new["fallback"] == {"plate_keep_confidence": 0.45, "head_share": 0.22}
     own = {"config_version": 5, "need": {"vehicle_min_px": 90},
-           "fallback": {"plate_keep_confidence": 0.7, "vehicle_trust_px": 500}}  # fmt: skip
+           "fallback": {"plate_keep_confidence": 0.7}}  # fmt: skip
     kept = upgrade("privacy", own, ValueError)  # values the user chose are kept
     assert kept["need"] == {"vehicle_min_px": 90}
-    assert kept["fallback"] == {"plate_keep_confidence": 0.7, "vehicle_trust_px": 500}
+    assert kept["fallback"] == {"plate_keep_confidence": 0.7}
     assert upgrade("privacy", {"config_version": 5, "need": None}, ValueError) == {"need": None}
 
 
@@ -205,7 +204,6 @@ def test_privacy_version_4_gets_the_output_size_policy() -> None:
         "plate_zone": [0.0, 0.33, 1.0, 0.9],
         "bust_head": 0.6,
         "same_vehicle_iou": 0.6,
-        "vehicle_trust_px": 300,  # version 6
     }
     assert new["check"] == {"min_recall_face": 0.95, "min_cover": 0.95}
     assert new["blur"] == {"head_dilate": 0.25, "dilate": 0.3}

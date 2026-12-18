@@ -61,7 +61,6 @@ from vienna_daily.ingest.settings import load_ingest_settings
 from vienna_daily.render.detectors import Box, DetectorError, Detectors, versions
 from vienna_daily.render.inputs import RenderInputError, approved_plan, check_sources
 from vienna_daily.render.masks import (
-    PLATE_LIKE,
     Rect,
     found_small,
     near_misses,
@@ -134,7 +133,7 @@ class Track:
 
 
 WHAT = {"near_face": "NEAR FACE", "near_person": "NEAR PERSON",
-        "near_plate": "NEAR PLATE", "near_vehicle": "OPEN ZONE (no plate found)"}  # fmt: skip
+        "near_plate": "NEAR PLATE"}  # fmt: skip
 
 
 SIZE_RATIO = 2.0  # a distance match needs widths within this factor (same kind, like size)
@@ -156,9 +155,8 @@ def alike(a: Box, b: Box) -> bool:
 
 
 def same_class(a: Box, b: Box) -> bool:
-    """Both plates, both open plate zones, or both faces / people: a plate inside a larger box
-    is its own flag."""
-    return a.kind == b.kind or (a.kind not in PLATE_LIKE and b.kind not in PLATE_LIKE)
+    """Both plates, or both faces / people: a plate inside a larger box is its own flag."""
+    return (a.kind == "near_plate") == (b.kind == "near_plate")
 
 
 def follow(tracks: list[Track], people: Sequence[Box], index: int, s: PrivacySettings
@@ -328,11 +326,7 @@ def prove_shot(
             track.sure = track.sure or any((b.x, b.y, b.w, b.h) in sure for b in members)
             face = max(near_px(b, s, scale) for b in members)  # not the union's size
             if face > track.head_px:  # this near miss's best frame so far: its tile
-                size_of = {
-                    "near_plate": "plate",
-                    "near_person": "head",
-                    "near_vehicle": "vehicle",
-                }.get(one.kind, "face")
+                size_of = {"near_plate": "plate", "near_person": "head"}.get(one.kind, "face")
                 track.caption = (f"{shot.id} {name} {at:.2f}s {WHAT[one.kind]} {NUMBER} score "
                                  f"{one.score:.2f} {size_of} {face:.0f}px")  # fmt: skip
                 track.head_px, track.at = face, at

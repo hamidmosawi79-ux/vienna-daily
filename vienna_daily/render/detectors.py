@@ -47,11 +47,10 @@ DETECTOR_VERSION = "8"  # 2: YOLOX tiles; 3: small tiles; 4: faces only; 5: unio
 # 8: YuNet input padded to a multiple of 64 too
 
 # near_face / near_person: found with a score between the flag minimum and the threshold.
-# render/masks.judge_boxes decides what counts, and what is a near miss (near_plate too; an
-# open plate zone is near_vehicle, render/masks.open_zones): those
+# render/masks.judge_boxes decides what counts, and what is a near miss (near_plate too): those
 # are never pixelated, the proof flags them when uncovered.
 Kind = Literal["face", "plate", "person", "vehicle", "near_face", "near_person",
-               "near_plate", "near_vehicle"]  # fmt: skip
+               "near_plate"]  # fmt: skip
 PERSON = 0
 VEHICLES = frozenset({2, 3, 5, 7})  # COCO car, motorcycle, bus, truck
 YOLOX_SIZE = 640
