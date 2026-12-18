@@ -95,3 +95,10 @@ licence (see the rule above).
 
 Record it in this table first: publisher, weight licence (with the licence file committed next
 to the model), training data, and the SHA-256 in the code. Then the separate review.
+
+Fewer plate zones (lead 2026-12-18, privacy.yaml v6): `need.vehicle_min_px` 100 -> 140 and
+`fallback.plate_keep_confidence` 0.6 -> 0.45. Measured at a2e8f91, same check set, not blind:
+faces 17 of 17, plates 68 of 69 = 98.6 % (missed: f023, 47 x 14 source px, 21 % covered, not
+flagged); pixelated in all, 16:9 / 9:16: 5.3 % / 5.0 %. Rejected: no plate zone on a vehicle at
+least 300 px wide with no plate found (plates 63 of 69 = 91.3 %: LPD-YuNet misses plates on close
+cars too).

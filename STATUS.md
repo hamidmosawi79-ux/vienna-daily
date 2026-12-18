@@ -611,3 +611,13 @@ their own git worktree and log the commit SHA.
   rule 2026-12-14); a bust's flag shows its real head size. Open (low): lone faces of 14-23 px
   with a score of 0.35-0.74 and doubtful faces covered 50-94 % are neither flagged nor counted.
   STOP: no merge and no full proof before the lead approves the new 3-shot sample.
+- 2026-12-18: fewer plate zones (lead: the blur is still too large), privacy.yaml v6. On the
+  stored -03 boxes plate zones were 92 % of the pixelated area. Tried: no zone on a car >= 300 px
+  with no plate found (6824fd0, log `D:\ViennaDaily-wt\measure-6824fd0.log`): plates 63/69 =
+  91.3 %, the gate FAILED (five real plates on close cars were never found), so it was removed.
+  A smaller zone was not tried: sure plates lie all over the car box (only 86 % inside it).
+  Kept (a2e8f91, log `D:\ViennaDaily-wt\measure-a2e8f91.log`): vehicles need 140 px for a zone
+  (was 100), a found plate replaces its zone from 0.45 (was 0.6). Faces 17/17, plates 68/69 =
+  98.6 % (f023, a 47 px plate, 21 % covered, not flagged); pixelated 16:9 / 9:16 5.6 / 5.4 ->
+  5.3 / 5.0 %. New 3-shot sample (s001, s004, s005; log `D:\ViennaDaily-wt\sample-a2e8f91.log`).
+  STOP: no merge and no full proof before the lead approves this sample.
