@@ -265,7 +265,7 @@ def test_the_summary_page_ranks_shots_by_flagged_people() -> None:
     for i, p in enumerate(shots[:75]):
         p.people = [proof.Track(Box("person", 0, 0, 1, 1, 1), 0, 20, 1)] * (i % 3 + 1)
     pages = proof.summary_pages(shots)
-    assert len(pages) == 2 and pages[0].shape == (3 * 360, 4 * 640, 3)
+    assert len(pages) == 2 and pages[0].shape == (3 * 360 + proof.LEGEND_H, 4 * 640, 3)
     assert len(proof.summary_pages(shots[75:])) == 1  # nothing flagged: still one page
 
 
@@ -305,7 +305,28 @@ def test_a_shot_gives_three_frames_and_one_tile_per_near_miss(
 def test_pages_hold_twelve_tiles() -> None:
     tile = np.zeros((proof.TILE[1], proof.TILE[0], 3), np.uint8)
     sheets = proof.pages([tile] * 13)
-    assert len(sheets) == 2 and sheets[0].shape == (3 * 360, 4 * 640, 3)
+    assert len(sheets) == 2 and sheets[0].shape == (3 * 360 + proof.LEGEND_H, 4 * 640, 3)
+    assert proof.summary_pages([])[0].shape == sheets[0].shape  # every page the same size
+
+
+def test_every_page_has_a_legend_and_each_kind_its_own_colour() -> None:
+    """Lead 2026-12-18: with one colour for every blurred area the sheet could not be read."""
+    tile = np.zeros((proof.TILE[1], proof.TILE[0], 3), np.uint8)
+    (sheet,) = proof.pages([tile])
+    strip = sheet[-proof.LEGEND_H :]
+    assert np.array_equal(strip, proof.legend(sheet.shape[1])) and strip.any()
+    assert np.array_equal(proof.summary_pages([])[0][-proof.LEGEND_H :], strip)
+    colours = [c for c, _ in proof.LEGEND]
+    assert len(set(colours)) == len(colours) == 6  # four kinds, the flag, the video's edge
+    for colour in colours:  # each colour is drawn in the legend
+        assert (strip == colour).all(axis=2).any()
+    image = np.zeros((1080, 1920, 3), np.uint8)
+    window = Window("16:9", 0, 0, 1920, 1080, 1.0)
+    areas = [("face", (100, 100, 200, 200)), ("plate_zone", (900, 500, 1300, 700))]
+    drawn = proof._tile(image, (0, 0), [window], areas, [], "x")  # type: ignore[arg-type]
+    for kind in ("face", "plate_zone"):
+        assert (drawn == proof.AREA_COLOURS[kind][0]).all(axis=2).any()
+    assert not (drawn == proof.AREA_COLOURS["plate"][0]).all(axis=2).any()
 
 
 def test_the_page_spool_writes_each_page_as_soon_as_it_is_full(tmp_path: Path) -> None:

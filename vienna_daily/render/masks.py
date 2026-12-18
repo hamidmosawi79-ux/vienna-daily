@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 import cv2
 import numpy as np
@@ -36,6 +36,7 @@ from vienna_daily.render.privacy_settings import PrivacySettings
 from vienna_daily.render.windows import Window, region
 
 Rect = tuple[int, int, int, int]  # x0, y0, x1, y1 in source pixels, x1/y1 exclusive
+AreaKind = Literal["face", "head", "plate", "plate_zone"]  # what made a pixelated area
 
 
 def _grow(
@@ -166,22 +167,33 @@ def frame_areas(
 ) -> list[Rect]:  # fmt: skip
     """The areas to pixelate in one frame (width, height = size), grown by the margin. The
     minimum sizes in `need` are output pixels of `windows` (none: the frame at scale 1)."""
+    return [r for _, r in labelled_areas(boxes, s, size, windows)]
+
+
+def labelled_areas(
+    boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int],
+    windows: Sequence[Window] = (),
+) -> list[tuple[AreaKind, Rect]]:  # fmt: skip
+    """`frame_areas` with what made each area (the proof sheet colours them apart)."""
     counted = judge_boxes(boxes, s, windows)
     plates = [b for b in counted if b.kind == "plate"]
     vehicles = [b for b in boxes if b.kind == "vehicle"]
     head_pad = (s.blur.dilate, s.blur.min_pad_px)
     plate_pad = (s.blur.plate_dilate, s.blur.plate_min_pad_px)
-    grown = [_grow(p.x, p.y, p.w, p.h, plate_pad, size) for p in plates]
+    grown: list[tuple[AreaKind, Rect | None]] = [
+        ("plate", _grow(p.x, p.y, p.w, p.h, plate_pad, size)) for p in plates
+    ]
     for b in counted:
         if b.kind == "face":
-            grown.append(_grow(b.x, b.y, b.w, b.h, head_pad, size))
+            grown.append(("face", _grow(b.x, b.y, b.w, b.h, head_pad, size)))
         elif b.kind == "person":
-            grown.append(_grow(*head_area(b, s), (s.blur.head_dilate, s.blur.min_pad_px), size))
+            head = _grow(*head_area(b, s), (s.blur.head_dilate, s.blur.min_pad_px), size)
+            grown.append(("head", head))
         elif b.kind == "vehicle":
             zone = plate_zone(b, s)
             if not any(_replaces_zone(p, b, zone, s) for p in _own_plates(b, plates, vehicles, s)):
-                grown.append(_grow(*zone, (0.0, 0.0), size))
-    return [r for r in grown if r is not None]
+                grown.append(("plate_zone", _grow(*zone, (0.0, 0.0), size)))
+    return [(k, r) for k, r in grown if r is not None]
 
 
 def _same_box(a: Box, b: Box, least: float) -> bool:
@@ -285,13 +297,20 @@ def output_areas(
 ) -> list[Rect]:
     """The areas to pixelate, only inside the region of the output windows (nothing else
     reaches a video)."""
+    return [r for _, r in output_labelled_areas(boxes, s, size, windows)]
+
+
+def output_labelled_areas(
+    boxes: Sequence[Box], s: PrivacySettings, size: tuple[int, int], windows: Sequence[Window]
+) -> list[tuple[AreaKind, Rect]]:
+    """`output_areas` with what made each area."""
     box = region(windows)
     if box is None:
         return []
     x0, y0, x1, y1 = box
-    inside = [(max(a, x0), max(b, y0), min(c, x1), min(d, y1))
-              for a, b, c, d in frame_areas(boxes, s, size, windows)]  # fmt: skip
-    return [r for r in inside if r[2] > r[0] and r[3] > r[1]]
+    inside = [(k, (max(a, x0), max(b, y0), min(c, x1), min(d, y1)))
+              for k, (a, b, c, d) in labelled_areas(boxes, s, size, windows)]  # fmt: skip
+    return [(k, r) for k, r in inside if r[2] > r[0] and r[3] > r[1]]
 
 
 def hold(per_frame: Sequence[Sequence[Rect] | None], frames: int) -> list[list[Rect]]:

@@ -621,3 +621,10 @@ their own git worktree and log the commit SHA.
   98.6 % (f023, a 47 px plate, 21 % covered, not flagged); pixelated 16:9 / 9:16 5.6 / 5.4 ->
   5.3 / 5.0 %. New 3-shot sample (s001, s004, s005; log `D:\ViennaDaily-wt\sample-a2e8f91.log`).
   STOP: no merge and no full proof before the lead approves this sample.
+- 2026-12-18: PR #72 merged (66fba67) after the lead approved the 3-shot sample. Lead's new
+  policy (small blur: tight plate boxes, oval face blur from 60 px output, no plate zones, under
+  1 % blurred) comes in small PRs: legend, measurements, plate detectors, new blur, Stage 6
+  penalty. First: the proof sheet colours each blurred area by kind (face green, head yellow,
+  found plate cyan, plate zone orange; flag magenta, video edge white) with a legend below
+  every page. The lead marks signs and posters (negative examples) on a local sheet in
+  data/work/privacy_check/negatives.
