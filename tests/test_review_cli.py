@@ -108,6 +108,7 @@ def test_reviewed_output_checks_hash_manifest_identity_and_qa(tmp_path: Path) ->
 
     assert reviewed.video.sha256 == file_ref("video", video).sha256
     assert reviewed.successful_qa == ("profile", "audio")
+    assert not reviewed.blurred
 
 
 @pytest.mark.parametrize(
@@ -164,7 +165,9 @@ def test_prepare_writes_one_create_only_plan_per_profile_and_platform(tmp_path: 
     assert plan.caption.sha256 == file_ref("caption", caption_path).sha256
     assert package.status == "pending_review"
     assert package.plans[0].sha256 == file_ref("publish_plan", plan_path).sha256
-    assert "nothing was uploaded" in (folder / "review.md").read_text(encoding="utf-8").lower()
+    report = (folder / "review.md").read_text(encoding="utf-8")
+    assert "nothing was uploaded" in report.lower()
+    assert "Privacy blur: OFF" in report  # the manifest names no detection models
 
     original = plan_path.read_bytes()
     with pytest.raises(ReviewError, match="nothing was overwritten"):

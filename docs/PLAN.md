@@ -94,6 +94,10 @@ Rules: coverage ≥ 90%, ruff + mypy clean, CI green, small logical commits.
 - **Never upscale:** fail if the crop source is smaller than the profile's target size.
 - **Privacy:** face and licence-plate blur at render. Detection runs on the SOURCE resolution,
   never the 540p proxies (small faces and plates are missed at 540p; lead, 2026-12-06).
+- **Blur switch (lead, 2026-12-24):** `enabled: false` in `config/privacy.yaml` turns the blur
+  off until the lead has watched the first videos and decided. The render then pixelates
+  nothing and needs no proof; `review.md` says "Privacy blur: OFF". `enabled: true` restores
+  everything below.
 - **Privacy proof review:** `python -m vienna_daily.render.proof --plan PLAN` writes proof sheets
   and masks; a person must inspect every sheet before final render, which requires the explicit
   `--privacy-proof-reviewed` flag. The menu asks for the same confirmation before invoking it.

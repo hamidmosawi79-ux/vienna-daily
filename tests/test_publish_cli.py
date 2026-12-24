@@ -149,3 +149,25 @@ def test_a_publish_error_is_reported(
     monkeypatch.setattr(cli, "publish", refuse)
     assert cli.main(["--plan", str(setup["plan"])]) == 1
     assert "No enabled publisher" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("models", "line"),
+    [({"yunet.onnx": SHA}, "on"), ({}, "OFF: faces and number plates are visible")],
+)
+def test_the_blur_state_of_the_video_is_shown(
+    tmp_path: Path, setup: dict[str, Any], capsys: Any, models: dict[str, str], line: str
+) -> None:
+    from test_review_cli import render_output
+
+    from vienna_daily.contracts import RenderManifest
+
+    assert cli.main(["--plan", str(setup["plan"])]) == 0
+    assert "Privacy blur: unknown" in capsys.readouterr().out  # no manifest beside the video
+    video, _, _ = render_output(tmp_path / "other")
+    manifest = RenderManifest.model_validate_json(video.with_suffix(".json").read_bytes())
+    (tmp_path / "long_16x9.json").write_text(
+        manifest.model_copy(update={"models": models}).model_dump_json(), encoding="utf-8"
+    )
+    assert cli.main(["--plan", str(setup["plan"])]) == 0
+    assert f"Privacy blur: {line}" in capsys.readouterr().out

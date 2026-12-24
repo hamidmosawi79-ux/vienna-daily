@@ -628,3 +628,7 @@ their own git worktree and log the commit SHA.
   found plate cyan, plate zone orange; flag magenta, video edge white) with a legend below
   every page. The lead marks signs and posters (negative examples) on a local sheet in
   data/work/privacy_check/negatives.
+- 2026-12-24: the lead switched the face and plate blur OFF for now (`enabled: false` in
+  config/privacy.yaml, version 7), to decide after watching the first videos. The render needs
+  no proof while it is off; the small-blur work (measurements, plate detectors, new blur) waits
+  for that decision. Turning it on again: `enabled: true`, then a proof run per plan.

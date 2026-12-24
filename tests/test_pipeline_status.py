@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -36,7 +37,7 @@ def where(tmp_path: Path) -> Where:
         tmp_path / "output",
         ("youtube", "tiktok"),
         ("long_16x9", "vertical_9x16"),
-        load_privacy_settings(),
+        load_privacy_settings().model_copy(update={"enabled": True}),
     )
 
 
@@ -89,13 +90,18 @@ def proof_done(where: Where, sha: str = SHA) -> Path:
     return folder
 
 
-def rendered(where: Where, sha: str = SHA, platforms: tuple[str, ...] | None = None) -> None:
+def rendered(
+    where: Where, sha: str = SHA, platforms: tuple[str, ...] | None = None, blur: bool = True
+) -> None:
+    models = {"yunet.onnx": "e" * 64} if blur else {}
     for platform in platforms or where.platforms:
         folder = where.output_dir / platform / f"daily_fact_{DAY}"
         folder.mkdir(parents=True)
         for profile in where.profiles:
             (folder / f"{profile}.mp4").write_bytes(b"v")
-            (folder / f"{profile}.json").write_text(json.dumps({"plan": {"sha256": sha}}))
+            (folder / f"{profile}.json").write_text(
+                json.dumps({"plan": {"sha256": sha}, "models": models})
+            )
 
 
 def reviewed(
@@ -455,3 +461,35 @@ def test_output_to_a_legacy_code_page_does_not_crash(monkeypatch: pytest.MonkeyP
     print("\u010c")
     stream.flush()
     assert raw.getvalue().decode("utf-8").strip() == "\u010c"
+
+
+def test_with_the_blur_off_no_proof_is_needed(
+    where: Where, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    off = replace(where, privacy=where.privacy.model_copy(update={"enabled": False}))
+    facts(off, "approved")
+    plans(monkeypatch, off, "approved")
+    found = steps(off, DAY)
+    assert (found[3].state, found[4].state) == ("DONE", "TODO")
+    assert "switched off" in found[3].detail
+    assert found[4].command.endswith(PLAN) and "without privacy blur" in found[4].detail
+    rendered(off, blur=False)
+    found = steps(off, DAY)
+    assert "switched off" in found[3].detail  # never "reviewed"
+    assert found[4].state == "DONE" and "without privacy blur" in found[4].detail
+    reviewed(off, {})
+    assert "privacy blur OFF" in steps(off, DAY)[5].detail
+    on = replace(off, privacy=where.privacy)  # switched on again: these videos do not count
+    found = steps(on, DAY)
+    assert (found[4].state, found[5].state) == ("LEAD", "WAIT")
+    assert "WITHOUT privacy blur" in found[4].detail and "reviewed" not in found[3].detail
+
+
+def test_a_blurred_render_stays_reviewed_when_the_blur_is_switched_off(
+    where: Where, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    off = replace(where, privacy=where.privacy.model_copy(update={"enabled": False}))
+    facts(off, "approved")
+    plans(monkeypatch, off, "approved")
+    rendered(off)
+    assert "reviewed" in steps(off, DAY)[3].detail

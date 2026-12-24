@@ -68,7 +68,12 @@ class RenderManifest(Contract):
     fact: FileRef  # the approved fact file (sha256 set)
     sources: tuple[FileRef, ...] = Field(min_length=1)  # fingerprint set, read only
     shots: tuple[RenderedShot, ...] = Field(min_length=1)
-    models: dict[str, str] = Field(default_factory=dict)  # detector file -> its sha256
+    models: dict[str, str] = Field(default_factory=dict)  # detector file -> its sha256; {}: no blur
     blurred: dict[str, int] = Field(default_factory=dict)  # e.g. faces, plates, vehicles
     output: FileRef  # the video (sha256 set)
     qa: tuple[QaCheck, ...] = ()
+
+    @property
+    def privacy_blur(self) -> bool:
+        """False: rendered with the privacy blur switched off (no detectors were used)."""
+        return bool(self.models)
