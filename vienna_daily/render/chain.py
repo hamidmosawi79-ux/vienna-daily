@@ -10,6 +10,8 @@ Per shot, in plan order:
    (`blur.hold_frames`, the same rule as masks.hold), then irreversible pixelation
    (render/masks.py; docs/MODELS.md for the known face limit). Every shot's masks are checked
    (plan, models, privacy settings, frame grid) before the first frame is encoded.
+   With the blur switched off (`enabled: false` in config/privacy.yaml) the chain is given no
+   masks (None) and this step only passes the frames on: nothing is pixelated.
 3. For each profile that uses the shot: its window is cut out and scaled to the profile size
    (16:9 never upscales; 9:16 at most `crop.max_upscale_9x16`, as planned), the section fade
    is applied, then FFmpeg applies the configured 3D LUT and composites the profile-sized
@@ -166,19 +168,20 @@ def privacy_frames(
     shot: Shot,
     windows: Sequence[Window],
     frames: Frames,
-    masks: ShotMasks,
+    masks: ShotMasks | None,
     s: PrivacySettings,
     stats: ShotStats,
 ) -> Iterator[np.ndarray[Any, Any]]:
-    """The shot's region frames, pixelated with the proof's masks, at the output rate."""
+    """The shot's region frames, pixelated with the proof's masks, at the output rate
+    (`masks` None: the blur is switched off, the frames are passed on as they are)."""
     box = region(windows)
     if box is None:
         raise ChainError(f"shot {shot.id} has no output window")
     x0, y0 = box[0], box[1]
     every, reach = s.detection.every_nth_frame, s.blur.hold_frames
-    stats.found = masks.found(s, windows)
 
     def detect(i: int, image: np.ndarray[Any, Any]) -> list[Rect] | None:
+        assert masks is not None  # only called when the blur is on
         k = i // every
         if k >= len(masks.areas):
             return None  # the proof read one frame less: covered by `reach` or refused
@@ -193,6 +196,12 @@ def privacy_frames(
             raise ChainError(str(exc)) from None
 
     total = round((shot.end - shot.start) * OUTPUT_FPS)
+    if masks is None:
+        for image in exactly(images(), total, shot):
+            stats.frames += 1
+            yield image
+        return
+    stats.found = masks.found(s, windows)
     for image, areas in held(exactly(images(), total, shot), detect, every, reach):
         own = np.array(image)  # the stream's buffer is read-only
         pixelate(own, [(a - x0, b - y0, c - x0, d - y0) for a, b, c, d in areas], s)
@@ -489,7 +498,7 @@ def render_videos(
     plan: ShotPlan,
     profiles: Mapping[str, RenderProfile],
     frames: Frames,
-    masks: MaskStore,
+    masks: MaskStore | None,
     s: PrivacySettings,
     v: VideoSettings,
     tools: Tools,
@@ -555,7 +564,7 @@ def _render_videos(
     plan: ShotPlan,
     profiles: Mapping[str, RenderProfile],
     frames: Frames,
-    masks: MaskStore,
+    masks: MaskStore | None,
     s: PrivacySettings,
     v: VideoSettings,
     tools: Tools,
@@ -571,7 +580,7 @@ def _render_videos(
     loaded: dict[str, ShotMasks] = {}
     try:  # every shot's masks are checked before anything is encoded
         for shot in plan.shots:
-            if shot.id in used:
+            if masks is not None and shot.id in used:
                 total = round((shot.end - shot.start) * OUTPUT_FPS)
                 loaded[shot.id] = masks.load(shot, s.detection.every_nth_frame, total)
     except MaskError as exc:
@@ -621,8 +630,8 @@ def _render_videos(
                                             total_frames[name],
                                             float(profiles[name].frame_rate),
                                         ))  # fmt: skip
-            for i, image in enumerate(privacy_frames(shot, windows, frames, loaded[shot.id], s,
-                                                     stat)):  # fmt: skip
+            for i, image in enumerate(privacy_frames(shot, windows, frames, loaded.get(shot.id),
+                                                     s, stat)):  # fmt: skip
                 for name, writer in writers.items():
                     out = to_output(image, box, window[name], writer.size)
                     g = gain(i, total, uses[name][1], ramp)

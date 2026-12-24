@@ -133,6 +133,7 @@ class Proof(_Strict):
 
 class PrivacySettings(_Strict):
     # config_version is checked and removed by core.config_schema.upgrade
+    enabled: bool  # false: the render pixelates nothing (and needs no proof)
     detection: Detection
     need: Need
     accept: Accept

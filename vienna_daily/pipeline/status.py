@@ -51,6 +51,7 @@ from vienna_daily.scenes.plan import PlanError, StoredPlan, stored_plans
 
 State = Literal["DONE", "LEAD", "TODO", "WAIT"]
 PY = r".venv\Scripts\python.exe -m"
+BLUR_OFF = "not needed: the blur is switched off (enabled: false in config/privacy.yaml)"
 
 
 @dataclass(frozen=True)
@@ -176,6 +177,8 @@ def plan(where: Where, day: str) -> tuple[Step, StoredPlan | None]:
 
 
 def proof(where: Where, item: StoredPlan | None) -> tuple[Step, bool]:
+    if not where.privacy.enabled:
+        return Step("privacy proof", "DONE", BLUR_OFF), True
     if item is None:
         return Step("privacy proof", "WAIT", "needs an approved shot plan"), False
     folder = proof_folder(where.work_dir, item.path)
@@ -234,13 +237,15 @@ def render(where: Where, day: str, item: StoredPlan | None, proof_ready: bool) -
         return Step("render", "DONE", f"{len(where.platforms) * len(where.profiles)} outputs"), True
     if not proof_ready:
         return Step("render", "WAIT", "needs an approved fact, plan and proof"), False
+    blur = where.privacy.enabled
     return (
         Step(
             "render",
             "TODO",
             f"{len(missing) * len(where.profiles)} outputs missing ({', '.join(missing)}); "
-            "only after you reviewed every proof sheet",
-            f"{PY} vienna_daily.render --plan {item.path.name} --privacy-proof-reviewed"
+            + ("only after you reviewed every proof sheet" if blur else "without privacy blur"),
+            f"{PY} vienna_daily.render --plan {item.path.name}"
+            + (" --privacy-proof-reviewed" if blur else "")
             + _only(where, missing),
         ),
         False,
@@ -365,7 +370,9 @@ def steps(where: Where, day: str) -> list[Step]:
     proof_step, proof_ready = proof(where, item)  # the proof needs only an approved plan
     render_item = item if fact_ok else None  # render refuses a plan without an approved fact
     render_step, rendered = render(where, day, render_item, proof_ready)
-    if rendered:  # from this plan, and the render needs --privacy-proof-reviewed
+    if (
+        rendered and where.privacy.enabled
+    ):  # from this plan, and the render needs --privacy-proof-reviewed
         proof_step = Step("privacy proof", "DONE", "reviewed (the render confirmed it)")
     review_step, approved = review(where, day, rendered)
     publish_step = publish(where, day, approved)

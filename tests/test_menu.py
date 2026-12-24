@@ -368,8 +368,9 @@ def test_later_stages_appear_only_when_their_command_exists(tmp_path: Path) -> N
 
 
 def test_privacy_proof_and_render_appear_only_when_their_entry_points_exist(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(menu, "privacy_blur_on", lambda: True)
     ctx, _, fake = context(tmp_path, answers=("plan.json", "REVIEWED", "RENDER"))
     available = {
         "vienna_daily.scenes.__main__",
@@ -1054,3 +1055,23 @@ def test_health_pipeline_shows_one_date(tmp_path: Path) -> None:
     ctx, _, fake = context(tmp_path, answers=("",))
     menu.health_pipeline(ctx)
     assert fake.modules() == ["-m vienna_daily.pipeline --date 2026-12-07"]
+
+
+def test_with_the_blur_off_the_render_asks_for_no_proof_review(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(menu, "privacy_blur_on", lambda: False)
+    ctx, _, fake = context(tmp_path, answers=("plan.json", "RENDER"))
+    menu.final_render(ctx, "tiktok")
+    assert fake.modules() == ["-m vienna_daily.render --plan plan.json --platform tiktok"]
+
+
+def test_a_broken_privacy_file_is_a_menu_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vienna_daily.render import privacy_settings
+
+    def broken() -> None:
+        raise privacy_settings.PrivacyConfigError("bad file")
+
+    monkeypatch.setattr(privacy_settings, "load_privacy_settings", broken)
+    with pytest.raises(menu.MenuError, match="bad file"):
+        menu.privacy_blur_on()

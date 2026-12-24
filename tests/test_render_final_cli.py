@@ -10,6 +10,7 @@ from pytest import MonkeyPatch
 from vienna_daily.contracts.render_manifest import QaCheck
 from vienna_daily.render import cli
 from vienna_daily.render.privacy_masks import MaskStore
+from vienna_daily.render.privacy_settings import PrivacyConfigError, load_privacy_settings
 
 
 def write_configs(root: Path) -> None:
@@ -155,7 +156,58 @@ def test_final_cli_refuses_missing_plan_before_render(
     assert cli.main(["--plan", "missing.json", "--privacy-proof-reviewed"]) == 1
 
 
-def test_final_cli_requires_explicit_privacy_proof_review() -> None:
+def blur(monkeypatch: MonkeyPatch, on: bool) -> None:
+    settings = load_privacy_settings().model_copy(update={"enabled": on})
+    monkeypatch.setattr(cli, "load_privacy_settings", lambda: settings)
+
+
+def test_with_the_blur_off_no_proof_review_is_asked_for(
+    monkeypatch: MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    blur(monkeypatch, False)
+    assert cli.main(["--plan", "missing.json"]) == 1  # goes on to the plan, which is missing
+    shown = capsys.readouterr()
+    assert "privacy blur is OFF" in shown.out and "missing.json" in shown.err
+
+
+def test_an_unreadable_privacy_file_stops_the_render(
+    monkeypatch: MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken() -> None:
+        raise PrivacyConfigError("bad file")
+
+    monkeypatch.setattr(cli, "load_privacy_settings", broken)
+    assert cli.main(["--plan", "missing.json"]) == 1
+    assert "bad file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_masks_are_used_only_while_the_blur_is_on(
+    tmp_path: Path, monkeypatch: MonkeyPatch, on: bool
+) -> None:
+    write_configs(tmp_path)
+    seen: dict[str, Any] = {}
+
+    def render(*args: Any, **kwargs: Any) -> Any:
+        seen["masks"], seen["platforms"] = args[3], kwargs["platforms"]
+        return SimpleNamespace(platform_videos={})
+
+    monkeypatch.setattr(cli, "RunRecorder", _Recorder)
+    monkeypatch.setattr(cli, "load_video_settings", lambda: None)
+    monkeypatch.setattr(cli, "render_videos", render)
+    monkeypatch.setattr(MaskStore, "for_plan", lambda *a: "masks")
+    monkeypatch.setattr(cli, "_finish_outputs", lambda *a: seen.update(blur=a[-1]) or [])
+    item = SimpleNamespace(plan=None, path=tmp_path / "plan.json", sha256="0" * 64)
+    paths = SimpleNamespace(work_dir=tmp_path / "work", output_dir=tmp_path / "out")
+    fact = SimpleNamespace(file=None, spec=None)
+    privacy = SimpleNamespace(enabled=on)
+    two = ("instagram", "tiktok")
+    cli._final_render(tmp_path, paths, cast(Any, None), privacy, {}, item, None, fact, {}, two)
+    assert seen == {"masks": "masks" if on else None, "platforms": two, "blur": on}
+
+
+def test_final_cli_requires_explicit_privacy_proof_review(monkeypatch: MonkeyPatch) -> None:
+    blur(monkeypatch, True)
     with pytest.raises(SystemExit) as exc:
         cli.main(["--plan", "missing.json"])
     assert exc.value.code == 2

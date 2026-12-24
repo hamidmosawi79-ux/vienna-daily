@@ -62,6 +62,7 @@ class ReviewedOutput:
     video: FileRef
     manifest: FileRef
     successful_qa: tuple[str, ...]
+    blurred: bool  # False: rendered with the privacy blur switched off
 
 
 def _checked_day(value: str) -> str:
@@ -150,6 +151,7 @@ def _reviewed_output(
         video=video_ref,
         manifest=manifest_ref,
         successful_qa=tuple(check.name for check in manifest.qa),
+        blurred=bool(manifest.models),  # the detectors used; none when the blur was off
     )
 
 
@@ -284,6 +286,8 @@ def _package_files(
                 f"- Caption: {output.directory / f'caption_{output.profile}.txt'}",
                 f"- Render manifest: {output.manifest.path}",
                 f"- Successful QA: {', '.join(output.successful_qa)}",
+                "- Privacy blur: "
+                + ("on" if output.blurred else "OFF: faces and number plates are visible"),
                 f"- Would-upload plan: {plan.path}",
                 f"- Decision record: review_decision_{output.profile}.json "
                 "(written only after an explicit decision)",

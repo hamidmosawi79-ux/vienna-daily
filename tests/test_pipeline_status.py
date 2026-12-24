@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 import sys
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -36,7 +37,7 @@ def where(tmp_path: Path) -> Where:
         tmp_path / "output",
         ("youtube", "tiktok"),
         ("long_16x9", "vertical_9x16"),
-        load_privacy_settings(),
+        load_privacy_settings().model_copy(update={"enabled": True}),
     )
 
 
@@ -455,3 +456,17 @@ def test_output_to_a_legacy_code_page_does_not_crash(monkeypatch: pytest.MonkeyP
     print("\u010c")
     stream.flush()
     assert raw.getvalue().decode("utf-8").strip() == "\u010c"
+
+
+def test_with_the_blur_off_no_proof_is_needed(
+    where: Where, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    off = replace(where, privacy=where.privacy.model_copy(update={"enabled": False}))
+    facts(off, "approved")
+    plans(monkeypatch, off, "approved")
+    found = steps(off, DAY)
+    assert (found[3].state, found[4].state) == ("DONE", "TODO")
+    assert "switched off" in found[3].detail
+    assert found[4].command.endswith(PLAN) and "without privacy blur" in found[4].detail
+    rendered(off)
+    assert "switched off" in steps(off, DAY)[3].detail  # never "reviewed"

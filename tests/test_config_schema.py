@@ -140,7 +140,8 @@ def test_privacy_version_1_gets_the_head_fallback_and_head_size_flags() -> None:
     assert new["proof"] == {"min_head_px": 18, "track_iou": 0.3, "track_gap": 4,
                             "min_head_cover": 0.5}  # fmt: skip
     broken: dict[str, Any] = {"config_version": 1, "fallback": None, "proof": {}}
-    assert upgrade("privacy", broken, ValueError) == {"fallback": None, "proof": {}}
+    assert upgrade("privacy", broken, ValueError) == {
+        "enabled": True, "fallback": None, "proof": {}}  # fmt: skip
 
 
 def test_privacy_version_2_flags_near_misses() -> None:
@@ -151,7 +152,8 @@ def test_privacy_version_2_flags_near_misses() -> None:
                                 "face_min_confidence": 0.35}  # fmt: skip
     assert new["proof"] == {"min_head_cover": 0.5}
     broken: dict[str, Any] = {"config_version": 2, "detection": None, "proof": {}}
-    assert upgrade("privacy", broken, ValueError) == {"detection": None, "proof": {}}
+    assert upgrade("privacy", broken, ValueError) == {
+        "enabled": True, "detection": None, "proof": {}}  # fmt: skip
 
 
 def test_privacy_version_2_flag_minimums_never_exceed_old_thresholds() -> None:
@@ -168,7 +170,8 @@ def test_privacy_version_3_gets_plausible_sizes_and_a_plate_margin() -> None:
     assert new["plausible"]["face_big_confidence"] == 0.6
     assert new["blur"] == {"plate_dilate": 0.2, "plate_min_pad_px": 6, "zone_dilate": 0.05,
                            "dilate": 0.4}  # fmt: skip
-    assert upgrade("privacy", {"config_version": 3, "blur": None}, ValueError) == {"blur": None}
+    assert upgrade("privacy", {"config_version": 3, "blur": None}, ValueError) == {
+        "enabled": True, "blur": None}  # fmt: skip
 
 
 def test_privacy_version_5_gets_fewer_plate_zones() -> None:
@@ -182,7 +185,8 @@ def test_privacy_version_5_gets_fewer_plate_zones() -> None:
     kept = upgrade("privacy", own, ValueError)  # values the user chose are kept
     assert kept["need"] == {"vehicle_min_px": 90}
     assert kept["fallback"] == {"plate_keep_confidence": 0.7}
-    assert upgrade("privacy", {"config_version": 5, "need": None}, ValueError) == {"need": None}
+    assert upgrade("privacy", {"config_version": 5, "need": None}, ValueError) == {
+        "enabled": True, "need": None}  # fmt: skip
 
 
 def test_privacy_version_4_gets_the_output_size_policy() -> None:
@@ -211,3 +215,9 @@ def test_privacy_version_4_gets_the_output_size_policy() -> None:
     assert strict["check"]["min_recall_face"] == 0.97  # never lowered
     shipped = yaml.safe_load((PROJECT_ROOT / "config" / "privacy.yaml").read_text("utf-8"))
     assert new["need"] == shipped["need"] and new["accept"] == shipped["accept"]
+
+
+def test_an_older_privacy_file_keeps_the_blur_on() -> None:
+    assert upgrade("privacy", {"config_version": 6}, ValueError) == {"enabled": True}
+    off = {"config_version": 7, "enabled": False}
+    assert upgrade("privacy", off, ValueError) == {"enabled": False}

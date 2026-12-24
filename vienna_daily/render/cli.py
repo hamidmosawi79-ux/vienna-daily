@@ -1,4 +1,9 @@
-"""Final render CLI: render, mux normalised audio, run QA and write render manifests."""
+"""Final render CLI: render, mux normalised audio, run QA and write render manifests.
+
+With the privacy blur on (`enabled: true` in config/privacy.yaml) the render reuses the proof's
+masks and needs --privacy-proof-reviewed. With it off, nothing is pixelated and no proof is
+needed; the manifest then names no detection models, and the review package says so.
+"""
 
 from __future__ import annotations
 
@@ -235,6 +240,7 @@ def write_render_manifest(
     stats: Any,
     output: Any,
     qa: tuple[QaCheck, ...],
+    blur: bool = True,
 ) -> RenderManifest:
     """Validate and create one profile manifest beside its video."""
     manifest = RenderManifest(
@@ -253,7 +259,7 @@ def write_render_manifest(
         fact=fact_ref,
         sources=sources,
         shots=shots,
-        models=versions(),
+        models=versions() if blur else {},  # none: the blur was off
         blurred={
             kind: sum(stat.found.get(kind, 0) for stat in stats)
             for kind in sorted({kind for stat in stats for kind in stat.found})
@@ -281,16 +287,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--privacy-proof-reviewed",
         action="store_true",
-        help="confirm that every generated privacy proof sheet was reviewed by a person",
+        help="confirm that every generated privacy proof sheet was reviewed by a person "
+        "(required while the privacy blur is on)",
     )
     parser.add_argument(
         "--platform",
+        action="append",
         choices=("youtube", "instagram", "tiktok", "facebook"),
-        help="render and distribute only this platform",
+        help="render and distribute only this platform (repeat it for several)",
     )
     args = parser.parse_args(argv)
-    if not args.privacy_proof_reviewed:
+    platforms = tuple(dict.fromkeys(args.platform)) if args.platform else None
+    try:
+        privacy = load_privacy_settings()
+    except PrivacyConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if privacy.enabled and not args.privacy_proof_reviewed:
         parser.error("review every privacy proof sheet first, then pass --privacy-proof-reviewed")
+    if not privacy.enabled:
+        print("privacy blur is OFF (config/privacy.yaml): faces and number plates stay visible")
 
     try:
         config = load_config()
@@ -298,7 +314,6 @@ def main(argv: list[str] | None = None) -> int:
         setup_logging(paths.log_file)
         ingest = load_ingest_settings()
         profiles = load_render_profiles()
-        privacy = load_privacy_settings()
         content_settings = load_content_settings()
         tools = Tools.find()
 
@@ -319,7 +334,6 @@ def main(argv: list[str] | None = None) -> int:
         ConfigError,
         IngestConfigError,
         RenderProfileError,
-        PrivacyConfigError,
         ContentConfigError,
         RenderInputError,
         StoreError,
@@ -332,8 +346,8 @@ def main(argv: list[str] | None = None) -> int:
 
     lock = lock_dir(config.project_root, paths.work_dir)
     job = f"render --plan {Path(args.plan).name}"
-    if args.platform:
-        job += f" --platform {args.platform}"
+    for name in platforms or ():
+        job += f" --platform {name}"
     try:
         with JobLock(lock, job):
             return _final_render(
@@ -346,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
                 plan_ref_value,
                 fact,
                 source_refs,
-                args.platform,
+                platforms,
             )
     except (JobLockError, RunManifestError, FinalRenderError, ChainError, AudioError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -363,7 +377,7 @@ def _final_render(
     plan_ref_value: Any,
     fact: Any,
     source_refs: dict[str, Any],
-    platform: str | None,
+    platforms: tuple[str, ...] | None,
 ) -> int:
     plan = item.plan
     runs_dir = paths.work_dir / "runs"
@@ -374,8 +388,9 @@ def _final_render(
         "--plan",
         Path(item.path).name,
     ]
-    if platform:
-        command.extend(["--platform", platform])
+    for name in platforms or ():
+        command.extend(["--platform", name])
+    blur = privacy is None or privacy.enabled
     recorder = RunRecorder(
         "render",
         runs_dir,
@@ -383,7 +398,7 @@ def _final_render(
         command,
         datetime.now,
         tools=("ffmpeg", "ffprobe"),
-        models={"privacy": tuple(versions().keys())},
+        models={"privacy": tuple(versions().keys()) if blur else ()},
     )
     recorder.add_input(plan_ref_value)
     recorder.add_input(fact.file)
@@ -404,19 +419,21 @@ def _final_render(
                     item.sha256,
                     privacy,
                     tools,
-                ),
+                )
+                if blur
+                else None,
                 privacy,
                 video_settings,
                 tools,
                 paths.work_dir / "render" / item.path.stem,
                 overlay=fact.spec,
                 output_dir=paths.output_dir,
-                platforms=(platform,) if platform else None,
+                platforms=platforms,
             )
             try:
                 outputs = _finish_outputs(
                     project_root, tools, profiles, plan, chain, video_settings, config_hash,
-                    plan_ref_value, fact, source_refs,
+                    plan_ref_value, fact, source_refs, blur,
                 )  # fmt: skip
             except BaseException:  # Ctrl+C too: a half-muxed folder must not stay either
                 # a silent or failed MP4 must not stay where review looks, nor block a re-run;
@@ -454,6 +471,7 @@ def _finish_outputs(
     plan_ref_value: Any,
     fact: Any,
     source_refs: dict[str, Any],
+    blur: bool = True,
 ) -> list[Any]:
     """Mux the normalised audio into every distributed video, run QA and write its manifest;
     raise FinalRenderError on the first failed QA (its manifest is written first). Returns
@@ -500,6 +518,7 @@ def _finish_outputs(
                 stats=chain.shots,
                 output=output,
                 qa=qa,
+                blur=blur,
             )
             failed = [f"{check.name} ({check.detail})" for check in qa if not check.ok]
             if failed:
