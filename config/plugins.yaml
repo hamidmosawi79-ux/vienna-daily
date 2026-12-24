@@ -31,3 +31,17 @@ publishers:
     enabled: true
     settings:
       privacy_status: private   # checked on YouTube by the lead before it is made public
+  instagram:         # Instagram Graph API, every profile as a Reel (META_PAGE_TOKEN, INSTAGRAM_USER_ID)
+    module: vienna_daily.plugins.publisher.instagram:InstagramPublisher
+    enabled: true
+    settings: {}     # Instagram has no private state: a published Reel is PUBLIC at once
+  facebook:          # Facebook Page: 9:16 as a Reel, 16:9 as a video (META_PAGE_TOKEN, FACEBOOK_PAGE_ID)
+    module: vienna_daily.plugins.publisher.facebook:FacebookPublisher
+    enabled: true
+    settings:
+      published: false          # a draft: the lead publishes it in Meta Business Suite
+  tiktok:            # TikTok Content Posting API (credentials: TIKTOK_*)
+    module: vienna_daily.plugins.publisher.tiktok:TikTokPublisher
+    enabled: true
+    settings:
+      mode: inbox               # to the account's inbox: the lead adds the caption and posts it

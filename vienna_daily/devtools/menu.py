@@ -66,6 +66,7 @@ SCENES = "vienna_daily.scenes"
 PROOF = "vienna_daily.render.proof"
 RENDER = "vienna_daily.render"
 REVIEW = "vienna_daily.review"
+PUBLISH = "vienna_daily.publish"
 LATER_STAGES = ()
 
 
@@ -591,6 +592,25 @@ def review_decide_platform(platform: str | None) -> Callable[[Context], None]:
     return run
 
 
+def publish_output(ctx: Context) -> None:
+    """The publish command itself decides between a dry run and a real upload."""
+    plan = required(ctx, "مسیر فایل publish_plan_*.json تأییدشده: ", "فایل طرح انتشار")
+    command = ctx.py("-m", PUBLISH, "--plan", plan)
+    choice = ctx.screen.ask("d = اجرای آزمایشی (بدون آپلود)، u = آپلود واقعی: ").strip().lower()
+    if choice == "d":
+        execute(ctx, command)
+    elif choice == "u":
+        if typed(
+            ctx,
+            "PUBLISH",
+            "آپلود واقعی همین یک خروجی. فقط وقتی انجام می‌شود که dry_run خاموش، real_publish "
+            "روشن و این خروجی تأیید شده باشد. در اینستاگرام ویدیو بلافاصله عمومی می‌شود.",
+        ):
+            execute(ctx, [*command, "--confirm", "PUBLISH"])
+    else:
+        ctx.screen.say("لغو شد؛ هیچ کاری اجرا نشد.")
+
+
 def backup_commands(ctx: Context) -> list[list[str]]:
     """The full backup: the files of data/store, then the databases (both verified)."""
     return [
@@ -923,6 +943,8 @@ def actions(ctx: Context) -> list[Action]:
                 heavy=True,
             )
         )
+    if ctx.module_exists(f"{PUBLISH}.__main__"):
+        found.append(Action("10 بررسی انتشار all", "انتشار یک خروجی تأییدشده", publish_output))
     return found
 
 

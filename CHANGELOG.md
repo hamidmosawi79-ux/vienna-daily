@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Publishers for Facebook (Page Reel for 9:16, Page video for 16:9; unpublished by default),
+  Instagram (Reels; public at once, the API has no draft) and TikTok (to the account's inbox by
+  default, or direct), through the official APIs with local files. One-time set-up:
+  `devtools.meta_auth`, `devtools.tiktok_auth`. A request whose outcome is unknown after it may
+  have published is recorded as needs_review and never repeated. Tested against fakes only.
+- Menu: publish one approved output (a dry run, or a real upload after typing PUBLISH).
 - `enabled` in config/privacy.yaml (version 7) switches the privacy blur on or off. The lead
   set it to **off** on 2026-12-24 until the first videos were watched: the render then
   pixelates nothing and needs no privacy proof, and the review package says
