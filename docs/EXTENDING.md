@@ -133,6 +133,47 @@ bytes, or `<` / `>` in either is refused before any request. One-time set-up by 
 Note: Google keeps videos uploaded by an unverified API project private ("locked") until the
 project passes Google's API audit; the lead can still publish them by hand in YouTube Studio.
 
+### Facebook and Instagram (built in: `publisher/facebook.py`, `publisher/instagram.py`)
+
+Meta Graph API v27.0, both with the token of one Facebook Page. Local files, no public URL.
+- **Facebook**: the 9:16 video as a Reel, the 16:9 video as a normal Page video. `published:
+  false` (plugins.yaml): a draft Reel / an unpublished video, which the lead publishes in Meta
+  Business Suite.
+- **Instagram**: every profile as a Reel. Its API has no private or draft state: a published
+  Reel is **public at once**. Limits checked before any request: caption 2200 characters, 30
+  hashtags, 300 MB (a 16:9 video of more than about 195 s at 12 Mbit/s is larger).
+
+One-time set-up by the lead:
+1. An Instagram professional account linked to the Facebook Page.
+2. On developers.facebook.com, an app of type Business; `META_APP_ID` and `META_APP_SECRET` in
+   `.env`. Your own Page and account work without Meta's app review while you have a role in
+   the app; other accounts need it.
+3. In Meta's Graph API Explorer, a user token for that app with `pages_show_list`,
+   `pages_read_engagement`, `pages_manage_posts`, `instagram_basic`, `instagram_content_publish`.
+4. `python -m vienna_daily.devtools.meta_auth` asks for that token (hidden) and stores the Page
+   token and the two ids in the Windows Credential Manager.
+
+### TikTok (built in: `publisher/tiktok.py`)
+
+Content Posting API, file upload. `mode: inbox` (default): the video lands in the account's
+TikTok inbox; the lead pastes the caption (`caption_<profile>.txt`) and posts it in the app.
+`mode: direct` posts with the approved caption and `privacy_level` (default `SELF_ONLY`);
+TikTok lets an app it has not audited post to private accounts only.
+
+One-time set-up by the lead:
+1. On developers.tiktok.com, an app with Login Kit (desktop, redirect URI
+   `http://127.0.0.1:*/callback/`) and the Content Posting API (scope `video.upload`; for
+   `direct` also `video.publish`).
+2. `TIKTOK_CLIENT_KEY` and `TIKTOK_CLIENT_SECRET` in `.env`.
+3. `python -m vienna_daily.devtools.tiktok_auth` (with `--direct` for that mode). TikTok
+   replaces the refresh token at each upload; the publisher stores the new one in the Windows
+   Credential Manager, so it must never be in `.env`.
+
+These three publishers follow the platforms' documentation of December 2026 and are tested
+against fakes only: the first real upload of each is the live test (start with Facebook and
+TikTok, where nothing becomes public by itself). For the chunked 16:9 Facebook upload Meta
+documents the parameters but shows no example answers.
+
 ## Feature flags
 
 Every new capability is behind a feature flag, and every flag is off by default. The one
@@ -185,7 +226,7 @@ created by the code.
   checks the config files, the ffmpeg/ffprobe versions, the folders, free disk space, the
   Gemini key (never shown) and the database versions. Run it after setting up a machine or
   updating the code. It exits with code 1 if anything would make a run fail.
-- New platforms (YouTube, Instagram, TikTok) come as publisher plugins (ADR 0005, item 2).
+- Publishing platforms (YouTube, Instagram, Facebook, TikTok) are publisher plugins (ADR 0005, item 2).
 
 ## Run manifests (reproducibility)
 

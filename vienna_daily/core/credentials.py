@@ -50,6 +50,14 @@ def read_credential(config: Config, name: str, keyring_get: KeyringGet = _keyrin
     return value
 
 
+def store_credential(name: str, value: str) -> None:
+    """Keep a credential in the Windows Credential Manager (replacing an older value).
+    Keyring errors go to the caller, which must not show the value."""
+    import keyring
+
+    keyring.set_password(KEYRING_SERVICE, name, value)
+
+
 class Credentials:
     """Read-only credentials handed to a plugin. Values are reachable only by name."""
 

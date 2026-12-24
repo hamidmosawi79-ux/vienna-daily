@@ -1054,3 +1054,22 @@ def test_health_pipeline_shows_one_date(tmp_path: Path) -> None:
     ctx, _, fake = context(tmp_path, answers=("",))
     menu.health_pipeline(ctx)
     assert fake.modules() == ["-m vienna_daily.pipeline --date 2026-12-07"]
+
+
+@pytest.mark.parametrize(
+    ("answers", "commands"),
+    [
+        (("p.json", "d"), ["-m vienna_daily.publish --plan p.json"]),
+        (("p.json", "u", "PUBLISH"), ["-m vienna_daily.publish --plan p.json --confirm PUBLISH"]),
+        (("p.json", "u", "no"), []),
+        (("p.json", "x"), []),
+    ],
+)
+def test_publishing_from_the_menu_is_a_dry_run_unless_confirmed(
+    tmp_path: Path, answers: tuple[str, ...], commands: list[str]
+) -> None:
+    ctx, _, fake = context(tmp_path, answers=answers)
+    ctx.module_exists = lambda name: name == "vienna_daily.publish.__main__"
+    (item,) = [i for i in menu.actions(ctx) if i.label == "انتشار یک خروجی تأییدشده"]
+    item.handler(ctx)
+    assert fake.modules() == commands

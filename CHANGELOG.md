@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- Publishers for Facebook (Page Reel for 9:16, Page video for 16:9; unpublished by default),
+  Instagram (Reels; public at once, the API has no draft) and TikTok (to the account's inbox by
+  default, or direct), through the official APIs with local files. One-time set-up:
+  `devtools.meta_auth`, `devtools.tiktok_auth`. A request whose outcome is unknown after it may
+  have published is recorded as needs_review and never repeated. Tested against fakes only.
+- Menu: publish one approved output (a dry run, or a real upload after typing PUBLISH).
 - Stage 8 publishing: `python -m vienna_daily.publish --plan PLAN` publishes one approved
   output (a dry run unless dry_run is false, real_publish is on and `--confirm PUBLISH` is
   given; secrets are read only for a real upload). The YouTube publisher plugin (official

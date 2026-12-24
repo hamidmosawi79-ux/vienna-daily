@@ -628,3 +628,7 @@ their own git worktree and log the commit SHA.
   found plate cyan, plate zone orange; flag magenta, video edge white) with a legend below
   every page. The lead marks signs and posters (negative examples) on a local sheet in
   data/work/privacy_check/negatives.
+- 2026-12-24: publishers for Facebook, Instagram and TikTok (official APIs, local files), with
+  `devtools.meta_auth` and `devtools.tiktok_auth`; every platform in render.yaml now has one.
+  Real uploads wait for the lead's own apps and sign-ins (docs/EXTENDING.md) and stay off
+  (dry_run, real_publish). Tested against fakes only, never against the live platforms.
