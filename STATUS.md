@@ -632,3 +632,7 @@ their own git worktree and log the commit SHA.
   `devtools.meta_auth` and `devtools.tiktok_auth`; every platform in render.yaml now has one.
   Real uploads wait for the lead's own apps and sign-ins (docs/EXTENDING.md) and stay off
   (dry_run, real_publish). Tested against fakes only, never against the live platforms.
+- 2026-12-24: the lead switched the face and plate blur OFF for now (`enabled: false` in
+  config/privacy.yaml, version 7), to decide after watching the first videos. The render needs
+  no proof while it is off; the small-blur work (measurements, plate detectors, new blur) waits
+  for that decision. Turning it on again: `enabled: true`, then a proof run per plan.

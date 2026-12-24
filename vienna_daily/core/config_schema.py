@@ -301,6 +301,11 @@ def _privacy_5_to_6(data: dict[str, Any]) -> dict[str, Any]:
     return {**data, **new}
 
 
+def _privacy_6_to_7(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 7 (lead 2026-12-24): the blur has a switch. An older file always blurred."""
+    return {"enabled": True, **data}
+
+
 @dataclass(frozen=True)
 class Schema:
     file: str  # e.g. "settings.yaml"
@@ -321,7 +326,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "scenes": Schema("scenes.yaml", 1, {0: _unchanged}),
     "privacy": Schema(
         "privacy.yaml",
-        6,
+        7,
         {
             0: _unchanged,
             1: _privacy_1_to_2,
@@ -329,6 +334,7 @@ SCHEMAS: Mapping[str, Schema] = {
             3: _privacy_3_to_4,
             4: _privacy_4_to_5,
             5: _privacy_5_to_6,
+            6: _privacy_6_to_7,
         },
     ),
 }

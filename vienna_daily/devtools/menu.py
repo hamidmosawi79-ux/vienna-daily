@@ -494,10 +494,25 @@ def privacy_proof(ctx: Context) -> None:
         execute(ctx, ctx.py("-m", PROOF, "--plan", plan))
 
 
+def privacy_blur_on() -> bool:
+    from vienna_daily.render.privacy_settings import PrivacyConfigError, load_privacy_settings
+
+    try:
+        return load_privacy_settings().enabled
+    except PrivacyConfigError as exc:
+        raise MenuError(str(exc)) from None
+
+
 def final_render(ctx: Context, platform: str | None = None) -> None:
     plan = required(ctx, "نام فایل طرح تأییدشده: ", "نام فایل طرح")
     target = f" پلتفرم {platform}" if platform else " همهٔ پلتفرم‌ها"
-    if not typed(
+    blur = privacy_blur_on()
+    if not blur:
+        ctx.screen.say(
+            "محوسازی حریم خصوصی خاموش است (enabled: false در config/privacy.yaml)؛ "
+            "چهره‌ها و پلاک‌ها در ویدیو دیده می‌شوند."
+        )
+    if blur and not typed(
         ctx,
         "REVIEWED",
         "همهٔ برگه‌های privacy proof این طرح را شخصاً بازبینی کرده‌اید؟",
@@ -508,7 +523,9 @@ def final_render(ctx: Context, platform: str | None = None) -> None:
         "RENDER",
         f"رندر نهایی برای{target} از طرح تأییدشدهٔ {plan}. خروجی‌های قبلی جایگزین نمی‌شوند.",
     ):
-        command = ctx.py("-m", RENDER, "--plan", plan, "--privacy-proof-reviewed")
+        command = ctx.py("-m", RENDER, "--plan", plan)
+        if blur:
+            command.append("--privacy-proof-reviewed")
         if platform:
             command.extend(["--platform", platform])
         execute(ctx, command)

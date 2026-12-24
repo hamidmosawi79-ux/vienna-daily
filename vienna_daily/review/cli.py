@@ -62,6 +62,16 @@ class ReviewedOutput:
     video: FileRef
     manifest: FileRef
     successful_qa: tuple[str, ...]
+    blurred: bool  # False: rendered with the privacy blur switched off
+
+
+BLUR_OFF = "OFF: faces and number plates are visible"
+
+
+def _unblurred(manifest: Path) -> bool:
+    """The (already checked) render manifest says the blur was switched off."""
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    return not validate(RenderManifest, data, str(manifest)).privacy_blur
 
 
 def _checked_day(value: str) -> str:
@@ -150,6 +160,7 @@ def _reviewed_output(
         video=video_ref,
         manifest=manifest_ref,
         successful_qa=tuple(check.name for check in manifest.qa),
+        blurred=manifest.privacy_blur,
     )
 
 
@@ -284,6 +295,7 @@ def _package_files(
                 f"- Caption: {output.directory / f'caption_{output.profile}.txt'}",
                 f"- Render manifest: {output.manifest.path}",
                 f"- Successful QA: {', '.join(output.successful_qa)}",
+                "- Privacy blur: " + ("on" if output.blurred else BLUR_OFF),
                 f"- Would-upload plan: {plan.path}",
                 f"- Decision record: review_decision_{output.profile}.json "
                 "(written only after an explicit decision)",
@@ -518,6 +530,9 @@ def _record_decision(
         run.detail("decision", decision)
         run.detail("platform", plan.job.platform)
         run.detail("profile", plan.job.profile)
+        if _unblurred(Path(plan.render_manifest.path)):
+            run.detail("privacy_blur", False)
+            print(f"Privacy blur of this output: {BLUR_OFF}")
     return output
 
 
@@ -663,6 +678,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             for output in outputs:
                 print(output)
+            for platform in selected:
+                for profile_name in profiles:
+                    clip = paths.output_dir / platform / f"daily_fact_{day}"
+                    if _unblurred(clip / f"{profile_name}.json"):
+                        print(f"Privacy blur of {platform}/{profile_name}: {BLUR_OFF}")
             print("Status: pending review; nothing was uploaded.")
             return 0
     except (

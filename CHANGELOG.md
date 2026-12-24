@@ -14,6 +14,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `devtools.meta_auth`, `devtools.tiktok_auth`. A request whose outcome is unknown after it may
   have published is recorded as needs_review and never repeated. Tested against fakes only.
 - Menu: publish one approved output (a dry run, or a real upload after typing PUBLISH).
+- `enabled` in config/privacy.yaml (version 7) switches the privacy blur on or off. The lead
+  set it to **off** on 2026-12-24 until the first videos were watched: the render then
+  pixelates nothing and needs no privacy proof, and the review package says
+  "Privacy blur: OFF". Older config files keep the blur on.
+- `python -m vienna_daily.render --platform` can be repeated to render several platforms in
+  one run.
 - Stage 8 publishing: `python -m vienna_daily.publish --plan PLAN` publishes one approved
   output (a dry run unless dry_run is false, real_publish is on and `--confirm PUBLISH` is
   given; secrets are read only for a real upload). The YouTube publisher plugin (official

@@ -598,3 +598,24 @@ def test_the_render_refuses_masks_that_do_not_fit(
         render(store(plan, tmp_path / "short", short=2))
     with pytest.raises(ChainError, match="hold 5 detected frames, the shot needs 6"):
         render(store(plan, tmp_path / "one", short=1))  # even one fewer
+
+
+def test_with_the_blur_off_every_frame_passes_unchanged(plan: ShotPlan) -> None:
+    shot = plan.shots[0]
+    windows = shot_windows(plan, shot.id)
+    stats = chain.ShotStats(shot.id)
+    total = round((shot.end - shot.start) * chain.OUTPUT_FPS)
+    count = 0
+    for image in chain.privacy_frames(shot, windows, synthetic(missing=1), None, S, stats):
+        count += 1
+        if count in (1, total):
+            assert (image[::7, :, 1] == 255).all() and (image[1::7] == 128).all()
+    assert count == stats.frames == total  # one short frame is still padded
+    assert stats.detected == 0 and stats.found == {}
+
+
+def test_no_masks_are_refused_while_the_blur_is_on(plan: ShotPlan, tmp_path: Path) -> None:
+    on = S.model_copy(update={"enabled": True})
+    with pytest.raises(ChainError, match="no proof masks"):
+        render_videos(plan, PROFILES, synthetic(), None, on, VideoSettings(), Tools.find(),
+                      tmp_path, overlay=OVERLAY, output_dir=tmp_path / "out")  # fmt: skip

@@ -18,7 +18,7 @@ import logging
 import sys
 from pathlib import Path
 
-from vienna_daily.contracts import ContractError, validate
+from vienna_daily.contracts import ContractError, RenderManifest, validate
 from vienna_daily.contracts.publish import PublishPlan
 from vienna_daily.core.config import ConfigError, load_config
 from vienna_daily.core.flags import FlagError, load_flags
@@ -47,6 +47,18 @@ def _plan(value: str, project_root: Path) -> tuple[Path, PublishPlan]:
     return path, validate(PublishPlan, data, str(path))
 
 
+def _blur_line(plan: PublishPlan) -> str:
+    """What the render manifest says about the privacy blur, shown before anything is sent."""
+    try:
+        path = Path(plan.render_manifest.path)
+        manifest = validate(RenderManifest, json.loads(path.read_bytes()), str(path))
+    except (OSError, ValueError, ContractError):
+        return "Privacy blur: unknown (the render manifest cannot be read)"
+    if manifest.privacy_blur:
+        return "Privacy blur: on"
+    return "Privacy blur: OFF: faces and number plates are visible"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m vienna_daily.publish",
@@ -73,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         config = load_config() if real else settings_only  # secrets only for a real upload
         path, plan = _plan(args.plan, config.project_root)
+        print(_blur_line(plan))
         result = publish(plan.job, config, flags, load_plugins(), load_render_profiles())
     except (
         ConfigError,

@@ -2,7 +2,13 @@
 # pixelated before anything else happens to the frame. Loaded by
 # vienna_daily/render/privacy_settings.py. Detection, fallback and blur sizes are SOURCE
 # pixels (4K, 3840x2160); need is OUTPUT pixels (render/windows.py).
-config_version: 6   # see vienna_daily/core/config_schema.py
+config_version: 7   # see vienna_daily/core/config_schema.py
+
+# The one switch of the blur (lead 2026-12-24: off until the first videos were watched, then
+# decided). false: the render pixelates NOTHING and needs no privacy proof; faces and number
+# plates stay visible, and the review package says so. true: everything below applies, and the
+# render again needs the plan's proof and --privacy-proof-reviewed.
+enabled: false
 
 detection:
   every_nth_frame: 2          # every 2nd output frame, held over the frame between (measured
