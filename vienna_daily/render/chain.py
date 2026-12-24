@@ -511,6 +511,8 @@ def render_videos(
     platforms: Sequence[str] | None = None,
 ) -> ChainResult:
     """Render every profile and create a copy in each configured platform's clip folder."""
+    if s.enabled and masks is None:
+        raise ChainError("the privacy blur is on, but the render was given no proof masks")
     check_sdr(plan)
     missing = sorted(set(plan.profiles) - set(profiles))
     if missing:
@@ -630,7 +632,8 @@ def _render_videos(
                                             total_frames[name],
                                             float(profiles[name].frame_rate),
                                         ))  # fmt: skip
-            for i, image in enumerate(privacy_frames(shot, windows, frames, loaded.get(shot.id),
+            for i, image in enumerate(privacy_frames(shot, windows, frames,
+                                                     loaded[shot.id] if masks is not None else None,
                                                      s, stat)):  # fmt: skip
                 for name, writer in writers.items():
                     out = to_output(image, box, window[name], writer.size)

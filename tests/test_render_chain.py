@@ -612,3 +612,10 @@ def test_with_the_blur_off_every_frame_passes_unchanged(plan: ShotPlan) -> None:
             assert (image[::7, :, 1] == 255).all() and (image[1::7] == 128).all()
     assert count == stats.frames == total  # one short frame is still padded
     assert stats.detected == 0 and stats.found == {}
+
+
+def test_no_masks_are_refused_while_the_blur_is_on(plan: ShotPlan, tmp_path: Path) -> None:
+    on = S.model_copy(update={"enabled": True})
+    with pytest.raises(ChainError, match="no proof masks"):
+        render_videos(plan, PROFILES, synthetic(), None, on, VideoSettings(), Tools.find(),
+                      tmp_path, overlay=OVERLAY, output_dir=tmp_path / "out")  # fmt: skip

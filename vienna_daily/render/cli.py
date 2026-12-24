@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import subprocess
 import sys
 from datetime import datetime
@@ -61,9 +62,12 @@ from vienna_daily.render.privacy_settings import PrivacyConfigError, load_privac
 from vienna_daily.render.proof import stream
 from vienna_daily.scenes.analysis import AnalysisError, Tools
 
+logger = logging.getLogger(__name__)
+
 AUDIO_SYNC_SECONDS = 0.1  # audio vs picture length: one frame plus AAC framing, with margin
 LOUDNESS_TOLERANCE_LU = 1.5  # one-pass loudnorm lands within about 1 LU of its target
 LOUDNESS_MAX_PEAK = -1.0  # dBTP: the -1.5 ceiling plus AAC encoding overshoot
+BLUR_OFF = "privacy blur is OFF (config/privacy.yaml): faces and number plates stay visible"
 CONFIG_FILES = ("render.yaml", "brand.yaml", "scenes.yaml", "privacy.yaml")
 
 
@@ -306,12 +310,16 @@ def main(argv: list[str] | None = None) -> int:
     if privacy.enabled and not args.privacy_proof_reviewed:
         parser.error("review every privacy proof sheet first, then pass --privacy-proof-reviewed")
     if not privacy.enabled:
-        print("privacy blur is OFF (config/privacy.yaml): faces and number plates stay visible")
+        print(BLUR_OFF)
+        if args.privacy_proof_reviewed:
+            print("--privacy-proof-reviewed has no effect: no proof masks are used")
 
     try:
         config = load_config()
         paths = build_paths(config, create=True)
         setup_logging(paths.log_file)
+        if not privacy.enabled:
+            logger.warning(BLUR_OFF)
         ingest = load_ingest_settings()
         profiles = load_render_profiles()
         content_settings = load_content_settings()
@@ -400,6 +408,7 @@ def _final_render(
         tools=("ffmpeg", "ffprobe"),
         models={"privacy": tuple(versions().keys()) if blur else ()},
     )
+    recorder.detail("privacy_blur", blur)
     recorder.add_input(plan_ref_value)
     recorder.add_input(fact.file)
     for ref in source_refs.values():
@@ -451,6 +460,8 @@ def _final_render(
             for platform, platform_profiles in chain.platform_videos.items():
                 for profile_name, video in platform_profiles.items():
                     print(f"{platform}/{profile_name}: {video}")
+            if not blur:
+                print(BLUR_OFF)
     except AudioError:
         raise
     except ChainError:

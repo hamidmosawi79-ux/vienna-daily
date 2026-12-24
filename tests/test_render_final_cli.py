@@ -118,7 +118,7 @@ def test_a_failed_or_stopped_finish_sets_the_outputs_aside(
     recorder = _Recorder.last
     assert recorder is not None
     assert recorder.outputs == []  # the run record never names the moved (now empty) path
-    assert recorder.details == {"set_aside": [str(kept)]}
+    assert recorder.details == {"privacy_blur": True, "set_aside": [str(kept)]}
 
 
 def test_a_finished_run_records_its_outputs(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
@@ -126,7 +126,8 @@ def test_a_finished_run_records_its_outputs(tmp_path: Path, monkeypatch: MonkeyP
     assert clip.is_dir()
     recorder = _Recorder.last
     assert recorder is not None
-    assert recorder.outputs == ["ref-a", "ref-b"] and recorder.details == {}
+    assert recorder.outputs == ["ref-a", "ref-b"]
+    assert recorder.details == {"privacy_blur": True}
 
 
 def test_a_missing_config_file_stops_before_rendering(
@@ -165,6 +166,8 @@ def test_with_the_blur_off_no_proof_review_is_asked_for(
     monkeypatch: MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     blur(monkeypatch, False)
+    assert cli.main(["--plan", "missing.json", "--privacy-proof-reviewed"]) == 1
+    assert "has no effect" in capsys.readouterr().out
     assert cli.main(["--plan", "missing.json"]) == 1  # goes on to the plan, which is missing
     shown = capsys.readouterr()
     assert "privacy blur is OFF" in shown.out and "missing.json" in shown.err
@@ -203,6 +206,7 @@ def test_masks_are_used_only_while_the_blur_is_on(
     privacy = SimpleNamespace(enabled=on)
     two = ("instagram", "tiktok")
     cli._final_render(tmp_path, paths, cast(Any, None), privacy, {}, item, None, fact, {}, two)
+    assert _Recorder.last is not None and _Recorder.last.details == {"privacy_blur": on}
     assert seen == {"masks": "masks" if on else None, "platforms": two, "blur": on}
 
 

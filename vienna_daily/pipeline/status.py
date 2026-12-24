@@ -234,7 +234,20 @@ def render(where: Where, day: str, item: StoredPlan | None, proof_ready: bool) -
             False,
         )
     if not missing:
-        return Step("render", "DONE", f"{len(where.platforms) * len(where.profiles)} outputs"), True
+        count = f"{len(where.platforms) * len(where.profiles)} outputs"
+        plain = _unblurred(where, day)
+        if plain and where.privacy.enabled:  # rendered before the blur was switched on again
+            return (
+                Step(
+                    "render",
+                    "LEAD",
+                    f"{', '.join(plain)}: rendered WITHOUT privacy blur, which is on now; move "
+                    f"the daily_fact_{day} folder away to render again",
+                ),
+                False,
+            )
+        note = f" ({', '.join(plain)}: without privacy blur)" if plain else ""
+        return Step("render", "DONE", count + note), True
     if not proof_ready:
         return Step("render", "WAIT", "needs an approved fact, plan and proof"), False
     blur = where.privacy.enabled
@@ -261,6 +274,18 @@ def _rendered(video: Path, plan_sha256: str) -> bool:
     """The video exists and its manifest names exactly this plan file."""
     manifest = _json(video.with_suffix(".json"))
     return video.is_file() and _part(manifest, "plan").get("sha256") == plan_sha256
+
+
+def _unblurred(where: Where, day: str) -> list[str]:
+    """The rendered outputs whose manifest names no detection models: the blur was off."""
+    return [
+        f"{platform}/{profile}"
+        for platform in where.platforms
+        for profile in where.profiles
+        if not _part(
+            _json(where.output_dir / platform / f"daily_fact_{day}" / f"{profile}.json"), "models"
+        )
+    ]
 
 
 def review(where: Where, day: str, rendered: bool) -> tuple[Step, list[Path]]:
@@ -316,7 +341,12 @@ def review(where: Where, day: str, rendered: bool) -> tuple[Step, list[Path]]:
                 "review",
                 "LEAD",
                 f"{len(undecided)} of {expected} outputs waiting for your decision (watch the "
-                "video, read caption_<profile>.txt)",
+                "video, read caption_<profile>.txt)"
+                + (
+                    "; privacy blur OFF: faces and plates are visible"
+                    if _unblurred(where, day)
+                    else ""
+                ),
                 f"{PY} vienna_daily.review --approve {undecided[0]} --confirm APPROVE",
             ),
             approved,
@@ -370,9 +400,7 @@ def steps(where: Where, day: str) -> list[Step]:
     proof_step, proof_ready = proof(where, item)  # the proof needs only an approved plan
     render_item = item if fact_ok else None  # render refuses a plan without an approved fact
     render_step, rendered = render(where, day, render_item, proof_ready)
-    if (
-        rendered and where.privacy.enabled
-    ):  # from this plan, and the render needs --privacy-proof-reviewed
+    if rendered and not _unblurred(where, day):  # a blurred render needs --privacy-proof-reviewed
         proof_step = Step("privacy proof", "DONE", "reviewed (the render confirmed it)")
     review_step, approved = review(where, day, rendered)
     publish_step = publish(where, day, approved)
