@@ -15,7 +15,7 @@ Per shot, in plan order:
 3. For each profile that uses the shot: its window is cut out and scaled to the profile size
    (16:9 never upscales; 9:16 at most `crop.max_upscale_9x16`, as planned), the section fade
    is applied, then FFmpeg applies the configured 3D LUT and composites the profile-sized
-   bilingual text PNG within that profile's safe zone before encoding one segment.
+   two-line captions (overlay/captions.py), one after the other, before encoding one segment.
 
 Each profile's segments are joined by stream copy in the profile's shot order. Sections: every
 `video.shots_per_section` shots (config/render.yaml); hard cuts inside a section, a dip to
@@ -49,7 +49,8 @@ from vienna_daily.core.config_schema import read_yaml
 from vienna_daily.edit.profiles import DEFAULT_RENDER, RenderProfileError, load_render_platforms
 from vienna_daily.overlay.brand import Brand, BrandError, load_brand
 from vienna_daily.overlay.brand import SafeZone as BrandSafeZone
-from vienna_daily.overlay.render import OverlayError, OverlaySpec, render_overlay, save_png
+from vienna_daily.overlay.captions import render_captions
+from vienna_daily.overlay.render import OverlayError, OverlaySpec, save_png
 from vienna_daily.render.masks import Rect, pixelate
 from vienna_daily.render.outputs import (
     OutputError,
@@ -294,24 +295,24 @@ class Segment:
         encoder: Encoder,
         path: Path,
         lut: Path,
-        overlay: Path,
-        overlay_enable: str,
+        overlays: Sequence[tuple[Path, str]],  # (PNG, ffmpeg enable expression)
     ):
         self.path = path
         self.size = (profile.width, profile.height)
         filter_path = _filter_path(lut)
-        filter_graph = (
-            f"[0:v]lut3d=file='{filter_path}'[graded];"
-            f"[graded][1:v]overlay=0:0:shortest=1:enable='{overlay_enable}'[outv]"
-        )
+        graph = [f"[0:v]lut3d=file='{filter_path}'[v0]"]
+        images: list[str] = []
+        for i, (png, enable) in enumerate(overlays):
+            graph.append(f"[v{i}][{i + 1}:v]overlay=0:0:shortest=1:enable='{enable}'[v{i + 1}]")
+            images += ["-loop", "1", "-framerate", profile.fps, "-i", str(png)]
         # lives as long as the encoder (closed in finish / abort): no context manager fits
         self._errors: IO[bytes] = tempfile.TemporaryFile()  # noqa: SIM115
         try:
             self._process = tools.popen(
                 [tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-f", "rawvideo",
                  "-pix_fmt", "bgr24", "-s", f"{profile.width}x{profile.height}",
-                 "-r", profile.fps, "-i", "-", "-loop", "1", "-framerate", profile.fps,
-                 "-i", str(overlay), "-filter_complex", filter_graph, "-map", "[outv]",
+                 "-r", profile.fps, "-i", "-", *images,
+                 "-filter_complex", ";".join(graph), "-map", f"[v{len(overlays)}]",
                  *encoder_args(encoder, profile), str(path)],
                 stdin=subprocess.PIPE, stderr=self._errors,
             )  # fmt: skip
@@ -378,49 +379,66 @@ def _filter_path(path: Path) -> str:
     return path.resolve().as_posix().replace(":", r"\:").replace("'", r"\'")
 
 
-def _overlay_enable(timing: TextTiming, start_frame: int, total_frames: int,
-                    fps: float) -> str:  # fmt: skip
-    """The profile's text window, expressed against the joined-video timeline."""
+@dataclass(frozen=True)
+class Caption:
+    """One caption picture and when it shows: frames `start` (included) to `end` (not) of the
+    joined video."""
+
+    path: Path
+    start: int
+    end: int
+
+
+def _caption_times(paths: Sequence[Path], timing: TextTiming, total_frames: int,
+                   fps: float) -> list[Caption]:  # fmt: skip
+    """The parts in order, sharing each text window of the profile equally: the whole video, or
+    its first `head_seconds` and again its last `tail_seconds`."""
     if timing.whole:
-        return "1"
-    offset = start_frame / fps
-    duration = total_frames / fps
-    terms = []
-    if timing.head_seconds:
-        terms.append(f"lt(t+{offset:.9f},{timing.head_seconds:.9f})")
-    if timing.tail_seconds:
-        terms.append(f"gte(t+{offset:.9f},{duration - timing.tail_seconds:.9f})")
-    return "+".join(terms) or "0"
+        windows = [(0, total_frames)]
+    else:
+        head = min(round((timing.head_seconds or 0) * fps), total_frames)
+        tail = max(total_frames - round((timing.tail_seconds or 0) * fps), head)
+        windows = [(0, head), (tail, total_frames)]
+    shown = []
+    for start, end in windows:
+        edges = [start + round((end - start) * i / len(paths)) for i in range(len(paths) + 1)]
+        shown += [
+            Caption(path, first, last)
+            for path, first, last in zip(paths, edges, edges[1:], strict=False)
+            if last > first
+        ]
+    return shown
 
 
-def _profile_overlay(spec: OverlayText, brand: Brand, profile: RenderProfile, path: Path) -> Path:
-    """Render a profile-sized, profile-safe bilingual PNG from the shared brand template."""
+def _shot_captions(captions: Sequence[Caption], start_frame: int,
+                   frames: int) -> list[tuple[Path, str]]:  # fmt: skip
+    """The captions seen in a shot of `frames` frames that starts at `start_frame` of the joined
+    video, each with its ffmpeg enable expression in the shot's own frame numbers."""
+    return [
+        (c.path, f"between(n,{max(c.start - start_frame, 0)},{c.end - start_frame - 1})")
+        for c in captions
+        if c.start < start_frame + frames and c.end > start_frame
+    ]
+
+
+def _profile_captions(
+    spec: OverlayText, brand: Brand, profile: RenderProfile, folder: Path
+) -> list[Path]:
+    """The profile-sized two-line caption PNGs, inside the profile's safe zone, in order."""
+    zone = profile.safe_zone
     profile_brand = replace(
         brand,
         canvas_width=profile.width,
         canvas_height=profile.height,
-        safe_zone=BrandSafeZone(
-            top=profile.safe_zone.top,
-            bottom=profile.safe_zone.bottom,
-            left=profile.safe_zone.left,
-            right=profile.safe_zone.right,
-        ),
+        safe_zone=BrandSafeZone(zone.top, zone.bottom, zone.left, zone.right),
     )
-    image = render_overlay(
-        OverlaySpec(
-            english=spec.english,
-            persian=spec.persian,
-            title=spec.title,
-            source=spec.source,
-        ),
-        profile_brand,
+    text = OverlaySpec(
+        english=spec.english, persian=spec.persian, title=spec.title, source=spec.source
     )
-    if image.size != (profile.width, profile.height):
-        raise ChainError(
-            f"{profile.name}: overlay size is {image.width}x{image.height}, "
-            f"expected {profile.width}x{profile.height}"
-        )
-    return save_png(image, path)
+    return [
+        save_png(image, folder / f"{profile.name}-{i:02d}.png")
+        for i, image in enumerate(render_captions(text, profile_brand), start=1)
+    ]
 
 
 def frame_count(tools: Tools, path: Path) -> int:
@@ -540,14 +558,12 @@ def render_videos(
         with tempfile.TemporaryDirectory(
             prefix="vienna-daily-overlay-", ignore_cleanup_errors=True
         ) as folder:
-            overlay_paths = {
-                name: _profile_overlay(
-                    overlay, selected_brand, profiles[name], Path(folder) / f"{name}.png"
-                )
+            caption_paths = {
+                name: _profile_captions(overlay, selected_brand, profiles[name], Path(folder))
                 for name in plan.profiles
             }
             result = _render_videos(
-                plan, profiles, frames, masks, s, v, tools, work, overlay_paths, encoders
+                plan, profiles, frames, masks, s, v, tools, work, caption_paths, encoders
             )
             platform_videos = distribute_profile_videos(
                 {name: video.path for name, video in result.videos.items()},
@@ -571,7 +587,7 @@ def _render_videos(
     v: VideoSettings,
     tools: Tools,
     work: Path,
-    overlay_paths: Mapping[str, Path],
+    caption_paths: Mapping[str, Sequence[Path]],
     encoders: Mapping[str, Encoder] | None,
 ) -> ChainResult:
     """Render the profile segments with their grade and timeline-aware text overlay."""
@@ -599,6 +615,13 @@ def _render_videos(
             shot = shot_by_id[sid]
             start_frame += round((shot.end - shot.start) * OUTPUT_FPS)
         total_frames[name] = start_frame
+    captions = {
+        name: _caption_times(
+            caption_paths[name], profiles[name].text, total_frames[name],
+            float(profiles[name].frame_rate),
+        )
+        for name in plan.profiles
+    }  # fmt: skip
     ramp = round(v.fade_seconds / 2 * OUTPUT_FPS)
     segments: dict[str, list[Path | None]] = {n: [None] * len(p.shots)
                                               for n, p in plan.profiles.items()}  # fmt: skip
@@ -625,13 +648,8 @@ def _render_videos(
             for name in uses:  # one by one: a failed start stops the ones already started
                 writers[name] = Segment(tools, profiles[name], chosen[name],
                                         work / f"{name}-{shot.id}.mp4", v.lut_path,
-                                        overlay_paths[name],
-                                        _overlay_enable(
-                                            profiles[name].text,
-                                            uses[name][2],
-                                            total_frames[name],
-                                            float(profiles[name].frame_rate),
-                                        ))  # fmt: skip
+                                        _shot_captions(captions[name], uses[name][2],
+                                                       total))  # fmt: skip
             for i, image in enumerate(privacy_frames(shot, windows, frames,
                                                      loaded[shot.id] if masks is not None else None,
                                                      s, stat)):  # fmt: skip

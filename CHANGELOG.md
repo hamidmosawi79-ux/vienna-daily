@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The text of the videos is now two short lines at a time (English white, Persian gold below it) in
+  one box of fixed size and place, changing like subtitles, instead of the whole fact in large
+  white boxes. The wording is unchanged and complete; breaks fall at pauses, not inside phrases.
+  The fixed title is no longer drawn. Style: `captions` in config/brand.yaml (version 2).
+
 ### Added
 
 - Publishers for Facebook (Page Reel for 9:16, Page video for 16:9; unpublished by default),

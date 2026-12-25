@@ -306,6 +306,15 @@ def _privacy_6_to_7(data: dict[str, Any]) -> dict[str, Any]:
     return {"enabled": True, **data}
 
 
+def _brand_1_to_2(data: dict[str, Any]) -> dict[str, Any]:
+    """Version 2 (lead 2026-12-25): the two-line captions of the videos. Older files get the
+    shipped style."""
+    captions = {"wide_size": 44, "tall_size": 40, "english": "#FFFFFF", "persian": "#FFD700",
+                "box_alpha": 150, "footer_size": 24, "footer_gap": 16,
+                "footer_outline": 2}  # fmt: skip
+    return {"captions": captions, **data}
+
+
 @dataclass(frozen=True)
 class Schema:
     file: str  # e.g. "settings.yaml"
@@ -319,7 +328,7 @@ SCHEMAS: Mapping[str, Schema] = {
     "ingest": Schema("ingest.yaml", 3, {0: _unchanged, 1: _ingest_1_to_2, 2: _ingest_2_to_3}),
     "content": Schema("content.yaml", 2, {0: _unchanged, 1: _content_1_to_2}),
     "topics": Schema("topics.yaml", 1, {0: _unchanged}),
-    "brand": Schema("brand.yaml", 1, {0: _unchanged}),
+    "brand": Schema("brand.yaml", 2, {0: _unchanged, 1: _brand_1_to_2}),
     "plugins": Schema("plugins.yaml", 1, {0: _unchanged}),
     "render": Schema("render.yaml", 3, {0: _unchanged, 1: _render_1_to_2, 2: _render_2_to_3}),
     "flags": Schema("flags.yaml", 1, {0: _unchanged}),

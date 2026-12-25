@@ -33,7 +33,7 @@ from vienna_daily.overlay import (
     wrap_words,
 )
 from vienna_daily.overlay.brand import DEFAULT_BRAND
-from vienna_daily.overlay.render import _body_blocks, _load_font, _plan
+from vienna_daily.overlay.render import _body_blocks, _plan, load_font
 from vienna_daily.overlay.text import ZWNJ, LineTooWideError
 
 GOLDEN_DIR = Path(__file__).parent / "golden"
@@ -144,6 +144,9 @@ _DELETE = object()
         ("layout.line_spacing", "wide", "positive number"),
         ("layout.box_padding", -1, ">= 0"),
         ("layout", [1, 2], "must be a mapping"),
+        ("captions.persian", "gold", "hex colour"),
+        ("captions.box_alpha", 256, "between 0 and 255"),
+        ("captions.tall_size", 0, ">= 1"),
         ("colors", _DELETE, "Missing required brand setting 'colors'"),
     ],
 )
@@ -226,7 +229,7 @@ def test_shaping_keeps_latin_and_digits_in_reading_order() -> None:
 
 
 def test_wrap_keeps_logical_word_order(brand: Brand) -> None:
-    font = _load_font(brand.font_persian, 40)
+    font = load_font(brand.font_persian, 40)
     lines = wrap_words(LONG_FA, 600, lambda line: font.getlength(shape_persian_line(line)))
     assert len(lines) > 3
     assert " ".join(lines).split() == LONG_FA.split()

@@ -46,6 +46,8 @@ Same steps under `vienna_daily/plugins/overlay/` and `overlay_templates:`: the c
 `canvas_size` and `render(OverlayText) -> Image` (a transparent RGBA layer of exactly
 `canvas_size`), built as `cls(settings)`. The built-in one is `default` (the brand's layout
 from `config/brand.yaml`). A template whose canvas is not the frame's size is refused.
+The finished videos do not use a template: the render draws the two-line captions of
+`vienna_daily/overlay/captions.py` (style: `captions` in `config/brand.yaml`).
 
 A plugin written for an older interface version is refused at start-up with
 "supports interface N, this code needs M: update the plugin".

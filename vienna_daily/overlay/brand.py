@@ -69,6 +69,20 @@ class Layout:
 
 
 @dataclass(frozen=True)
+class Captions:
+    """The two-line style of the videos (overlay/captions.py)."""
+
+    wide_size: int  # English font size on a landscape canvas
+    tall_size: int  # ... and on a portrait canvas
+    english: RGB
+    persian: RGB
+    box_alpha: int
+    footer_size: int
+    footer_gap: int
+    footer_outline: int
+
+
+@dataclass(frozen=True)
 class Brand:
     canvas_width: int
     canvas_height: int
@@ -80,6 +94,7 @@ class Brand:
     colors: BrandColors
     body_font_size: FontSizing
     layout: Layout
+    captions: Captions
 
     @property
     def safe_rect(self) -> Rect:
@@ -109,6 +124,7 @@ BRAND_KEYS: Mapping[str, tuple[str, ...]] = {
         "colors",
         "body_font_size",
         "layout",
+        "captions",
     ),
     "canvas.": ("width", "height"),
     "safe_zone.": ("top", "bottom", "left", "right"),
@@ -124,6 +140,16 @@ BRAND_KEYS: Mapping[str, tuple[str, ...]] = {
         "box_padding",
         "box_radius",
         "block_gap",
+    ),
+    "captions.": (
+        "wide_size",
+        "tall_size",
+        "english",
+        "persian",
+        "box_alpha",
+        "footer_size",
+        "footer_gap",
+        "footer_outline",
     ),
 }
 
@@ -238,6 +264,20 @@ def _parse(data: Mapping[str, Any], project_root: Path) -> Brand:
         block_gap=_int(layout_node, "block_gap", "layout.", 0),
     )
 
+    node = _section(data, "captions")
+    captions = Captions(
+        wide_size=_int(node, "wide_size", "captions.", 1),
+        tall_size=_int(node, "tall_size", "captions.", 1),
+        english=_color(node, "english", "captions."),
+        persian=_color(node, "persian", "captions."),
+        box_alpha=_int(node, "box_alpha", "captions.", 0),
+        footer_size=_int(node, "footer_size", "captions.", 1),
+        footer_gap=_int(node, "footer_gap", "captions.", 0),
+        footer_outline=_int(node, "footer_outline", "captions.", 0),
+    )
+    if captions.box_alpha > 255:
+        raise BrandError("Brand setting 'captions.box_alpha' must be between 0 and 255")
+
     return Brand(
         canvas_width=width,
         canvas_height=height,
@@ -249,6 +289,7 @@ def _parse(data: Mapping[str, Any], project_root: Path) -> Brand:
         colors=colors,
         body_font_size=sizing,
         layout=layout,
+        captions=captions,
     )
 
 

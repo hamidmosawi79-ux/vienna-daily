@@ -2,7 +2,7 @@
 # Every size, colour and position used by vienna_daily/overlay lives here; the code holds no numbers.
 # Loaded and validated by vienna_daily/overlay/brand.py (load_brand).
 
-config_version: 1   # see vienna_daily/core/config_schema.py
+config_version: 2   # see vienna_daily/core/config_schema.py
 
 canvas:            # output frame in px (vertical 9:16)
   width: 1080
@@ -48,3 +48,15 @@ layout:
   box_padding: 24      # px between a box edge and its text
   box_radius: 20       # px, rounded box corners
   block_gap: 32        # px, vertical gap between boxes
+
+# The text of the finished videos (overlay/captions.py): the fact in short parts, each one
+# English line and one Persian line in one box. Persian uses size x persian_scale (above).
+captions:
+  wide_size: 44        # px, landscape videos (16:9)
+  tall_size: 40        # px, portrait videos (9:16)
+  english: "#FFFFFF"   # white
+  persian: "#FFD700"   # gold
+  box_alpha: 150       # the box is colors.text_box.color with this alpha
+  footer_size: 24      # px, "handle | source" under the box
+  footer_gap: 16       # px between the box and that line
+  footer_outline: 2    # px of black around that line (it has no box)

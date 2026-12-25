@@ -45,8 +45,14 @@ def test_upgrade_strips_the_version_key() -> None:
 
 def test_upgrade_warns_for_an_old_version(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING):
-        assert upgrade("brand", {"a": 1}, ValueError) == {"a": 1}
-    assert "brand.yaml is config_version 0; read as version 1" in caplog.text
+        assert upgrade("topics", {"a": 1}, ValueError) == {"a": 1}
+    assert "topics.yaml is config_version 0; read as version 1" in caplog.text
+
+
+def test_brand_version_1_gets_the_shipped_captions() -> None:
+    shipped = real(DEFAULT_BRAND)
+    old = {k: v for k, v in shipped.items() if k != "captions"} | {VERSION_KEY: 1}
+    assert upgrade("brand", old, ValueError)["captions"] == shipped["captions"]
 
 
 def test_upgrade_refuses_a_newer_version() -> None:
