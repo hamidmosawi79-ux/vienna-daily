@@ -636,3 +636,10 @@ their own git worktree and log the commit SHA.
   config/privacy.yaml, version 7), to decide after watching the first videos. The render needs
   no proof while it is off; the small-blur work (measurements, plate detectors, new blur) waits
   for that decision. Turning it on again: `enabled: true`, then a proof run per plan.
+- 2026-12-25: first render without blur, all platforms (f2a363a, log
+  `D:\ViennaDaily-wt\render-03-all-f2a363a.log`): all 30 shots rendered in about 9 min, then QA
+  refused long_16x9: 12.62 Mbit/s, limit 12.60 (maxrate 12M + 5 %). Cause: target and maxrate were
+  both 12M, and Quick Sync passes its target by about 5 % on detailed shots. The gate is unchanged;
+  the target is now 11M: five real shots gave 11.3 to 11.9 Mbit/s (12M: 12.6 to 13.0).
+  The blurred YouTube video of 2026-12-15 was set aside by the lead's order as
+  `daily_fact_2026-12-07.with-blur-20261215`.

@@ -11,7 +11,7 @@ profiles:
     max_seconds: 210
     fps: "30000/1001"   # 29.97: every 4th frame of the 119.88 fps DJI sources, no judder
     encoders: [h264_qsv, libx264]   # tried in this order (Quick Sync, then the CPU)
-    video_bitrate: 12M
+    video_bitrate: 11M  # below maxrate: with both at 12M Quick Sync passed the QA limit (+5 %)
     maxrate: 12M
     bufsize: 24M
     sample_rate: 48000
@@ -26,7 +26,7 @@ profiles:
     max_seconds: 60
     fps: "30000/1001"
     encoders: [h264_qsv, libx264]
-    video_bitrate: 12M
+    video_bitrate: 11M
     maxrate: 12M
     bufsize: 24M
     sample_rate: 48000

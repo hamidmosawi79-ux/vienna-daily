@@ -79,7 +79,7 @@ def test_the_project_profiles() -> None:
         )
         assert (profile.fps, profile.video_bitrate, profile.maxrate, profile.bufsize) == (
             "30000/1001",
-            "12M",
+            "11M",
             "12M",
             "24M",
         )
@@ -124,7 +124,7 @@ def test_encode_args() -> None:
     assert encode_args(VERTICAL) == [
         *("-c:v", "libx264", "-profile:v", "high", "-pix_fmt", "yuv420p"),
         *("-r", "30000/1001", "-fps_mode", "cfr"),
-        *("-b:v", "12M", "-maxrate", "12M", "-bufsize", "24M"),
+        *("-b:v", "11M", "-maxrate", "12M", "-bufsize", "24M"),
         *("-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a", "192k"),
         *("-movflags", "+faststart", "-f", "mp4"),
     ]
@@ -328,7 +328,7 @@ def test_check_file_reports_faststart_and_rate_control(tmp_path: Path) -> None:
     assert x264_settings(path) == {"bitrate": 8000, "vbv_maxrate": 12000, "vbv_bufsize": 24000}
     assert check_file(path, VERTICAL) == [
         "moov is after mdat: not faststart",
-        "x264 bitrate is 8000, the profile needs 12000",
+        "x264 bitrate is 8000, the profile needs 11000",
     ]
     path.write_bytes(box(b"ftyp", b"qt  ") + box(b"mdat"))
     assert x264_settings(path) == {}
@@ -397,7 +397,7 @@ def test_the_gate_catches_a_wrong_file(tmp_path: Path) -> None:
     )
     problems = verify_output(out, VERTICAL, check_duration=False)
     assert "moov is after mdat: not faststart" in problems
-    assert "x264 bitrate is 4000, the profile needs 12000" in problems
+    assert "x264 bitrate is 4000, the profile needs 11000" in problems
     assert any(p.startswith("frame rate is '25/1'") for p in problems)
 
 
