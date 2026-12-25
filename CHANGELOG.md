@@ -50,6 +50,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- Render: the video bitrate target is 11M (was 12M, the same as maxrate). Quick Sync passes its
+  target by about 5 % on detailed shots, so an unblurred video failed the QA bitrate gate.
 - Final render: the sound of every shot is cut to the shot's whole output frames, so it no
   longer runs ahead of the picture (0.18 s over 30 shots); a failed QA names the reason.
 - Privacy proof: a full run no longer fails while writing proof.json (numpy values from the

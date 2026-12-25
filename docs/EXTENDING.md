@@ -55,7 +55,7 @@ A plugin written for an older interface version is refused at start-up with
 Profiles are defined in `config/render.yaml` (contract `RenderProfile`,
 `vienna_daily/contracts/render.py`): `long_16x9` 1920×1080, 150–210 s, and `vertical_9x16`
 1080×1920, 45–60 s. Both are H.264 High, yuv420p, 29.97 fps constant (`fps: "30000/1001"`,
-every 4th frame of the 119.88 fps sources), 12M video bitrate with maxrate 12M and bufsize
+every 4th frame of the 119.88 fps sources), 11M video bitrate with maxrate 12M and bufsize
 24M, AAC 48 kHz stereo 192k, and MP4 with faststart. Since config_version 2 (Stage 7) each
 profile also names its `encoders` in order (Quick Sync `h264_qsv`, then `libx264`), its
 `safe_zone` (px kept free of text on each edge; 9:16 keeps the bottom and right free for the
