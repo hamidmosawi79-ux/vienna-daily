@@ -643,3 +643,9 @@ their own git worktree and log the commit SHA.
   the target is now 11M: five real shots gave 11.3 to 11.9 Mbit/s (12M: 12.6 to 13.0).
   The blurred YouTube video of 2026-12-15 was set aside by the lead's order as
   `daily_fact_2026-12-07.with-blur-20261215`.
+- 2026-12-25: second render without blur (3adcf60, log
+  `D:\ViennaDaily-wt\render-03-all-3adcf60.log`): exit 0, all 8 outputs passed QA. The lead
+  watched them: the text was too large and untidy. New two-line captions (overlay/captions.py),
+  approved by the lead on a sample picture: one English line (white) and one Persian line (gold) at
+  a time; the 2026-12-07 fact has 6 parts in 9:16 and 3 in 16:9 (shown in the first 30 s and
+  again in the last 20 s). The videos must be rendered again; the old ones are set aside first.

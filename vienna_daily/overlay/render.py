@@ -68,7 +68,7 @@ class _Plan:
 
 
 @lru_cache(maxsize=64)
-def _load_font(path: Path, size: int) -> ImageFont.FreeTypeFont:
+def load_font(path: Path, size: int) -> ImageFont.FreeTypeFont:
     # BASIC layout: shaping/bidi are done by us (text.py). Pillow's optional raqm engine would
     # reorder the already-visual Persian string a second time and is not available everywhere.
     return ImageFont.truetype(str(path), size, layout_engine=ImageFont.Layout.BASIC)
@@ -104,7 +104,7 @@ def _box_width(block: _Block, layout: Layout) -> int:
 
 def _single_line(text: str, path: Path, size: int, color: RGB, brand: Brand, what: str) -> _Block:
     layout = brand.layout
-    block = _make_block([text], [text], _load_font(path, size), color, layout)
+    block = _make_block([text], [text], load_font(path, size), color, layout)
     left, _, right, _ = brand.safe_rect
     if _box_width(block, layout) > right - left:
         raise TextTooLongError(
@@ -121,8 +121,8 @@ def _body_blocks(
     `persian` must already use Persian digits. It is wrapped in logical order, measuring each
     candidate line in its shaped form; only then is every line shaped on its own.
     """
-    english_font = _load_font(brand.font_latin, size)
-    persian_font = _load_font(brand.font_persian, brand.body_font_size.persian_size(size))
+    english_font = load_font(brand.font_latin, size)
+    persian_font = load_font(brand.font_persian, brand.body_font_size.persian_size(size))
     english_lines = wrap_words(english, max_width, english_font.getlength, balanced)
     persian_logical = wrap_words(
         persian,
@@ -143,7 +143,7 @@ def _body_blocks(
     )
 
 
-def _validate(spec: OverlaySpec) -> None:
+def validate_spec(spec: OverlaySpec) -> None:
     if not spec.english.strip():
         raise OverlayError("Overlay 'english' text must not be empty")
     if not spec.persian.strip():
@@ -155,7 +155,7 @@ def _validate(spec: OverlaySpec) -> None:
 
 def _plan(spec: OverlaySpec, brand: Brand) -> _Plan:
     """Choose the body font size and every line. Raises TextTooLongError if nothing fits."""
-    _validate(spec)
+    validate_spec(spec)
     layout = brand.layout
     colors = brand.colors
     left, top, right, bottom = brand.safe_rect

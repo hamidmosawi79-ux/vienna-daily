@@ -137,36 +137,101 @@ def test_gain_ramps_at_faded_ends() -> None:
     assert gain(5, 10, (False, False), 3) == 1.0
 
 
-def test_overlay_enable_uses_profile_timing_on_joined_timeline() -> None:
-    assert chain._overlay_enable(WIDE.text, 1200, 9000, 30.0) == (
-        "lt(t+40.000000000,30.000000000)+gte(t+40.000000000,280.000000000)"
+def test_captions_share_each_text_window() -> None:
+    parts = [Path("1.png"), Path("2.png"), Path("3.png")]
+    shown = chain._caption_times(parts, WIDE.text, 9000, 30.0)  # first 30 s, last 20 s
+    assert [(c.path.name, c.start, c.end) for c in shown] == [
+        ("1.png", 0, 300), ("2.png", 300, 600), ("3.png", 600, 900),
+        ("1.png", 8400, 8600), ("2.png", 8600, 8800), ("3.png", 8800, 9000),
+    ]  # fmt: skip
+    whole = chain._caption_times(parts, TALL.text, 1000, 30.0)
+    assert [(c.start, c.end) for c in whole] == [(0, 333), (333, 667), (667, 1000)]
+
+
+def test_caption_windows_never_overlap_in_a_short_video() -> None:
+    shown = chain._caption_times([Path("1.png")], WIDE.text, 1200, 30.0)  # 40 s < 30 s + 20 s
+    assert [(c.start, c.end) for c in shown] == [(0, 900), (900, 1200)]
+    assert len(chain._caption_times([Path("1.png")], WIDE.text, 600, 30.0)) == 1
+
+
+def test_shots_show_exactly_one_caption_per_frame() -> None:
+    captions = chain._caption_times([Path(f"{i}.png") for i in range(5)], TALL.text, 1620, 29.97)
+    seen = []
+    for start in range(0, 1620, 180):
+        frames: dict[int, str] = {}
+        for path, enable in chain._shot_captions(captions, start, 180):
+            first, last = (int(x) for x in enable[len("between(n,") : -1].split(","))
+            for n in range(first, min(last, 179) + 1):
+                assert n not in frames
+                frames[n] = path.name
+        assert len(frames) == 180
+        seen += [frames[n] for n in range(180)]
+    assert seen == sorted(seen)
+    assert set(seen) == {f"{i}.png" for i in range(5)}
+
+
+def test_a_shot_outside_the_text_windows_has_no_caption() -> None:
+    captions = chain._caption_times([Path("1.png")], WIDE.text, 5400, 29.97)
+    assert chain._shot_captions(captions, 1800, 180) == []
+
+
+def test_a_segment_composites_its_captions_in_turn(tmp_path: Path) -> None:
+    commands: list[list[str]] = []
+
+    def popen(command: list[str], **kwargs: Any) -> DeadEncoder:
+        commands.append(command)
+        return DeadEncoder(command, **kwargs)
+
+    for overlays in ([(Path("a.png"), "A"), (Path("b.png"), "B")], []):
+        Segment(Tools("ffmpeg", "ffprobe", popen=popen), WIDE, "libx264", tmp_path / "s.mp4",
+                Path(chain.DEFAULT_LUT), overlays)  # fmt: skip
+    two, none = (c[c.index("-filter_complex") + 1] for c in commands)
+    assert "[v0][1:v]overlay=0:0:shortest=1:enable='A'[v1]" in two
+    assert "[v1][2:v]overlay=0:0:shortest=1:enable='B'[v2]" in two
+    assert commands[0][commands[0].index("-map") + 1] == "[v2]"
+    assert "overlay" not in none
+    assert commands[1][commands[1].index("-map") + 1] == "[v0]"
+
+
+def test_real_ffmpeg_changes_the_caption_at_the_exact_frame(tmp_path: Path) -> None:
+    tools = Tools.find()
+    profile = WIDE.model_copy(update={"width": 320, "height": 180})
+    colors = {"red": (255, 0, 0, 255), "blue": (0, 0, 255, 255)}
+    for name, color in colors.items():
+        Image.new("RGBA", (320, 180), color).save(tmp_path / f"{name}.png")
+    captions = [chain.Caption(tmp_path / "red.png", 0, 14),
+                chain.Caption(tmp_path / "blue.png", 14, 20)]  # fmt: skip
+    target = tmp_path / "s.mp4"
+    segment = Segment(tools, profile, "libx264", target, load_video_settings().lut_path,
+                      chain._shot_captions(captions, 10, 12))  # fmt: skip
+    for _ in range(12):
+        segment.write(np.full((180, 320, 3), 128, np.uint8))
+    segment.finish()
+    raw = subprocess.run(
+        [tools.ffmpeg, "-v", "error", "-i", str(target), "-f", "rawvideo", "-pix_fmt", "rgb24",
+         "-"], capture_output=True, check=True,
+    ).stdout  # fmt: skip
+    video = np.frombuffer(raw, np.uint8).reshape(-1, 180, 320, 3)
+    red, blue = video[:, 90, 160, 0] > 200, video[:, 90, 160, 2] > 200
+    assert [("R" if r else "B" if b else "-") for r, b in zip(red, blue, strict=True)] == list(
+        "RRRRBBBBBB--"
     )
-    assert chain._overlay_enable(TALL.text, 0, 9000, 30.0) == "1"
 
 
-def test_profile_overlay_uses_output_size_and_safe_zone(tmp_path: Path) -> None:
-    brand = load_brand()
-    wide_path = chain._profile_overlay(OVERLAY, brand, WIDE, tmp_path / "wide.png")
-    tall_path = chain._profile_overlay(OVERLAY, brand, TALL, tmp_path / "tall.png")
-
-    with Image.open(wide_path) as wide, Image.open(tall_path) as tall:
-        assert wide.size == (WIDE.width, WIDE.height)
-        assert tall.size == (TALL.width, TALL.height)
-        wide_box = wide.getchannel("A").getbbox()
-        tall_box = tall.getchannel("A").getbbox()
-        assert wide_box is not None and tall_box is not None
-        assert (
-            wide_box[0] >= WIDE.safe_zone.left and wide_box[2] <= WIDE.width - WIDE.safe_zone.right
-        )
-        assert (
-            wide_box[1] >= WIDE.safe_zone.top and wide_box[3] <= WIDE.height - WIDE.safe_zone.bottom
-        )
-        assert (
-            tall_box[0] >= TALL.safe_zone.left and tall_box[2] <= TALL.width - TALL.safe_zone.right
-        )
-        assert (
-            tall_box[1] >= TALL.safe_zone.top and tall_box[3] <= TALL.height - TALL.safe_zone.bottom
-        )
+def test_profile_captions_use_output_size_and_safe_zone(tmp_path: Path) -> None:
+    for profile in (WIDE, TALL):
+        paths = chain._profile_captions(OVERLAY, load_brand(), profile, tmp_path)
+        assert paths
+        zone = profile.safe_zone
+        for path in paths:
+            with Image.open(path) as image:
+                assert image.size == (profile.width, profile.height)
+                box = image.getchannel("A").getbbox()
+            assert box is not None
+            assert box[0] >= zone.left
+            assert box[2] <= profile.width - zone.right
+            assert box[1] >= zone.top
+            assert box[3] <= profile.height - zone.bottom
 
 
 # ---------------------------------------------------------------------------------- privacy
@@ -272,8 +337,7 @@ def test_a_dead_encoder_is_reported(tmp_path: Path) -> None:
         "libx264",
         tmp_path / "s.mp4",
         Path(chain.DEFAULT_LUT),
-        tmp_path / "overlay.png",
-        "1",
+        [(tmp_path / "overlay.png", "1")],
     )
     with pytest.raises(ChainError, match=r"encoding s\.mp4 failed \(exit 1\): Invalid argument"):
         segment.write(np.zeros((2, 2, 3), np.uint8))
@@ -291,8 +355,7 @@ def test_a_missing_encoder_executable_is_a_chain_error(tmp_path: Path) -> None:
             "libx264",
             tmp_path / "s.mp4",
             Path(chain.DEFAULT_LUT),
-            tmp_path / "overlay.png",
-            "1",
+            [(tmp_path / "overlay.png", "1")],
         )
 
 
@@ -307,8 +370,7 @@ def test_a_broken_encoder_input_close_reports_the_ffmpeg_failure(tmp_path: Path)
         "libx264",
         tmp_path / "s.mp4",
         Path(chain.DEFAULT_LUT),
-        tmp_path / "overlay.png",
-        "1",
+        [(tmp_path / "overlay.png", "1")],
     )
     with pytest.raises(ChainError, match=r"encoding s\.mp4 failed \(exit 1\): Invalid argument"):
         segment.finish()
@@ -327,8 +389,7 @@ def test_a_hung_encoder_is_killed(tmp_path: Path) -> None:
         "libx264",
         tmp_path / "s.mp4",
         Path(chain.DEFAULT_LUT),
-        tmp_path / "overlay.png",
-        "1",
+        [(tmp_path / "overlay.png", "1")],
     )
     with pytest.raises(ChainError, match=r"failed \(exit -1\)"):
         segment.finish()
@@ -345,8 +406,7 @@ def test_aborted_encoder_closes_input_before_kill(tmp_path: Path) -> None:
         "libx264",
         tmp_path / "s.mp4",
         Path(chain.DEFAULT_LUT),
-        tmp_path / "overlay.png",
-        "1",
+        [(tmp_path / "overlay.png", "1")],
     )
     segment.abort()
     assert segment._process.stdin.closed
@@ -365,13 +425,12 @@ def test_segment_grades_before_compositing_the_bilingual_overlay(tmp_path: Path)
         "libx264",
         tmp_path / "s.mp4",
         Path(chain.DEFAULT_LUT),
-        tmp_path / "overlay.png",
-        "lt(t,30)",
+        [(tmp_path / "overlay.png", "lt(t,30)")],
     )
     graph = commands[0][commands[0].index("-filter_complex") + 1]
     assert graph.index("lut3d=") < graph.index("overlay=")
     assert "enable='lt(t,30)'" in graph
-    assert "[outv]" in commands[0]
+    assert "[v1]" in commands[0]
 
 
 def test_a_failed_join_is_reported(tmp_path: Path) -> None:
